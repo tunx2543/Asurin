@@ -198,22 +198,35 @@ export const JobsModal: React.FC<JobsModalProps> = ({
           <div className="lg:col-span-6 space-y-3">
             <div className="bg-[#0e1119] border border-stone-700 rounded-lg p-4 space-y-3">
               <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-lg font-bold text-amber-100">{selectedJob.name}</h3>
-                    <span className="text-xs text-stone-400">({selectedJob.nameEn})</span>
-                    <span
-                      className="text-[11px] font-bold px-2 py-0.5 rounded"
-                      style={{ backgroundColor: `${selectedJob.accentColor}25`, color: selectedJob.accentColor }}
-                    >
-                      {selectedJob.tier}
-                    </span>
-                  </div>
-                  <p className="text-xs text-stone-300 mt-1">{selectedJob.roleSummary}</p>
-                  <div className="text-[11px] text-amber-300/90 mt-1">
-                    อาวุธถนัด: {selectedJob.weapons.join(', ')} · เงื่อนไข: Lv.{selectedJob.minLevel}+
-                    {selectedJob.requiredJobs.length > 0 &&
-                      ` (ผ่าน ${selectedJob.requiredJobs.map((id) => JOBS[id].name).join(' + ')})`}
+                <div className="flex items-start gap-3">
+                  {selectedJob.emblemUrl && (
+                    <img
+                      src={selectedJob.emblemUrl}
+                      alt={selectedJob.name}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                      className="w-12 h-12 rounded-md border border-amber-500/40 bg-[#141824] object-contain p-1 shrink-0"
+                    />
+                  )}
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-lg font-bold text-amber-100">{selectedJob.name}</h3>
+                      <span className="text-xs text-stone-400">({selectedJob.nameEn})</span>
+                      <span
+                        className="text-[11px] font-bold px-2 py-0.5 rounded"
+                        style={{ backgroundColor: `${selectedJob.accentColor}25`, color: selectedJob.accentColor }}
+                      >
+                        {selectedJob.tier}
+                      </span>
+                    </div>
+                    <p className="text-xs text-stone-300 mt-1">{selectedJob.roleSummary}</p>
+                    <div className="text-[11px] text-amber-300/90 mt-1">
+                      อาวุธถนัด: {selectedJob.weapons.join(', ')} · เงื่อนไข: Lv.{selectedJob.minLevel}+
+                      {selectedJob.requiredJobs.length > 0 &&
+                        ` (ผ่าน ${selectedJob.requiredJobs.map((id) => JOBS[id].name).join(' + ')})`}
+                    </div>
                   </div>
                 </div>
               </div>

@@ -47,6 +47,19 @@ export class WorldRenderer {
   private trauma = 0;
   private walkDistances = new Map<string, number>();
   private lastPositions = new Map<string, { x: number; y: number }>();
+  private monsterImgCache = new Map<string, HTMLImageElement>();
+
+  private getMonsterImage(url?: string): HTMLImageElement | null {
+    if (!url || typeof Image === 'undefined') return null;
+    let img = this.monsterImgCache.get(url);
+    if (!img) {
+      img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      img.src = url;
+      this.monsterImgCache.set(url, img);
+    }
+    return img;
+  }
 
   constructor() {
     for (let i = 0; i < PARTICLE_POOL_SIZE; i += 1) {
@@ -446,6 +459,53 @@ export class WorldRenderer {
       ctx.beginPath();
       ctx.arc(1650, 750, 125, 0, Math.PI * 2);
       ctx.stroke();
+    } else if (mapDef.id === 'snowfield') {
+      ctx.fillStyle = '#243d58';
+      ctx.fillRect(80, 750, 2020, 100);
+      for (let i = 0; i < 80; i += 1) {
+        const fx = ((i * 313) % (mapDef.width - 120)) + 60;
+        const fy = ((i * 197) % (mapDef.height - 120)) + 60;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(224, 242, 254, 0.32)' : 'rgba(125, 211, 252, 0.22)';
+        ctx.beginPath();
+        ctx.arc(fx, fy, i % 3 === 0 ? 4 : 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.003);
+      ctx.strokeStyle = `rgba(56, 189, 248, ${0.35 + pulse * 0.25})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(1720, 780, 175, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (mapDef.id === 'volcano') {
+      ctx.fillStyle = '#3d1e1e';
+      ctx.fillRect(80, 750, 2020, 100);
+      for (let i = 0; i < 42; i += 1) {
+        const lx = ((i * 347) % (mapDef.width - 160)) + 80;
+        const ly = ((i * 229) % (mapDef.height - 160)) + 80;
+        ctx.fillStyle = 'rgba(249, 115, 22, 0.22)';
+        ctx.beginPath();
+        ctx.ellipse(lx, ly, 24, 8, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.004);
+      ctx.strokeStyle = `rgba(239, 68, 68, ${0.4 + pulse * 0.3})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(1720, 780, 185, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (mapDef.id === 'boss_sanctum') {
+      ctx.fillStyle = '#2d2045';
+      ctx.fillRect(90, 845, 2220, 110);
+      ctx.fillRect(1145, 140, 110, 1520);
+      const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.0035);
+      ctx.strokeStyle = `rgba(251, 191, 36, ${0.36 + pulse * 0.28})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(1200, 900, 320, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(1200, 900, 210, 0, Math.PI * 2);
+      ctx.stroke();
     }
     ctx.restore();
 
@@ -603,6 +663,21 @@ export class WorldRenderer {
   private drawLootDrop(ctx: CanvasRenderingContext2D, drop: LootDrop, nowPerf: number) {
     const bob = Math.sin(nowPerf * 0.005 + drop.x) * 3;
     ctx.save();
+    if (drop.isMvp) {
+      const pulse = 0.55 + 0.45 * Math.sin(nowPerf * 0.007 + drop.x);
+      const beamGrad = ctx.createLinearGradient(drop.x, drop.y + 8, drop.x, drop.y - 95);
+      beamGrad.addColorStop(0, `rgba(251, 191, 36, ${0.55 * pulse})`);
+      beamGrad.addColorStop(0.5, `rgba(244, 63, 94, ${0.32 * pulse})`);
+      beamGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+      ctx.fillStyle = beamGrad;
+      ctx.fillRect(drop.x - 10, drop.y - 95, 20, 103);
+      ctx.strokeStyle = `rgba(253, 224, 71, ${0.7 * pulse})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(drop.x, drop.y + 8, 16, 6, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
     ctx.fillStyle = 'rgba(0,0,0,0.35)';
     ctx.beginPath();
     ctx.ellipse(drop.x, drop.y + 8, 10, 4, 0, 0, Math.PI * 2);
@@ -623,17 +698,17 @@ export class WorldRenderer {
     } else if (drop.itemId) {
       const itemDef = ITEMS[drop.itemId];
       ctx.fillStyle = itemDef?.color ?? '#38bdf8';
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = drop.isMvp ? '#fde047' : '#0f172a';
+      ctx.lineWidth = drop.isMvp ? 2.5 : 2;
       ctx.beginPath();
       ctx.roundRect(drop.x - 9, drop.y - 9 + bob, 18, 18, 4);
       ctx.fill();
       ctx.stroke();
-      ctx.font = '600 11px "Noto Sans Thai", sans-serif';
+      ctx.font = drop.isMvp ? '700 12px "Noto Sans Thai", sans-serif' : '600 11px "Noto Sans Thai", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = 'rgba(10,12,18,0.92)';
       ctx.fillText(itemDef?.name ?? 'ไอเทม', drop.x + 1, drop.y - 13 + bob);
-      ctx.fillStyle = '#f8fafc';
+      ctx.fillStyle = drop.isMvp ? '#fde047' : '#f8fafc';
       ctx.fillText(itemDef?.name ?? 'ไอเทม', drop.x, drop.y - 14 + bob);
     }
     ctx.restore();
@@ -712,6 +787,9 @@ export class WorldRenderer {
     } else if (npc.role === 'stylist') {
       badgeText = 'ห้องลองชุด [E]';
       badgeColor = '#f9a8d4';
+    } else if (npc.role === 'teleporter') {
+      badgeText = 'วาร์ปล่าบอส [E]';
+      badgeColor = '#38bdf8';
     }
 
     ctx.textAlign = 'center';
@@ -783,6 +861,22 @@ export class WorldRenderer {
     ctx.translate(mob.x, mob.y);
     ctx.scale(koScale, koScale);
 
+    // Boss Aura Ring
+    if (mDef.isBoss && mob.alive) {
+      const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.005 + mob.homeX);
+      const isWorldBoss = mDef.rank === 'บอส';
+      ctx.save();
+      ctx.strokeStyle = isWorldBoss
+        ? `rgba(251, 191, 36, ${0.48 + pulse * 0.35})`
+        : `rgba(249, 115, 22, ${0.4 + pulse * 0.3})`;
+      ctx.lineWidth = isWorldBoss ? 3 : 2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.ellipse(0, mDef.radius * 0.58, mDef.radius + 14, (mDef.radius + 14) * 0.42, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Selected target ring
     if (isSelected && mob.alive) {
       ctx.strokeStyle = '#fbbf24';
@@ -793,20 +887,36 @@ export class WorldRenderer {
     }
 
     // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.38)';
+    ctx.fillStyle = 'rgba(0,0,0,0.42)';
     ctx.beginPath();
     ctx.ellipse(0, mDef.radius * 0.65, mDef.radius * 0.9, mDef.radius * 0.38, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    const bounce = Math.sin(nowPerf * 0.006 + mob.homeX) * 2.5;
-    const squashX = 1 + bounce * 0.025;
-    const squashY = 1 - bounce * 0.025;
+    const bounce = Math.sin(nowPerf * 0.006 + mob.homeX) * 2.2;
+    const squashX = 1 + bounce * 0.02;
+    const squashY = 1 - bounce * 0.02;
+
+    const spriteImg = this.getMonsterImage(mDef.wikiImgUrl);
+    const hasLoadedSprite = Boolean(spriteImg && spriteImg.complete && spriteImg.naturalWidth > 0);
+    let topOffset = -mDef.radius - (mDef.isBoss ? 34 : 18);
 
     ctx.save();
     ctx.scale(squashX, squashY);
 
-    if (mDef.id === 'slime_green' || mDef.id === 'slime_fire') {
-      // Classic Asura Jelly Slime dome
+    if (hasLoadedSprite && spriteImg) {
+      const targetMaxH = mDef.rank === 'บอส' ? 114 : mDef.isBoss ? 86 : 62;
+      const aspect = spriteImg.naturalWidth / Math.max(1, spriteImg.naturalHeight);
+      const drawH = Math.min(targetMaxH, Math.max(46, spriteImg.naturalHeight * 1.15));
+      const drawW = Math.min(targetMaxH * 1.45, drawH * aspect);
+      const drawY = mDef.radius * 0.62 - drawH;
+      topOffset = drawY - 12;
+
+      if (isHitFlash) {
+        ctx.filter = 'brightness(2.2) saturate(0.4)';
+      }
+      ctx.drawImage(spriteImg, -drawW / 2, drawY, drawW, drawH);
+      ctx.filter = 'none';
+    } else if (mDef.id === 'slime_green' || mDef.id === 'slime_fire') {
       ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
       ctx.strokeStyle = mDef.accentColor;
       ctx.lineWidth = 2.5;
@@ -817,7 +927,6 @@ export class WorldRenderer {
       ctx.fill();
       ctx.stroke();
 
-      // Gloss highlight & eyes
       ctx.fillStyle = 'rgba(255,255,255,0.45)';
       ctx.beginPath();
       ctx.ellipse(-7, -8, 6, 3.5, -0.4, 0, Math.PI * 2);
@@ -832,18 +941,15 @@ export class WorldRenderer {
       ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
       ctx.strokeStyle = '#475569';
       ctx.lineWidth = 2;
-      // Ears
       ctx.beginPath();
       ctx.ellipse(-7, -20, 4, 12, -0.2, 0, Math.PI * 2);
       ctx.ellipse(7, -20, 4, 12, 0.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      // Body
       ctx.beginPath();
       ctx.arc(0, 0, mDef.radius * 0.88, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      // Horn
       ctx.fillStyle = mDef.accentColor;
       ctx.beginPath();
       ctx.moveTo(-4, -14);
@@ -858,7 +964,6 @@ export class WorldRenderer {
       ctx.ellipse(0, 0, mDef.radius, mDef.radius * 0.78, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      // Tusks
       ctx.fillStyle = '#fef3c7';
       ctx.beginPath();
       ctx.moveTo(-14, 6);
@@ -868,95 +973,64 @@ export class WorldRenderer {
       ctx.lineTo(24, -4);
       ctx.lineTo(10, 12);
       ctx.fill();
-      // Angry eyes
       ctx.fillStyle = '#ef4444';
       ctx.beginPath();
       ctx.arc(-8, -4, 3, 0, Math.PI * 2);
       ctx.arc(8, -4, 3, 0, Math.PI * 2);
       ctx.fill();
-    } else if (mDef.id === 'dark_imp') {
-      ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
-      ctx.strokeStyle = '#1e1b4b';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(-18, 16);
-      ctx.lineTo(0, -24);
-      ctx.lineTo(18, 16);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#facc15';
-      ctx.beginPath();
-      ctx.arc(-5, -2, 2.5, 0, Math.PI * 2);
-      ctx.arc(5, -2, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (mDef.id === 'asura_guard') {
-      ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
-      ctx.strokeStyle = mDef.accentColor;
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.roundRect(-24, -28, 48, 52, 10);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(-12, -10, 24, 6);
-    } else if (mDef.id === 'void_sorcerer') {
-      ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
-      ctx.strokeStyle = mDef.accentColor;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(-18, 18);
-      ctx.lineTo(0, -30);
-      ctx.lineTo(18, 18);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#22d3ee';
-      ctx.beginPath();
-      ctx.arc(0, -8, 4, 0, Math.PI * 2);
-      ctx.fill();
     } else if (mDef.isBoss) {
-      // Boss Phaya Asura / Ancient Demon
       ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
       ctx.strokeStyle = mDef.accentColor;
       ctx.lineWidth = 3.5;
       ctx.beginPath();
-      ctx.roundRect(-34, -36, 68, 66, 16);
+      ctx.roundRect(-30, -34, 60, 62, 16);
       ctx.fill();
       ctx.stroke();
-      // Thai Crown / Horns
       ctx.fillStyle = mDef.accentColor;
       ctx.beginPath();
-      ctx.moveTo(-22, -34);
-      ctx.lineTo(0, -64);
-      ctx.lineTo(22, -34);
+      ctx.moveTo(-20, -32);
+      ctx.lineTo(0, -58);
+      ctx.lineTo(20, -32);
       ctx.closePath();
       ctx.fill();
-      // Glowing Eyes
       ctx.fillStyle = '#fef08a';
       ctx.beginPath();
-      ctx.arc(-12, -12, 4.5, 0, Math.PI * 2);
-      ctx.arc(12, -12, 4.5, 0, Math.PI * 2);
+      ctx.arc(-10, -10, 4, 0, Math.PI * 2);
+      ctx.arc(10, -10, 4, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
+      ctx.strokeStyle = mDef.accentColor;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, mDef.radius * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(-6, -3, 2.5, 0, Math.PI * 2);
+      ctx.arc(6, -3, 2.5, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
 
     if (mob.alive) {
-      // Name & HP bar
-      const barW = mDef.isBoss ? 84 : 52;
-      const barY = -mDef.radius - (mDef.isBoss ? 34 : 18);
-      ctx.fillStyle = 'rgba(10, 12, 18, 0.85)';
+      const barW = mDef.isBoss ? 92 : 56;
+      const barY = topOffset;
+      ctx.fillStyle = 'rgba(10, 12, 18, 0.88)';
       ctx.fillRect(-barW / 2 - 1, barY - 1, barW + 2, 7);
       const hpRatio = Math.max(0, Math.min(1, mob.hp / mob.maxHp));
-      ctx.fillStyle = mDef.isBoss ? '#f59e0b' : '#ef4444';
+      ctx.fillStyle = mDef.rank === 'บอส' ? '#fbbf24' : mDef.isBoss ? '#f97316' : '#ef4444';
       ctx.fillRect(-barW / 2, barY, barW * hpRatio, 5);
 
       ctx.font = mDef.isBoss ? '700 13px "Noto Sans Thai", sans-serif' : '600 11px "Noto Sans Thai", sans-serif';
       ctx.textAlign = 'center';
+      const elemTag = mDef.element && mDef.element !== 'ปกติ' ? ` [${mDef.element}]` : '';
+      const label = `Lv.${mDef.level} ${mDef.name}${elemTag}`;
       ctx.fillStyle = 'rgba(10,12,18,0.92)';
-      ctx.fillText(`Lv.${mDef.level} ${mDef.name}`, 1, barY - 4);
-      ctx.fillStyle = mDef.isBoss ? '#fde047' : '#f1f5f9';
-      ctx.fillText(`Lv.${mDef.level} ${mDef.name}`, 0, barY - 5);
+      ctx.fillText(label, 1, barY - 5);
+      ctx.fillStyle = mDef.rank === 'บอส' ? '#fde047' : mDef.isBoss ? '#fdba74' : '#f1f5f9';
+      ctx.fillText(label, 0, barY - 6);
     }
 
     ctx.restore();

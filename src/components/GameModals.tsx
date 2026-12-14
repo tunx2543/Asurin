@@ -1,27 +1,36 @@
-import React from 'react';
-import { Crown, Hammer, Plus, X } from 'lucide-react';
-import { CLASSES, ITEMS, QUESTS, SHOP_ITEM_IDS } from '../shared/gameData';
+import React, { useState } from 'react';
+import { Compass, Crown, Hammer, MapPin, Plus, ShieldCheck, X } from 'lucide-react';
+import { CLASSES, ITEMS, MAP_ORDER, MAPS, QUESTS, SHOP_ITEM_IDS } from '../shared/gameData';
 import {
   calculateDerivedStats,
   calculateSpiritBonuses,
   canEquipItemForJob,
+  getDebiumAmberCount,
+  getDebiumRankName,
+  getDebiumUpgradeCost,
   getUpgradeSuccessRate,
 } from '../shared/rules';
 import type {
+  BossStatusEntry,
   EquipSlot,
   FashionCategory,
   FashionLoadout,
   JobId,
+  MapId,
   NpcDef,
   PlayerState,
   StatKey,
 } from '../shared/types';
+import { BossModal } from './BossModal';
 import { DressroomModal } from './DressroomModal';
 import type { HudModalId } from './GameHUD';
 import { JobsModal } from './JobsModal';
+import { WikiModal } from './WikiModal';
+import { WorldMapModal } from './WorldMapModal';
 
 interface GameModalsProps {
   self: PlayerState;
+  bossStatuses?: BossStatusEntry[];
   activeModal: HudModalId | null;
   activeNpc: NpcDef | null;
   gameState: 'playing' | 'paused' | 'gameover';
@@ -32,10 +41,11 @@ interface GameModalsProps {
   onEquipItem: (uid: string) => void;
   onSellItem: (uid: string) => void;
   onBuyItem: (itemId: string) => void;
-  onUpgradeSlot: (slot: EquipSlot) => void;
+  onUpgradeSlot: (slot: EquipSlot, useAmber?: boolean) => void;
   onAcceptQuest: (questId: string) => void;
   onClaimQuest: (questId: string) => void;
   onHealFountain: () => void;
+  onWarpMap: (mapId: MapId) => void;
   onAdvanceJob: (targetJobId: JobId) => void;
   onDrawSpirit: (jobId: JobId) => void;
   onTrialBoost: () => void;
@@ -52,10 +62,12 @@ const STAT_LABELS: Array<{ key: StatKey; label: string; desc: string }> = [
   { key: 'vit', label: 'VIT (ความอึด)', desc: 'เพิ่ม Max HP และพลังป้องกัน DEF' },
   { key: 'int', label: 'INT (สติปัญญา)', desc: 'เพิ่มพลังโจมตีเวท MATK, MDEF และ Max MP' },
   { key: 'dex', label: 'DEX (ความแม่นยำ)', desc: 'เพิ่มความแม่นยำ HIT และโอกาสคริติคอล' },
+  { key: 'luk', label: 'LUK (โชคลาภ)', desc: 'เพิ่มโอกาสคริติคอล ความแรงคริ และโอกาสดรอปไอเทม' },
 ];
 
 export const GameModals: React.FC<GameModalsProps> = ({
   self,
+  bossStatuses = [],
   activeModal,
   activeNpc,
   gameState,
@@ -70,6 +82,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onAcceptQuest,
   onClaimQuest,
   onHealFountain,
+  onWarpMap,
   onAdvanceJob,
   onDrawSpirit,
   onTrialBoost,
@@ -79,6 +92,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onRespawn,
   onReturnTitle,
 }) => {
+  const [useAmber, setUseAmber] = useState(false);
+  const [worldMapSlug, setWorldMapSlug] = useState<string | null>(null);
   const cls = CLASSES[self.classId] ?? CLASSES.cadet;
   const derived = calculateDerivedStats(
     self.baseStats,
@@ -135,7 +150,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
               onClick={onRespawn}
               className="w-full py-2 rounded-md bg-stone-800 hover:bg-stone-700 text-stone-100 text-sm cursor-pointer"
             >
-              วาร์ปกลับเมืองไชยปราการ
+              วาร์ปกลับปราสาทเซาท์เทิร์นฟอร์ท
             </button>
             <button
               type="button"
@@ -226,10 +241,51 @@ export const GameModals: React.FC<GameModalsProps> = ({
     );
   }
 
-  // NPC Dialog Modal (Quest / Shop / Blacksmith / Healer)
+  if (activeModal === 'wiki') {
+    return (
+      <WikiModal
+        onClose={onCloseModal}
+        onOpenWorldMap={(slug) => {
+          setWorldMapSlug(slug ?? null);
+          onOpenModal('worldmap');
+        }}
+      />
+    );
+  }
+
+  if (activeModal === 'worldmap') {
+    return (
+      <WorldMapModal
+        self={self}
+        initialSlug={worldMapSlug}
+        onClose={() => {
+          setWorldMapSlug(null);
+          onCloseModal();
+        }}
+        onWarpMap={onWarpMap}
+      />
+    );
+  }
+
+  if (activeModal === 'bosses') {
+    return (
+      <BossModal
+        self={self}
+        bossStatuses={bossStatuses}
+        onClose={onCloseModal}
+        onWarpMap={onWarpMap}
+      />
+    );
+  }
+
+  // NPC Dialog Modal (Quest / Shop / Blacksmith / Healer / Teleporter)
   if (activeNpc) {
     const upgradeStoneCount = self.inventory.reduce(
       (sum, it) => (it.itemId === 'stone_upgrade' ? sum + it.quantity : sum),
+      0,
+    );
+    const amberCount = self.inventory.reduce(
+      (sum, it) => (it.itemId === 'amber_insurance' ? sum + it.quantity : sum),
       0,
     );
 
@@ -398,19 +454,38 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
             {activeNpc.role === 'blacksmith' && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between text-xs bg-[#0e1119] border border-stone-800 rounded p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-[#0e1119] border border-stone-800 rounded p-3">
                   <span className="text-stone-200">
-                    หินเสริมพลังอสุราในกระเป๋า: <strong className="font-mono-num text-amber-300">{upgradeStoneCount} ก้อน</strong>
+                    ดีเบียมสีแดง: <strong className="font-mono-num text-amber-300">{upgradeStoneCount} ก้อน</strong> · อำพันลึกลับ:{' '}
+                    <strong className="font-mono-num text-yellow-300">{amberCount} ชิ้น</strong>
                   </span>
                   <span className="font-mono-num text-amber-300">ทอง: {self.gold.toLocaleString()} G</span>
                 </div>
+
+                <label className="flex items-center justify-between gap-3 p-3 rounded-md bg-amber-950/30 border border-amber-700/50 cursor-pointer">
+                  <div className="flex items-center gap-2 text-xs text-amber-200">
+                    <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>
+                      <strong>เปิดใช้ประกันอำพันลึกลับ</strong> — ป้องกันอุปกรณ์ลดระดับเมื่อตีบวกพลาด (มี {amberCount} ชิ้น)
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={useAmber}
+                    onChange={(e) => setUseAmber(e.target.checked)}
+                    className="w-4 h-4 accent-amber-500 cursor-pointer"
+                  />
+                </label>
 
                 {(['weapon', 'armor', 'accessory'] as EquipSlot[]).map((slot) => {
                   const eq = self.equipped[slot];
                   const def = eq ? ITEMS[eq.itemId] : null;
                   const plus = eq?.plusLevel ?? 0;
                   const rate = Math.round(getUpgradeSuccessRate(plus) * 100);
-                  const cost = 80 + plus * 70;
+                  const cost = getDebiumUpgradeCost(plus);
+                  const amberCost = getDebiumAmberCount(plus);
+                  const needAmber = useAmber && amberCost > 0;
+                  const currentRank = plus > 0 ? getDebiumRankName(plus) : null;
                   const slotLabel = slot === 'weapon' ? 'อาวุธ' : slot === 'armor' ? 'ชุดเกราะ' : 'เครื่องประดับ';
 
                   return (
@@ -423,12 +498,18 @@ export const GameModals: React.FC<GameModalsProps> = ({
                         {def && eq ? (
                           <>
                             <div className="text-sm font-bold text-amber-200">
-                              {def.name} <span className="text-amber-400">+{plus}</span>
+                              {def.name}{' '}
+                              <span className="text-amber-400">
+                                +{plus}
+                                {currentRank ? ` (${currentRank})` : ''}
+                              </span>
                             </div>
                             <div className="text-xs text-stone-300 font-mono-num">
-                              {plus >= 7
-                                ? 'ตีบวกถึงระดับสูงสุดแล้ว (+7)'
-                                : `โอกาสสำเร็จ ${rate}% · ใช้หิน 1 ก้อน + ${cost} G`}
+                              {plus >= 16
+                                ? 'ตีบวกถึงระดับสูงสุดแล้ว (+16 เทพ)'
+                                : `สู่ +${plus + 1} (${cost.rank}) · โอกาสสำเร็จ ${rate}% · ดีเบียม ${cost.stones} + ${cost.gold}G${
+                                    amberCost > 0 ? ` · ประกัน ${amberCost} อำพัน` : ''
+                                  }`}
                             </div>
                           </>
                         ) : (
@@ -437,12 +518,62 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       </div>
                       <button
                         type="button"
-                        disabled={!eq || plus >= 7 || upgradeStoneCount < 1 || self.gold < cost}
-                        onClick={() => onUpgradeSlot(slot)}
+                        disabled={
+                          !eq ||
+                          plus >= 16 ||
+                          upgradeStoneCount < cost.stones ||
+                          self.gold < cost.gold ||
+                          (needAmber && amberCount < amberCost)
+                        }
+                        onClick={() => onUpgradeSlot(slot, needAmber)}
                         className="flex items-center gap-1.5 px-4 py-2 rounded-md bg-orange-500 hover:bg-orange-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer shrink-0"
                       >
                         <Hammer className="w-3.5 h-3.5" />
-                        ตีบวก +{plus + 1}
+                        {plus >= 16 ? 'สูงสุด +16' : needAmber ? `ตีบวก +${plus + 1} (ประกัน)` : `ตีบวก +${plus + 1}`}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {activeNpc.role === 'teleporter' && (
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2 text-xs text-sky-300 font-semibold">
+                  <Compass className="w-4 h-4" />
+                  เลือกดินแดนที่ต้องการเคลื่อนย้ายข้ามแผนที่ (7 แผนที่หลัก)
+                </div>
+                {MAP_ORDER.map((mId) => {
+                  const mp = MAPS[mId];
+                  const isHere = self.mapId === mId;
+                  return (
+                    <div
+                      key={mId}
+                      className="flex items-center justify-between gap-3 p-3 rounded-md bg-[#0e1119] border border-stone-700/80"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-amber-200 flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          <span>{mp.name}</span>
+                          <span className="text-[11px] font-mono-num text-emerald-300 font-normal">
+                            ({mp.recommendedLevel})
+                          </span>
+                        </div>
+                        <div className="text-xs text-stone-400 truncate mt-0.5">{mp.subtitle}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onWarpMap(mId);
+                          onCloseModal();
+                        }}
+                        className={`px-4 py-2 rounded-md font-bold text-xs cursor-pointer shrink-0 ${
+                          isHere
+                            ? 'bg-sky-600 hover:bg-sky-500 text-white'
+                            : 'bg-amber-500 hover:bg-amber-400 text-stone-950'
+                        }`}
+                      >
+                        {isHere ? 'จุดเกิดแมพนี้' : 'วาร์ปทันที'}
                       </button>
                     </div>
                   );
@@ -524,7 +655,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     </div>
                     <div className="flex items-center gap-2.5 shrink-0">
                       <span className="font-mono-num text-sm font-bold text-amber-300 w-8 text-right">
-                        {self.baseStats[st.key]}
+                        {self.baseStats[st.key] ?? 5}
                       </span>
                       <button
                         type="button"
@@ -643,7 +774,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
             <div className="space-y-3">
               {self.quests.length === 0 ? (
                 <p className="text-xs text-stone-400 text-center py-6">
-                  ยังไม่มีภารกิจที่รับไว้ · ไปคุยกับ <strong className="text-amber-300">ผู้เฒ่าสมิง</strong> กลางเมืองไชยปราการเพื่อรับเควส!
+                  ยังไม่มีภารกิจที่รับไว้ · ไปคุยกับ <strong className="text-amber-300">ผู้บังคับการเซาท์เทิร์นฟอร์ท</strong> กลางปราสาทเซาท์เทิร์นฟอร์ทเพื่อรับเควส!
                 </p>
               ) : (
                 self.quests.map((qp) => {
@@ -666,7 +797,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                           รางวัล: {qDef.rewardExp} EXP · {qDef.rewardGold} G
                         </span>
                         {qp.status === 'completed' ? (
-                          <span className="text-emerald-400 font-bold">สำเร็จแล้ว! กลับไปส่งผู้เฒ่าสมิง</span>
+                          <span className="text-emerald-400 font-bold">สำเร็จแล้ว! กลับไปส่งผู้บังคับการเซาท์เทิร์นฟอร์ท</span>
                         ) : qp.status === 'claimed' ? (
                           <span className="text-stone-500">รับรางวัลแล้ว</span>
                         ) : (

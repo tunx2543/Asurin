@@ -124,7 +124,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       {/* Illustrated Key Art Backdrop */}
       <img
         src="/src/assets/images/title_bg_1797223527579.jpg"
-        alt="ทิวทัศน์เมืองไชยปราการและทุ่งหญ้าอสุรินทร์"
+        alt="ทิวทัศน์ปราสาทเซาท์เทิร์นฟอร์ทและทุ่งหญ้าอสุรินทร์"
         referrerPolicy="no-referrer"
         className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
       />
@@ -164,8 +164,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <h1 className="font-display text-2xl sm:text-3xl md:text-4xl font-bold tracking-wide text-amber-100 leading-tight">
                 อสุรินทร์ ออนไลน์
               </h1>
-              <p className="font-display text-[11px] sm:text-xs tracking-[0.2em] text-amber-400/90 mt-0.5">
-                ASURIN ONLINE · 2 เผ่า 22 อาชีพ · ดวงจิต & ห้องลองชุดแฟชั่น
+              <p className="font-display text-[11px] sm:text-xs tracking-[0.14em] text-amber-400/90 mt-0.5">
+                ASURIN ONLINE · 22 อาชีพ · 511 สกิล · 1,529+ แฟชั่น · สารานุกรม Asura Wiki
               </p>
             </div>
           </div>
@@ -387,7 +387,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
       {/* Bottom Control Hint */}
       <footer className="relative z-10 px-5 md:px-10 lg:px-14 py-2.5 text-[11px] sm:text-xs text-stone-300/90">
-        WASD เดิน · 1-5 ใช้สกิลอาชีพ · 6-8 น้ำยา/วาร์ป · J สายอาชีพ/ดวงจิต · F ห้องลองชุดแฟชั่น · E คุย NPC / เก็บของ
+        WASD เดิน · 1-5 ใช้สกิลอาชีพ · 6-8 น้ำยา/วาร์ป · J สายอาชีพ/ดวงจิต · F ห้องลองชุดแฟชั่น · K สารานุกรม Wiki · E คุย NPC / เก็บของ
       </footer>
     </main>
   );

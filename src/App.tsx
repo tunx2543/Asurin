@@ -20,6 +20,7 @@ import type {
   RaceId,
   ServerMessage,
   StatKey,
+  WeaponElement,
   WorldSnapshot,
 } from './shared/types';
 
@@ -52,7 +53,7 @@ export default function App() {
       id: 'init_1',
       channel: 'system',
       sender: 'ระบบ',
-      text: 'ยินดีต้อนรับสู่อสุรินทร์ ออนไลน์! กด [J] ดู 22 สายอาชีพ และ [F] เปิดห้องลองชุดแฟชั่นได้ทุกเวลา',
+      text: 'ยินดีต้อนรับสู่อสุรินทร์ ออนไลน์! กด [G] แผนที่โลก 250 แมพ, [B] เรดาร์บอสโลก, [Z] ออโต้ล่ามอน, [J] สายอาชีพ, [F] ห้องลองชุด และ [K] สารานุกรม',
       timestamp: Date.now(),
     },
   ]);
@@ -61,6 +62,7 @@ export default function App() {
   const [activeModal, setActiveModal] = useState<HudModalId | null>(null);
   const [activeNpc, setActiveNpc] = useState<NpcDef | null>(null);
   const [muted, setMuted] = useState(false);
+  const [autoHunt, setAutoHunt] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -79,6 +81,7 @@ export default function App() {
   const selectedMonsterRef = useRef<string | null>(null);
   const activeModalRef = useRef<HudModalId | null>(null);
   const activeNpcRef = useRef<NpcDef | null>(null);
+  const autoHuntRef = useRef(false);
   const lastMoveSentRef = useRef(0);
   const lastPortalCheckRef = useRef(0);
   const lastHudSyncRef = useRef(0);
@@ -99,6 +102,10 @@ export default function App() {
   useEffect(() => {
     activeNpcRef.current = activeNpc;
   }, [activeNpc]);
+
+  useEffect(() => {
+    autoHuntRef.current = autoHunt;
+  }, [autoHunt]);
 
   const showNotice = useCallback((text: string, tone = 'info') => {
     setNotice({ text, tone });
@@ -170,6 +177,7 @@ export default function App() {
               prevSnap.self.unlockedJobs.length !== snap.self.unlockedJobs.length ||
               prevSnap.self.collectedSpirits.length !== snap.self.collectedSpirits.length ||
               prevSnap.self.ownedFashionKeys.length !== snap.self.ownedFashionKeys.length ||
+              prevSnap.self.activeElement !== snap.self.activeElement ||
               prevSnap.onlineCount !== snap.onlineCount ||
               JSON.stringify(prevSnap.self.fashion) !== JSON.stringify(snap.self.fashion);
 
@@ -203,6 +211,7 @@ export default function App() {
             if (snap.self.hp <= 0 && gameStateRef.current === 'playing') {
               keysPressedRef.current.clear();
               moveTargetRef.current = null;
+              setAutoHunt(false);
               setActiveModal(null);
               setActiveNpc(null);
               setGameState('gameover');
@@ -514,12 +523,45 @@ export default function App() {
         setActiveModal((m) => (m === 'quests' ? null : 'quests'));
         return;
       }
+      if (code === 'KeyK') {
+        clearInputs();
+        setActiveNpc(null);
+        setActiveModal((m) => (m === 'wiki' ? null : 'wiki'));
+        return;
+      }
+      if (code === 'KeyB') {
+        clearInputs();
+        setActiveNpc(null);
+        setActiveModal((m) => (m === 'bosses' ? null : 'bosses'));
+        return;
+      }
+      if (code === 'KeyG') {
+        clearInputs();
+        setActiveNpc(null);
+        setActiveModal((m) => (m === 'worldmap' ? null : 'worldmap'));
+        return;
+      }
 
       if (activeModalRef.current || activeNpcRef.current) return;
+
+      if (code === 'KeyZ' && !e.repeat) {
+        setAutoHunt((prev) => {
+          const next = !prev;
+          showNotice(
+            next ? 'เปิดโหมดบอทล่ามอนสเตอร์อัตโนมัติ [Z]' : 'ปิดโหมดบอทล่ามอนสเตอร์อัตโนมัติ',
+            next ? 'success' : 'info',
+          );
+          return next;
+        });
+        return;
+      }
 
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
         keysPressedRef.current.add(code);
         moveTargetRef.current = null;
+        if (autoHuntRef.current) {
+          setAutoHunt(false);
+        }
       } else if (code === 'Space') {
         e.preventDefault();
         if (!e.repeat) triggerBasicAttack();
@@ -558,7 +600,99 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [handleInteractOrPickup, sendMsg, triggerBasicAttack, triggerSkill, useQuickItem]);
+  }, [handleInteractOrPickup, sendMsg, showNotice, triggerBasicAttack, triggerSkill, useQuickItem]);
+
+  // Auto-Hunt AI Loop ([Z])
+  useEffect(() => {
+    if (gameState !== 'playing' || !autoHunt || activeModal || activeNpc) return;
+    let lastPotAt = 0;
+    let lastAtkAt = 0;
+
+    const timer = setInterval(() => {
+      const snap = snapshotRef.current;
+      if (!snap || gameStateRef.current !== 'playing') return;
+      if (activeModalRef.current || activeNpcRef.current) return;
+
+      const now = Date.now();
+      const lx = localPosRef.current.x;
+      const ly = localPosRef.current.y;
+
+      // Auto-heal below 38% HP
+      if (snap.self.hp / Math.max(1, snap.self.maxHp) < 0.38 && now - lastPotAt > 1200) {
+        const hpPot =
+          snap.self.inventory.find((i) => i.itemId === 'pot_hp_small') ??
+          snap.self.inventory.find((i) => i.itemId === 'pot_hp_med');
+        if (hpPot) {
+          lastPotAt = now;
+          soundEngine.playHeal();
+          sendMsg({ type: 'use_item', itemUid: hpPot.uid });
+        }
+      }
+
+      // Auto-pickup nearby loot
+      const nearLoot = snap.loot.find((l) => Math.hypot(l.x - lx, l.y - ly) <= 85);
+      if (nearLoot) {
+        soundEngine.playPickup();
+        sendMsg({ type: 'pickup', lootUid: nearLoot.uid });
+      }
+
+      let target = selectedMonsterRef.current
+        ? snap.monsters.find((m) => m.uid === selectedMonsterRef.current && m.alive)
+        : undefined;
+
+      if (!target) {
+        let bestDist = Infinity;
+        for (const m of snap.monsters) {
+          if (!m.alive) continue;
+          const d = Math.hypot(m.x - lx, m.y - ly);
+          if (d < bestDist) {
+            bestDist = d;
+            target = m;
+          }
+        }
+      }
+
+      if (!target) return;
+
+      if (selectedMonsterRef.current !== target.uid) {
+        selectedMonsterRef.current = target.uid;
+        setSelectedMonsterUid(target.uid);
+      }
+
+      const dx = target.x - lx;
+      const dy = target.y - ly;
+      const dist = Math.hypot(dx, dy) || 1;
+      localPosRef.current.dirX = dx / dist;
+      localPosRef.current.dirY = dy / dist;
+
+      const cls = CLASSES[snap.self.classId] ?? CLASSES.cadet;
+      const mDef = MONSTERS[target.monsterId];
+      const engageDist = cls.attackRange + (mDef?.radius ?? 20) - 8;
+
+      if (dist > engageDist) {
+        moveTargetRef.current = { x: target.x, y: target.y };
+        return;
+      }
+
+      moveTargetRef.current = null;
+      if (now - lastAtkAt < 420) return;
+      lastAtkAt = now;
+
+      const readySkillIdx = cls.skills.slice(0, 5).findIndex(
+        (sk) =>
+          sk.kind === 'damage' &&
+          (snap.self.skillCooldowns[sk.id] ?? 0) <= now &&
+          snap.self.mp >= sk.mpCost,
+      );
+      if (readySkillIdx >= 0) {
+        triggerSkill(readySkillIdx);
+      } else {
+        triggerBasicAttack();
+      }
+    }, 200);
+
+    return () => clearInterval(timer);
+  }, [activeModal, activeNpc, autoHunt, gameState, sendMsg, triggerBasicAttack, triggerSkill]);
 
   // 60FPS Simulation & Render Loop
   useEffect(() => {
@@ -800,9 +934,11 @@ export default function App() {
             monsters={snapshot.monsters}
             loot={snapshot.loot}
             onlineCount={snapshot.onlineCount}
+            bossStatuses={snapshot.bossStatuses ?? []}
             selectedMonster={selectedMonster}
             chatMessages={chatMessages}
             muted={muted}
+            autoHunt={autoHunt}
             activeModal={activeModal}
             onToggleModal={(m) => {
               keysPressedRef.current.clear();
@@ -812,6 +948,20 @@ export default function App() {
             onToggleMute={() => {
               soundEngine.muted = !soundEngine.muted;
               setMuted(soundEngine.muted);
+            }}
+            onToggleAutoHunt={() => {
+              setAutoHunt((prev) => {
+                const next = !prev;
+                showNotice(
+                  next ? 'เปิดโหมดบอทล่ามอนสเตอร์อัตโนมัติ [Z]' : 'ปิดโหมดบอทล่ามอนสเตอร์อัตโนมัติ',
+                  next ? 'success' : 'info',
+                );
+                return next;
+              });
+            }}
+            onSelectElement={(element: WeaponElement) => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'set_element', element });
             }}
             onPause={() => {
               keysPressedRef.current.clear();
@@ -826,6 +976,7 @@ export default function App() {
 
           <GameModals
             self={self}
+            bossStatuses={snapshot.bossStatuses ?? []}
             activeModal={activeModal}
             activeNpc={activeNpc}
             gameState={gameState}
@@ -854,7 +1005,9 @@ export default function App() {
               soundEngine.playPickup();
               sendMsg({ type: 'buy_item', itemId });
             }}
-            onUpgradeSlot={(slot: EquipSlot) => sendMsg({ type: 'upgrade_equip', slot })}
+            onUpgradeSlot={(slot: EquipSlot, useAmber?: boolean) =>
+              sendMsg({ type: 'upgrade_equip', slot, useAmber })
+            }
             onAcceptQuest={(questId: string) => {
               soundEngine.playPickup();
               sendMsg({ type: 'quest_accept', questId });
@@ -866,6 +1019,12 @@ export default function App() {
             onHealFountain={() => {
               soundEngine.playHeal();
               sendMsg({ type: 'heal_fountain' });
+            }}
+            onWarpMap={(mapId: MapId) => {
+              soundEngine.playPortal();
+              setSelectedMonsterUid(null);
+              setAutoHunt(false);
+              sendMsg({ type: 'warp_map', mapId });
             }}
             onAdvanceJob={(targetJobId: JobId) => {
               soundEngine.playLevelUp();
@@ -904,6 +1063,7 @@ export default function App() {
               wsRef.current?.close();
               wsRef.current = null;
               snapshotRef.current = null;
+              setAutoHunt(false);
               setSnapshot(null);
               setActiveModal(null);
               setActiveNpc(null);

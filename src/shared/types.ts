@@ -30,9 +30,25 @@ export type JobId =
 
 export type ClassId = JobId;
 
-export type MapId = 'town' | 'meadow' | 'forest' | 'ruins';
+export type MapId =
+  | 'town'
+  | 'meadow'
+  | 'forest'
+  | 'ruins'
+  | 'snowfield'
+  | 'volcano'
+  | 'boss_sanctum';
 
-export type StatKey = 'str' | 'agi' | 'vit' | 'int' | 'dex';
+export type StatKey = 'str' | 'agi' | 'vit' | 'int' | 'dex' | 'luk';
+
+export type WeaponElement =
+  | 'ปกติ'
+  | 'ธาตุไฟ'
+  | 'ธาตุน้ำ'
+  | 'ธาตุดิน'
+  | 'ธาตุลม'
+  | 'ธาตุแสง'
+  | 'ธาตุมืด';
 
 export interface BaseStats {
   str: number;
@@ -40,6 +56,7 @@ export interface BaseStats {
   vit: number;
   int: number;
   dex: number;
+  luk?: number;
 }
 
 export interface SpiritBonus {
@@ -112,6 +129,8 @@ export interface JobDef {
   attackRange: number;
   isMagicBasic: boolean;
   starterWeaponId: string;
+  emblemUrl?: string;
+  portraitWikiUrl?: string;
   spiritName: string;
   spiritSkillName: string | null;
   spiritBonus: SpiritBonus;
@@ -129,6 +148,7 @@ export type WeaponArchetype = 'melee' | 'ranged' | 'magic' | 'hybrid';
 
 export interface ItemDef {
   id: string;
+  wikiId?: number;
   name: string;
   category: ItemCategory;
   equipSlot?: EquipSlot;
@@ -150,7 +170,7 @@ export interface InventoryItem {
   uid: string;
   itemId: string;
   quantity: number;
-  plusLevel: number; // 0..7 for equipment
+  plusLevel: number; // 0..16 for equipment
 }
 
 export interface EquippedGear {
@@ -208,6 +228,13 @@ export type MonsterBehavior = 'patrol' | 'flanker' | 'charger' | 'kiter' | 'boss
 
 export interface MonsterDef {
   id: string;
+  wikiId?: string;
+  wikiImgUrl?: string;
+  element?: string;
+  rank?: string;
+  race?: string;
+  spawnMapLabel?: string;
+  mvpDrops?: string[];
   name: string;
   level: number;
   maxHp: number;
@@ -257,7 +284,7 @@ export interface NpcDef {
   mapId: MapId;
   x: number;
   y: number;
-  role: 'quest' | 'shop' | 'blacksmith' | 'healer' | 'jobmaster' | 'stylist';
+  role: 'quest' | 'shop' | 'blacksmith' | 'healer' | 'jobmaster' | 'stylist' | 'teleporter';
   greeting: string;
   color: string;
 }
@@ -311,6 +338,7 @@ export interface PlayerState {
   buffUntil: number;
   lastAttackAt: number;
   isMoving: boolean;
+  activeElement?: WeaponElement;
 }
 
 export interface PublicPlayer {
@@ -365,6 +393,7 @@ export interface LootDrop {
   gold: number;
   itemId?: string;
   plusLevel?: number;
+  isMvp?: boolean;
   createdAt: number;
 }
 
@@ -409,6 +438,23 @@ export interface ChatMessage {
   timestamp: number;
 }
 
+export interface BossStatusEntry {
+  monsterId: string;
+  name: string;
+  wikiId?: string;
+  wikiImgUrl?: string;
+  rank: string;
+  element: string;
+  race?: string;
+  spawnMapLabel?: string;
+  level: number;
+  mapId: MapId;
+  mapName: string;
+  alive: boolean;
+  respawnRemainingMs: number;
+  mvpDrops?: string[];
+}
+
 export interface WorldSnapshot {
   mapId: MapId;
   serverTime: number;
@@ -417,6 +463,7 @@ export interface WorldSnapshot {
   monsters: MonsterEntity[];
   loot: LootDrop[];
   onlineCount: number;
+  bossStatuses?: BossStatusEntry[];
 }
 
 export type ClientMessage =
@@ -438,11 +485,13 @@ export type ClientMessage =
   | { type: 'equip_item'; itemUid: string }
   | { type: 'buy_item'; itemId: string }
   | { type: 'sell_item'; itemUid: string }
-  | { type: 'upgrade_equip'; slot: EquipSlot }
+  | { type: 'upgrade_equip'; slot: EquipSlot; useAmber?: boolean }
   | { type: 'quest_accept'; questId: string }
   | { type: 'quest_claim'; questId: string }
   | { type: 'heal_fountain' }
   | { type: 'portal_enter'; portalId: string }
+  | { type: 'warp_map'; mapId: MapId }
+  | { type: 'set_element'; element: WeaponElement }
   | { type: 'advance_job'; targetJobId: JobId }
   | { type: 'draw_spirit'; jobId: JobId }
   | { type: 'trial_boost' }

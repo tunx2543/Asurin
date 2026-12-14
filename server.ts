@@ -3,9 +3,10 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { CLASSES, ITEMS, JOBS, MAPS, MONSTERS, QUESTS } from './src/shared/gameData';
+import { CLASSES, ITEMS, JOBS, MAP_ORDER, MAPS, MONSTERS, QUESTS } from './src/shared/gameData';
 import { getFashionItem } from './src/shared/fashionData';
 import {
+  ELEMENT_OPTIONS,
   applyExpAndLevelUp,
   attemptUpgrade,
   calculateDamage,
@@ -16,15 +17,19 @@ import {
   createDefaultFashion,
   createStarterPlayer,
   expRequiredForLevel,
+  getDebiumAmberCount,
+  getDebiumRankName,
+  getDebiumUpgradeCost,
+  inferSkillElement,
   resolveMapPosition,
 } from './src/shared/rules';
 import type {
+  BossStatusEntry,
   ChatMessage,
   ClientMessage,
   CombatEffectEvent,
   EquipSlot,
   FloatingTextEvent,
-  InventoryItem,
   LootDrop,
   MapId,
   MonsterEntity,
@@ -49,24 +54,36 @@ const monstersByMap: Record<MapId, MonsterEntity[]> = {
   meadow: [],
   forest: [],
   ruins: [],
+  snowfield: [],
+  volcano: [],
+  boss_sanctum: [],
 };
 const lootByMap: Record<MapId, LootDrop[]> = {
   town: [],
   meadow: [],
   forest: [],
   ruins: [],
+  snowfield: [],
+  volcano: [],
+  boss_sanctum: [],
 };
 const pendingEffects: Record<MapId, CombatEffectEvent[]> = {
   town: [],
   meadow: [],
   forest: [],
   ruins: [],
+  snowfield: [],
+  volcano: [],
+  boss_sanctum: [],
 };
 const pendingTexts: Record<MapId, FloatingTextEvent[]> = {
   town: [],
   meadow: [],
   forest: [],
   ruins: [],
+  snowfield: [],
+  volcano: [],
+  boss_sanctum: [],
 };
 
 let uidCounter = 1;
@@ -117,6 +134,42 @@ function spawnAllMonsters() {
 }
 
 spawnAllMonsters();
+
+function buildBossStatuses(now: number): BossStatusEntry[] {
+  const entries: BossStatusEntry[] = [];
+  for (const mapId of MAP_ORDER) {
+    const mobs = monstersByMap[mapId] ?? [];
+    for (const mob of mobs) {
+      const mDef = MONSTERS[mob.monsterId];
+      if (!mDef || !mDef.isBoss) continue;
+      entries.push({
+        monsterId: mob.monsterId,
+        name: mDef.name,
+        wikiId: mDef.wikiId,
+        wikiImgUrl: mDef.wikiImgUrl,
+        rank: mDef.rank || 'บอส',
+        element: mDef.element || 'ปกติ',
+        race: mDef.race,
+        spawnMapLabel: mDef.spawnMapLabel,
+        level: mDef.level,
+        mapId,
+        mapName: MAPS[mapId].name,
+        alive: mob.alive,
+        respawnRemainingMs: mob.alive ? 0 : Math.max(0, mob.respawnAt - now),
+        mvpDrops: mDef.mvpDrops,
+      });
+    }
+  }
+  entries.sort((a, b) => {
+    const rankOrder = (r: string) => (r === 'บอส' ? 0 : 1);
+    const diff = rankOrder(a.rank) - rankOrder(b.rank);
+    if (diff !== 0) return diff;
+    return b.level - a.level;
+  });
+  return entries;
+}
+
+let cachedBossStatuses: BossStatusEntry[] = buildBossStatuses(Date.now());
 
 function sendTo(ws: WebSocket, msg: ServerMessage) {
   if (ws.readyState === WebSocket.OPEN) {
@@ -281,6 +334,20 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     );
   }
 
+  // Broadcast MVP Boss Kill
+  if (mDef.isBoss) {
+    broadcastChat({
+      id: nextUid('chat'),
+      channel: 'world',
+      sender: 'MVP ประกาศ',
+      text:
+        mDef.rank === 'บอส'
+          ? `[WORLD BOSS MVP] ${killer.name} ปราบมหาบอส ${mDef.name} (Lv.${mDef.level}) ณ ${MAPS[mob.mapId].name} สำเร็จ!`
+          : `[MINIBOSS] ${killer.name} กำจัด ${mDef.name} ณ ${MAPS[mob.mapId].name}!`,
+      timestamp: now,
+    });
+  }
+
   // Spawn gold loot on ground
   lootByMap[mob.mapId].push({
     uid: nextUid('loot'),
@@ -288,12 +355,14 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     x: mob.x + (Math.random() - 0.5) * 28,
     y: mob.y + (Math.random() - 0.5) * 28,
     gold: goldDrop,
+    isMvp: Boolean(mDef.isBoss),
     createdAt: now,
   });
 
-  // Spawn item drops on ground
+  // Spawn item drops on ground (LUK increases drop luck)
+  const lukFactor = 1 + Math.max(0, (killer.baseStats.luk ?? 5) - 5) * 0.006;
   for (const drop of mDef.drops) {
-    if (Math.random() <= drop.chance) {
+    if (Math.random() <= Math.min(1, drop.chance * lukFactor)) {
       lootByMap[mob.mapId].push({
         uid: nextUid('loot'),
         mapId: mob.mapId,
@@ -302,6 +371,7 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
         gold: 0,
         itemId: drop.itemId,
         plusLevel: 0,
+        isMvp: Boolean(mDef.isBoss && drop.itemId !== 'pot_hp_med'),
         createdAt: now,
       });
     }
@@ -358,17 +428,33 @@ function hydrateSavedPlayer(saved: Partial<PlayerState>, newId: string): PlayerS
       vit: Math.max(1, Number(saved.baseStats.vit) || base.baseStats.vit),
       int: Math.max(1, Number(saved.baseStats.int) || base.baseStats.int),
       dex: Math.max(1, Number(saved.baseStats.dex) || base.baseStats.dex),
+      luk: Math.max(1, Number(saved.baseStats.luk) || base.baseStats.luk || 5),
     };
+  }
+  if (saved.activeElement && ELEMENT_OPTIONS.includes(saved.activeElement)) {
+    base.activeElement = saved.activeElement;
   }
   if (saved.equipped) {
     if (saved.equipped.weapon && ITEMS[saved.equipped.weapon.itemId]) {
-      base.equipped.weapon = { ...saved.equipped.weapon, uid: nextUid('eq') };
+      base.equipped.weapon = {
+        ...saved.equipped.weapon,
+        plusLevel: Math.max(0, Math.min(16, Math.floor(saved.equipped.weapon.plusLevel || 0))),
+        uid: nextUid('eq'),
+      };
     }
     if (saved.equipped.armor && ITEMS[saved.equipped.armor.itemId]) {
-      base.equipped.armor = { ...saved.equipped.armor, uid: nextUid('eq') };
+      base.equipped.armor = {
+        ...saved.equipped.armor,
+        plusLevel: Math.max(0, Math.min(16, Math.floor(saved.equipped.armor.plusLevel || 0))),
+        uid: nextUid('eq'),
+      };
     }
     if (saved.equipped.accessory && ITEMS[saved.equipped.accessory.itemId]) {
-      base.equipped.accessory = { ...saved.equipped.accessory, uid: nextUid('eq') };
+      base.equipped.accessory = {
+        ...saved.equipped.accessory,
+        plusLevel: Math.max(0, Math.min(16, Math.floor(saved.equipped.accessory.plusLevel || 0))),
+        uid: nextUid('eq'),
+      };
     }
   }
   if (Array.isArray(saved.inventory)) {
@@ -379,7 +465,7 @@ function hydrateSavedPlayer(saved: Partial<PlayerState>, newId: string): PlayerS
         uid: nextUid('inv'),
         itemId: it.itemId,
         quantity: Math.floor(it.quantity),
-        plusLevel: Math.max(0, Math.min(7, Math.floor(it.plusLevel || 0))),
+        plusLevel: Math.max(0, Math.min(16, Math.floor(it.plusLevel || 0))),
       }));
   }
   if (Array.isArray(saved.quests)) {
@@ -416,11 +502,14 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       player.expToNext = expRequiredForLevel(45);
       player.statPoints = 220;
       player.gold = 50000;
+      addItemToInventory(player, 'stone_upgrade', 27, 0);
+      addItemToInventory(player, 'amber_insurance', 15, 0);
       refreshPlayerVitals(player);
       player.hp = player.maxHp;
       player.mp = player.maxMp;
     }
     session.player = player;
+    cachedBossStatuses = buildBossStatuses(now);
 
     const mapPlayers = getPlayersOnMap(player.mapId).map(toPublicPlayer);
     sendTo(ws, {
@@ -433,6 +522,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         monsters: monstersByMap[player.mapId],
         loot: lootByMap[player.mapId],
         onlineCount: Array.from(sessions.values()).filter((s) => s.player).length,
+        bossStatuses: cachedBossStatuses,
       },
     });
     broadcastChat({
@@ -458,7 +548,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     player.mp = player.maxMp;
     sendTo(ws, {
       type: 'notice',
-      text: 'ฟื้นคืนชีพที่เมืองไชยปราการแล้ว',
+      text: 'ฟื้นคืนชีพที่ปราสาทเซาท์เทิร์นฟอร์ทแล้ว',
       tone: 'info',
     });
     return;
@@ -560,6 +650,8 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         critMultiplier: derived.critMultiplier,
         skillMultiplier: 1,
         isMagic: cls.isMagicBasic,
+        attackerElement: player.activeElement ?? 'ปกติ',
+        targetElement: mDef.element,
       });
 
       if (res.isMiss) {
@@ -568,10 +660,11 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         target.hp = Math.max(0, target.hp - res.damage);
         target.lastHitAt = now;
         target.targetPlayerId = player.id;
+        const weakTag = res.elementRelation === 'weak' ? ' แพ้ธาตุ!' : '';
         addFloatingText(player.mapId, {
           x: target.x + (Math.random() - 0.5) * 14,
           y: target.y - 28,
-          text: res.isCrit ? `${res.damage}!` : `${res.damage}`,
+          text: `${res.damage}${res.isCrit ? '!' : ''}${weakTag}`,
           tone: res.isCrit ? 'crit' : cls.isMagicBasic ? 'magic' : 'normal',
         });
         if (target.hp <= 0) {
@@ -675,15 +768,18 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
               critMultiplier: derived.critMultiplier,
               skillMultiplier: skill.multiplier,
               isMagic: false,
+              attackerElement: inferSkillElement(skill.name, player.activeElement ?? 'ปกติ'),
+              targetElement: mDef.element,
             });
             if (!res.isMiss) {
               mob.hp = Math.max(0, mob.hp - res.damage);
               mob.lastHitAt = now;
               mob.targetPlayerId = player.id;
+              const weakTag = res.elementRelation === 'weak' ? ' แพ้ธาตุ!' : '';
               addFloatingText(player.mapId, {
                 x: mob.x,
                 y: mob.y - 30,
-                text: res.isCrit ? `${res.damage}!` : `${res.damage}`,
+                text: `${res.damage}${res.isCrit ? '!' : ''}${weakTag}`,
                 tone: res.isCrit ? 'crit' : 'normal',
               });
               if (mob.hp <= 0) handleMonsterDeath(mob, player, now);
@@ -725,6 +821,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         color: skill.color,
       });
 
+      const skillElement = inferSkillElement(skill.name, player.activeElement ?? 'ปกติ');
       const mobs = monstersByMap[player.mapId];
       for (const mob of mobs) {
         if (!mob.alive) continue;
@@ -740,6 +837,8 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
             critMultiplier: derived.critMultiplier,
             skillMultiplier: skill.multiplier,
             isMagic: skill.isMagic,
+            attackerElement: skillElement,
+            targetElement: mDef.element,
           });
           if (res.isMiss) {
             addFloatingText(player.mapId, { x: mob.x, y: mob.y - 26, text: 'MISS', tone: 'miss' });
@@ -747,10 +846,11 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
             mob.hp = Math.max(0, mob.hp - res.damage);
             mob.lastHitAt = now;
             mob.targetPlayerId = player.id;
+            const weakTag = res.elementRelation === 'weak' ? ' แพ้ธาตุ!' : '';
             addFloatingText(player.mapId, {
               x: mob.x + (Math.random() - 0.5) * 16,
               y: mob.y - 30,
-              text: res.isCrit ? `${res.damage}!` : `${res.damage}`,
+              text: `${res.damage}${res.isCrit ? '!' : ''}${weakTag}`,
               tone: res.isCrit ? 'crit' : skill.isMagic ? 'magic' : 'normal',
             });
             if (mob.hp <= 0) {
@@ -799,7 +899,8 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
     case 'allocate_stat': {
       if (player.statPoints <= 0) return;
-      player.baseStats[msg.stat] += 1;
+      if (!['str', 'agi', 'vit', 'int', 'dex', 'luk'].includes(msg.stat)) return;
+      player.baseStats[msg.stat] = (player.baseStats[msg.stat] ?? 5) + 1;
       player.statPoints -= 1;
       refreshPlayerVitals(player);
       break;
@@ -819,7 +920,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         player.y = town.spawnY;
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
-        sendTo(ws, { type: 'notice', text: 'ใช้วาร์ปกลับเมืองไชยปราการแล้ว', tone: 'success' });
+        sendTo(ws, { type: 'notice', text: 'ใช้วาร์ปกลับปราสาทเซาท์เทิร์นฟอร์ทแล้ว', tone: 'success' });
         return;
       }
 
@@ -913,33 +1014,77 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
         return;
       }
-      if (targetItem.plusLevel >= 7) {
-        sendTo(ws, { type: 'notice', text: 'อุปกรณ์นี้ตีบวกถึงระดับสูงสุด (+7) แล้ว', tone: 'info' });
+      if (targetItem.plusLevel >= 16) {
+        sendTo(ws, { type: 'notice', text: 'อุปกรณ์นี้ตีบวกถึงระดับสูงสุด (+16 เทพ) แล้ว', tone: 'info' });
         return;
       }
-      const stoneIdx = player.inventory.findIndex((it) => it.itemId === 'stone_upgrade');
-      if (stoneIdx === -1) {
-        sendTo(ws, { type: 'notice', text: 'ต้องใช้ หินเสริมพลังอสุรา 1 ก้อนในการตีบวก', tone: 'warning' });
+      const cost = getDebiumUpgradeCost(targetItem.plusLevel);
+      const totalStones = player.inventory.reduce(
+        (sum, it) => (it.itemId === 'stone_upgrade' ? sum + it.quantity : sum),
+        0,
+      );
+      if (totalStones < cost.stones) {
+        sendTo(ws, {
+          type: 'notice',
+          text: `ต้องใช้ ดีเบียมสีแดง ${cost.stones} ก้อน (มี ${totalStones} ก้อน)`,
+          tone: 'warning',
+        });
         return;
       }
-      const upgradeCost = 80 + targetItem.plusLevel * 70;
-      if (player.gold < upgradeCost) {
-        sendTo(ws, { type: 'notice', text: `ต้องใช้ทอง ${upgradeCost} G สำหรับการตีบวก`, tone: 'warning' });
+      if (player.gold < cost.gold) {
+        sendTo(ws, { type: 'notice', text: `ต้องใช้ทอง ${cost.gold} G สำหรับการตีบวก`, tone: 'warning' });
         return;
       }
 
-      player.gold -= upgradeCost;
-      player.inventory[stoneIdx].quantity -= 1;
-      if (player.inventory[stoneIdx].quantity <= 0) player.inventory.splice(stoneIdx, 1);
+      const amberNeeded = msg.useAmber ? getDebiumAmberCount(targetItem.plusLevel) : 0;
+      const totalAmbers = player.inventory.reduce(
+        (sum, it) => (it.itemId === 'amber_insurance' ? sum + it.quantity : sum),
+        0,
+      );
+      if (amberNeeded > 0 && totalAmbers < amberNeeded) {
+        sendTo(ws, {
+          type: 'notice',
+          text: `ต้องใช้อำพันลึกลับ ${amberNeeded} ก้อน สำหรับประกันดีเบียม (มี ${totalAmbers} ก้อน)`,
+          tone: 'warning',
+        });
+        return;
+      }
 
-      const res = attemptUpgrade(targetItem.plusLevel);
+      player.gold -= cost.gold;
+      let stonesToDeduct = cost.stones;
+      for (let i = player.inventory.length - 1; i >= 0 && stonesToDeduct > 0; i -= 1) {
+        const it = player.inventory[i];
+        if (it.itemId !== 'stone_upgrade') continue;
+        const take = Math.min(stonesToDeduct, it.quantity);
+        it.quantity -= take;
+        stonesToDeduct -= take;
+        if (it.quantity <= 0) player.inventory.splice(i, 1);
+      }
+
+      const useAmberFlag = Boolean(msg.useAmber && amberNeeded > 0);
+      if (useAmberFlag) {
+        let amberToDeduct = amberNeeded;
+        for (let i = player.inventory.length - 1; i >= 0 && amberToDeduct > 0; i -= 1) {
+          const it = player.inventory[i];
+          if (it.itemId !== 'amber_insurance') continue;
+          const take = Math.min(amberToDeduct, it.quantity);
+          it.quantity -= take;
+          amberToDeduct -= take;
+          if (it.quantity <= 0) player.inventory.splice(i, 1);
+        }
+      }
+
+      const res = attemptUpgrade(targetItem.plusLevel, Math.random, useAmberFlag);
       targetItem.plusLevel = res.newPlus;
       refreshPlayerVitals(player);
 
       const itemName = ITEMS[targetItem.itemId]?.name ?? 'อุปกรณ์';
+      const rankLabel = res.newPlus > 0 ? ` (${getDebiumRankName(res.newPlus)})` : '';
       const resultMsg = res.success
-        ? `ตีบวกสำเร็จ! ${itemName} เลื่อนเป็น +${res.newPlus}`
-        : `ตีบวกล้มเหลว! ${itemName} ลดระดับเป็น +${res.newPlus}`;
+        ? `ตีบวกสำเร็จ! ${itemName} เลื่อนเป็น +${res.newPlus}${rankLabel}`
+        : useAmberFlag
+          ? `ตีบวกล้มเหลว! อำพันลึกลับช่วยปกป้อง ${itemName} คงอยู่ที่ +${res.newPlus}${rankLabel}`
+          : `ตีบวกล้มเหลว! ${itemName} ลดระดับเป็น +${res.newPlus}${rankLabel}`;
 
       sendTo(ws, {
         type: 'upgrade_result',
@@ -1018,6 +1163,25 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       break;
     }
 
+    case 'warp_map': {
+      const targetMapDef = MAPS[msg.mapId];
+      if (!targetMapDef) return;
+      player.mapId = msg.mapId;
+      const pos = resolveMapPosition(msg.mapId, targetMapDef.spawnX, targetMapDef.spawnY, 18);
+      player.x = pos.x;
+      player.y = pos.y;
+      player.isMoving = false;
+      sendTo(ws, { type: 'notice', text: `วาร์ปเข้าสู่ ${targetMapDef.name} แล้ว`, tone: 'success' });
+      break;
+    }
+
+    case 'set_element': {
+      if (!ELEMENT_OPTIONS.includes(msg.element)) return;
+      player.activeElement = msg.element;
+      sendTo(ws, { type: 'notice', text: `เคลือบธาตุอาวุธเป็น "${msg.element}" แล้ว`, tone: 'info' });
+      break;
+    }
+
     case 'advance_job': {
       const check = canAdvanceJob(player, msg.targetJobId);
       if (!check.ok) {
@@ -1087,13 +1251,15 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         player.statPoints += levels * 5;
       }
       player.gold = Math.max(player.gold, 50000);
+      addItemToInventory(player, 'stone_upgrade', 20, 0);
+      addItemToInventory(player, 'amber_insurance', 15, 0);
       refreshPlayerVitals(player);
       player.hp = player.maxHp;
       player.mp = player.maxMp;
       addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 90, color: '#a855f7' });
       sendTo(ws, {
         type: 'notice',
-        text: 'เปิดพลังทดสอบ Lv.45 พร้อมทอง 50,000 G สำหรับลองทุกสายอาชีพและชุดแฟชั่นแล้ว!',
+        text: 'เปิดพลังทดสอบ Lv.45 พร้อมทอง 50,000 G ดีเบียมสีแดง และอำพันลึกลับสำหรับลองทุกสายอาชีพและล่าบอสแล้ว!',
         tone: 'success',
       });
       break;
@@ -1208,6 +1374,10 @@ setInterval(() => {
     }
   }
 
+  if (tickCount % 10 === 0) {
+    cachedBossStatuses = buildBossStatuses(now);
+  }
+
   // Update Monsters & Loot per Map
   for (const mapId of Object.keys(MAPS) as MapId[]) {
     const mapPlayers = getPlayersOnMap(mapId);
@@ -1234,6 +1404,15 @@ setInterval(() => {
           mob.y = mob.homeY;
           mob.aiState = 'idle';
           mob.targetPlayerId = null;
+          if (mDef.isBoss && mDef.rank === 'บอส') {
+            broadcastChat({
+              id: nextUid('chat'),
+              channel: 'world',
+              sender: 'BOSS ALERT',
+              text: `[WORLD BOSS] ${mDef.name} (Lv.${mDef.level}) ปรากฏตัวอีกครั้ง ณ ${MAPS[mapId].name}!`,
+              timestamp: now,
+            });
+          }
         }
         continue;
       }
@@ -1440,6 +1619,7 @@ setInterval(() => {
             monsters: mobs,
             loot: drops,
             onlineCount,
+            bossStatuses: cachedBossStatuses,
           },
         });
         if (fx.length > 0 || tx.length > 0) {
@@ -1518,6 +1698,146 @@ async function startServer() {
       ok: true,
       online: Array.from(sessions.values()).filter((s) => s.player).length,
     });
+  });
+
+  const wikiMapCache = new Map<
+    string,
+    {
+      slug: string;
+      dimensions: string;
+      bigImgUrl: string;
+      minimapUrl: string;
+      pins: Array<{ kind: 'npc' | 'por'; cell: string; ids: string; leftPct: number; topPct: number; label: string }>;
+      npcs: Array<{ key: string; name: string; role: string; coord: string; imgUrl: string }>;
+      portals: Array<{ targetSlug: string; targetName: string; coord: string }>;
+      monsters: Array<{ id: string; name: string; meta: string; imgUrl: string }>;
+    }
+  >();
+
+  app.get('/api/wiki-map/:slug', async (req, res) => {
+    const slug = String(req.params.slug || '').trim();
+    if (!/^[a-z0-9_]{1,80}$/i.test(slug)) {
+      res.status(400).json({ error: 'Invalid map slug' });
+      return;
+    }
+
+    const cached = wikiMapCache.get(slug);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const fallback = {
+      slug,
+      dimensions: '256 x 256',
+      bigImgUrl: `https://asura-wiki.online/assets/img/maps/big_${slug}.png`,
+      minimapUrl: `https://asura-wiki.online/assets/img/maps/minimap_${slug}.png`,
+      pins: [] as Array<{ kind: 'npc' | 'por'; cell: string; ids: string; leftPct: number; topPct: number; label: string }>,
+      npcs: [] as Array<{ key: string; name: string; role: string; coord: string; imgUrl: string }>,
+      portals: [] as Array<{ targetSlug: string; targetName: string; coord: string }>,
+      monsters: [] as Array<{ id: string; name: string; meta: string; imgUrl: string }>,
+    };
+
+    try {
+      const response = await fetch(`https://asura-wiki.online/maps/${encodeURIComponent(slug)}`, {
+        signal: AbortSignal.timeout(6500),
+      });
+      if (!response.ok) {
+        res.json(fallback);
+        return;
+      }
+      const html = await response.text();
+
+      const dimMatch = html.match(/<header class="md-head"><h1>[^<]*<small>[^<]*·\s*([^<]+)<\/small>/);
+      const dimensions = dimMatch ? dimMatch[1].trim() : '256 x 256';
+
+      const pins: typeof fallback.pins = [];
+      const pinsBlock = html.match(/id="md-pins">([\s\S]*?)<\/div>\s*<\/div>/);
+      if (pinsBlock) {
+        for (const pm of pinsBlock[1].matchAll(
+          /<button[^>]*data-kind="(npc|por)"[^>]*data-cell="([^"]*)"[^>]*data-ids="([^"]*)"[^>]*style="left:([\d.]+)%;top:([\d.]+)%"[^>]*aria-label="([^"]*)"/g,
+        )) {
+          pins.push({
+            kind: pm[1] as 'npc' | 'por',
+            cell: pm[2],
+            ids: pm[3],
+            leftPct: Number(pm[4]),
+            topPct: Number(pm[5]),
+            label: pm[6],
+          });
+        }
+      }
+
+      const npcs: typeof fallback.npcs = [];
+      const npcSecIdx = html.indexOf('id="md-p-npc"');
+      const porSecIdx = html.indexOf('id="md-p-por"');
+      const monSecIdx = html.indexOf('id="md-p-mon"');
+
+      if (npcSecIdx >= 0 && porSecIdx > npcSecIdx) {
+        const npcHtml = html.slice(npcSecIdx, porSecIdx);
+        for (const nm of npcHtml.matchAll(
+          /<div class="md-row npc"[^>]*data-key="([^"]*)"[\s\S]*?<img class="npcimg" src="([^"]*)"[\s\S]*?<b>([^<]*)<\/b>(?:<small>([^<]*)<\/small>)?<span class="md-coord">([^<]*)<\/span>/g,
+        )) {
+          const imgPath = nm[2].startsWith('http') ? nm[2] : `https://asura-wiki.online${nm[2]}`;
+          npcs.push({
+            key: nm[1],
+            name: nm[3].trim(),
+            role: (nm[4] || '').trim(),
+            coord: nm[5].trim(),
+            imgUrl: imgPath,
+          });
+        }
+      }
+
+      const portals: typeof fallback.portals = [];
+      if (porSecIdx >= 0 && monSecIdx > porSecIdx) {
+        const porHtml = html.slice(porSecIdx, monSecIdx);
+        for (const pm of porHtml.matchAll(
+          /<div class="md-row" data-kind="por" data-key="([^"]*)"[\s\S]*?<b>([^<]*)<\/b>[\s\S]*?(?:data-cell="([^"]*)")?/g,
+        )) {
+          portals.push({
+            targetSlug: pm[1],
+            targetName: pm[2].trim(),
+            coord: (pm[3] || '').trim(),
+          });
+        }
+      }
+
+      const monsters: typeof fallback.monsters = [];
+      if (monSecIdx >= 0) {
+        const monHtml = html.slice(monSecIdx, monSecIdx + 12000);
+        for (const mm of monHtml.matchAll(
+          /<div class="md-row mon"[^>]*data-key="([^"]*)"[\s\S]*?<img class="monport" src="([^"]*)"[\s\S]*?<b>([^<]*)<\/b><small>([^<]*)<\/small>/g,
+        )) {
+          const imgPath = mm[2].startsWith('http') ? mm[2] : `https://asura-wiki.online${mm[2]}`;
+          monsters.push({
+            id: mm[1],
+            name: mm[3].trim(),
+            meta: mm[4].trim(),
+            imgUrl: imgPath,
+          });
+        }
+      }
+
+      const result = {
+        slug,
+        dimensions,
+        bigImgUrl: fallback.bigImgUrl,
+        minimapUrl: fallback.minimapUrl,
+        pins,
+        npcs,
+        portals,
+        monsters,
+      };
+      if (wikiMapCache.size >= 300) {
+        const firstKey = wikiMapCache.keys().next().value;
+        if (firstKey) wikiMapCache.delete(firstKey);
+      }
+      wikiMapCache.set(slug, result);
+      res.json(result);
+    } catch {
+      res.json(fallback);
+    }
   });
 
   if (process.env.NODE_ENV === 'production') {

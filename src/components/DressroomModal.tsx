@@ -107,7 +107,15 @@ export const DressroomModal: React.FC<DressroomModalProps> = ({
           <div>
             <h2 className="text-base font-bold text-amber-200 flex items-center gap-2">
               <Shirt className="w-4 h-4 text-pink-400" />
-              ห้องลองชุด & แฟชั่นอสุรินทร์ (1,500+ ชิ้น)
+              ห้องลองชุด & แฟชั่นอสุรินทร์ (
+              {(
+                FASHION_COSTUMES.length +
+                FASHION_HELMETS.length +
+                FASHION_MASKS.length +
+                FASHION_WINGS.length +
+                FASHION_MOUNTS.length
+              ).toLocaleString()}{' '}
+              ชิ้น + {FASHION_AURAS.length} ออร่า จาก Asura Wiki)
             </h2>
             <p className="text-xs text-stone-300">
               ลองแต่งตัวฟรีได้ทุกชุด หรือปลดล็อกด้วยทองเพื่อสวมใส่ให้ผู้เล่นอื่นเห็นในแผนที่จริง · ทองคงเหลือ:{' '}
@@ -375,6 +383,10 @@ export const DressroomModal: React.FC<DressroomModalProps> = ({
                       </span>
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-stone-100 leading-snug line-clamp-2">{item.name}</div>
+                        <div className="text-[10px] text-stone-400 truncate">
+                          #{item.id}
+                          {item.spec ? ` · ${item.spec}` : ''}
+                        </div>
                         <div className="text-[10px] font-mono-num text-amber-300 mt-0.5">
                           {equipped
                             ? 'สวมใส่อยู่'

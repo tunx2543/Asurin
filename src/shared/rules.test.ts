@@ -10,9 +10,37 @@ import {
   canDrawSpirit,
   createStarterPlayer,
   expRequiredForLevel,
+  getDebiumAmberCount,
+  getDebiumRankName,
+  getDebiumUpgradeCost,
+  getElementMultiplier,
+  inferSkillElement,
   resolveMapPosition,
 } from './rules';
-import { JOBS, JOB_ORDER, MAPS } from './gameData';
+import { JOBS, JOB_ORDER, MAP_ORDER, MAPS, MONSTERS } from './gameData';
+import { ASURA_WIKI_MONSTERS_DATA } from './asuraBossesData';
+import {
+  getPlayableMapForWikiMap,
+  WIKI_MAP_DIRECTORY,
+  WORLD_MAP_CELLS,
+  WORLD_MAP_ROUTES,
+  WORLD_ZONES,
+} from './worldMapData';
+import {
+  FASHION_AURAS,
+  FASHION_COSTUMES,
+  FASHION_HELMETS,
+  FASHION_MASKS,
+  FASHION_MOUNTS,
+  FASHION_WINGS,
+} from './fashionData';
+import {
+  DEBIUM_UPGRADE_TABLE,
+  WIKI_BUFFS,
+  WIKI_ITEMS,
+  WIKI_MAPS,
+  WIKI_MONSTERS,
+} from './wikiCatalog';
 
 test('all 22 jobs exist across human (14) and asura (8) races', () => {
   assert.equal(JOB_ORDER.length, 22);
@@ -162,7 +190,7 @@ test('applyExpAndLevelUp levels up multiple times and grants stat points + full 
   assert.equal(player.mp, player.maxMp);
 });
 
-test('attemptUpgrade handles +0 guaranteed success and failure downgrade safely', () => {
+test('attemptUpgrade handles +0 guaranteed success, failure downgrade, and +16 cap', () => {
   const guaranteed = attemptUpgrade(0, () => 0.99);
   assert.equal(guaranteed.success, true);
   assert.equal(guaranteed.newPlus, 1);
@@ -170,6 +198,37 @@ test('attemptUpgrade handles +0 guaranteed success and failure downgrade safely'
   const failedAtFour = attemptUpgrade(4, () => 0.99);
   assert.equal(failedAtFour.success, false);
   assert.equal(failedAtFour.newPlus, 3);
+
+  const capAtSixteen = attemptUpgrade(16, () => 0.0);
+  assert.equal(capAtSixteen.success, false);
+  assert.equal(capAtSixteen.newPlus, 16);
+
+  assert.equal(getDebiumRankName(1), 'ทาส');
+  assert.equal(getDebiumRankName(16), 'เทพ');
+  assert.equal(getDebiumUpgradeCost(15).stones, 9);
+  assert.equal(DEBIUM_UPGRADE_TABLE.length, 16);
+});
+
+test('Asura Wiki catalogs are populated across jobs, fashion, monsters, maps, items, and buffs', () => {
+  const totalEntries = JOB_ORDER.reduce((sum, id) => sum + JOBS[id].wikiSkills.length, 0);
+  const uniqueWikiSkills = new Set(JOB_ORDER.flatMap((id) => JOBS[id].wikiSkills.map((s) => s.id))).size;
+  assert.ok(totalEntries >= 500);
+  assert.ok(uniqueWikiSkills >= 490);
+  assert.ok(JOBS.fighter.emblemUrl?.startsWith('https://asura-wiki.online/'));
+
+  const totalFashion =
+    FASHION_COSTUMES.length +
+    FASHION_HELMETS.length +
+    FASHION_MASKS.length +
+    FASHION_WINGS.length +
+    FASHION_MOUNTS.length;
+  assert.ok(totalFashion >= 1500);
+  assert.equal(FASHION_AURAS.length, 30);
+
+  assert.equal(WIKI_MONSTERS.length, 387);
+  assert.equal(WIKI_MAPS.length, 250);
+  assert.equal(WIKI_BUFFS.length, 547);
+  assert.equal(WIKI_ITEMS.length, 501);
 });
 
 test('resolveMapPosition pushes entities out of obstacles and stays in bounds', () => {
@@ -182,4 +241,66 @@ test('resolveMapPosition pushes entities out of obstacles and stays in bounds', 
     inside.y > obs.y - 17 &&
     inside.y < obs.y + obs.h + 17;
   assert.equal(stillInside, false);
+});
+
+test('elemental advantage matrix, skill element inference, LUK crit scaling, and Amber Insurance work properly', () => {
+  const fireVsEarth = getElementMultiplier('ธาตุไฟ', 'ธาตุดิน');
+  assert.equal(fireVsEarth.relation, 'weak');
+  assert.equal(fireVsEarth.multiplier, 1.35);
+
+  const earthVsFire = getElementMultiplier('ธาตุดิน', 'ธาตุไฟ');
+  assert.equal(earthVsFire.relation, 'resist');
+  assert.ok(earthVsFire.multiplier < 1);
+
+  const lightVsDark = getElementMultiplier('ธาตุแสง', 'ธาตุมืด');
+  assert.equal(lightVsDark.relation, 'weak');
+  assert.equal(lightVsDark.multiplier, 1.35);
+
+  assert.equal(inferSkillElement('ลูกบอลเพลิงพิโรธ'), 'ธาตุไฟ');
+  assert.equal(inferSkillElement('พายุหิมะเหมันต์'), 'ธาตุน้ำ');
+  assert.equal(inferSkillElement('โจมตีธรรมดา', 'ธาตุลม'), 'ธาตุลม');
+
+  const p = createStarterPlayer('luk_1', 'นักล่า', 'assassin');
+  const baseStats = calculateDerivedStats(p.baseStats, 10, p.equipped, 'assassin');
+  p.baseStats.luk = 35;
+  const highLukStats = calculateDerivedStats(p.baseStats, 10, p.equipped, 'assassin');
+  assert.ok(highLukStats.critChance > baseStats.critChance);
+  assert.ok(highLukStats.critMultiplier > baseStats.critMultiplier);
+
+  const insuredFail = attemptUpgrade(4, () => 0.99, true);
+  assert.equal(insuredFail.success, false);
+  assert.equal(insuredFail.newPlus, 4);
+  assert.ok(getDebiumAmberCount(4) >= 1);
+});
+
+test('all 7 maps and all 48 Asura Wiki bosses/minibosses/monsters are spawned in the world', () => {
+  assert.equal(MAP_ORDER.length, 7);
+  for (const mapId of MAP_ORDER) {
+    assert.ok(MAPS[mapId], `Missing map ${mapId}`);
+  }
+
+  const wikiKeys = Object.keys(ASURA_WIKI_MONSTERS_DATA);
+  assert.equal(wikiKeys.length, 48);
+
+  const spawnedMonsterIds = new Set(
+    MAP_ORDER.flatMap((mId) => MAPS[mId].monsterSpawns.map((sp) => sp.monsterId)),
+  );
+  for (const key of wikiKeys) {
+    assert.ok(MONSTERS[key], `Missing merged monster ${key}`);
+    assert.ok(spawnedMonsterIds.has(key), `Asura Wiki monster ${key} is not spawned on any map`);
+  }
+});
+
+test('Asura World Map & 250-map directory are fully populated and route to playable regions', () => {
+  assert.equal(WORLD_MAP_CELLS.length, 236);
+  assert.equal(WORLD_MAP_ROUTES.length, 52);
+  assert.equal(WIKI_MAP_DIRECTORY.length, 250);
+  assert.ok(WORLD_ZONES.length >= 45);
+
+  assert.equal(getPlayableMapForWikiMap('southern_fort/town', 7, null, true), 'town');
+  assert.equal(getPlayableMapForWikiMap('southern_shire/field01', 2, 1, false), 'meadow');
+  assert.equal(getPlayableMapForWikiMap('windle_wood/field01', 6, 15, false), 'forest');
+  assert.equal(getPlayableMapForWikiMap('jaturakon_temple/field01', 16, 35, false), 'ruins');
+  assert.equal(getPlayableMapForWikiMap('ice_cave/field01', 9, 55, false), 'snowfield');
+  assert.equal(getPlayableMapForWikiMap('magma_dungeon/field01', 14, 70, false), 'volcano');
 });

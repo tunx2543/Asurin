@@ -1,4 +1,5 @@
 import { CLASSES, ITEMS, JOBS, MAPS } from './gameData';
+import { DEBIUM_UPGRADE_TABLE } from './wikiCatalog';
 import type {
   BaseStats,
   ClassId,
@@ -12,7 +13,72 @@ import type {
   PlayerState,
   RaceId,
   SpiritBonus,
+  WeaponElement,
 } from './types';
+
+export const ELEMENT_OPTIONS: WeaponElement[] = [
+  'ปกติ',
+  'ธาตุไฟ',
+  'ธาตุน้ำ',
+  'ธาตุดิน',
+  'ธาตุลม',
+  'ธาตุแสง',
+  'ธาตุมืด',
+];
+
+export function getElementMultiplier(
+  atkElem?: string,
+  defElem?: string,
+): { multiplier: number; relation: 'weak' | 'resist' | 'neutral' } {
+  const atk = (atkElem || 'ปกติ').trim();
+  const def = (defElem || 'ปกติ').trim();
+  if (
+    atk === 'ปกติ' ||
+    def === 'ปกติ' ||
+    atk === 'ไม่ระบุธาตุ' ||
+    def === 'ไม่ระบุธาตุ' ||
+    atk === 'ไร้ธาตุ' ||
+    def === 'ไร้ธาตุ'
+  ) {
+    return { multiplier: 1, relation: 'neutral' };
+  }
+  if (
+    (atk === 'ธาตุไฟ' && def === 'ธาตุดิน') ||
+    (atk === 'ธาตุดิน' && def === 'ธาตุลม') ||
+    (atk === 'ธาตุลม' && def === 'ธาตุน้ำ') ||
+    (atk === 'ธาตุน้ำ' && def === 'ธาตุไฟ') ||
+    (atk === 'ธาตุแสง' && def === 'ธาตุมืด') ||
+    (atk === 'ธาตุมืด' && def === 'ธาตุแสง')
+  ) {
+    return { multiplier: 1.35, relation: 'weak' };
+  }
+  if (
+    (def === 'ธาตุไฟ' && atk === 'ธาตุดิน') ||
+    (def === 'ธาตุดิน' && atk === 'ธาตุลม') ||
+    (def === 'ธาตุลม' && atk === 'ธาตุน้ำ') ||
+    (def === 'ธาตุน้ำ' && atk === 'ธาตุไฟ')
+  ) {
+    return { multiplier: 0.78, relation: 'resist' };
+  }
+  if (atk === def) {
+    return { multiplier: 0.85, relation: 'resist' };
+  }
+  return { multiplier: 1, relation: 'neutral' };
+}
+
+export function inferSkillElement(
+  skillName: string,
+  fallbackElement: WeaponElement = 'ปกติ',
+): WeaponElement {
+  const lower = skillName.toLowerCase();
+  if (/ไฟ|เพลิง|อัคคี|fire|flame|inferno|meteor/.test(lower)) return 'ธาตุไฟ';
+  if (/น้ำ|เหมันต์|วารี|แข็ง|frost|ice|aqua/.test(lower)) return 'ธาตุน้ำ';
+  if (/ดิน|หิน|พสุธา|earth|quake/.test(lower)) return 'ธาตุดิน';
+  if (/ลม|วายุ|พายุ|สายฟ้า|อสนี|wind|gale|thunder|tempest/.test(lower)) return 'ธาตุลม';
+  if (/แสง|ศักดิ์สิทธิ์|สวรรค์|เทพ|สุริย|holy|nova|light|sun/.test(lower)) return 'ธาตุแสง';
+  if (/มืด|ทมิฬ|เงา|วิญญาณ|คำสาป|ปิศาจ|shadow|dark|curse|void|soul/.test(lower)) return 'ธาตุมืด';
+  return fallbackElement;
+}
 
 export function expRequiredForLevel(level: number): number {
   const lv = Math.max(1, Math.floor(level));
@@ -151,7 +217,7 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
   def: number;
   bonusStats: BaseStats;
 } {
-  const bonusStats: BaseStats = { str: 0, agi: 0, vit: 0, int: 0, dex: 0 };
+  const bonusStats: BaseStats = { str: 0, agi: 0, vit: 0, int: 0, dex: 0, luk: 0 };
   let atk = 0;
   let matk = 0;
   let def = 0;
@@ -178,6 +244,7 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
       bonusStats.vit += itemDef.statBonuses.vit ?? 0;
       bonusStats.int += itemDef.statBonuses.int ?? 0;
       bonusStats.dex += itemDef.statBonuses.dex ?? 0;
+      bonusStats.luk = (bonusStats.luk ?? 0) + (itemDef.statBonuses.luk ?? 0);
     }
   }
 
@@ -204,6 +271,7 @@ export function calculateDerivedStats(
   const vit = baseStats.vit + eq.bonusStats.vit;
   const int = baseStats.int + eq.bonusStats.int;
   const dex = baseStats.dex + eq.bonusStats.dex;
+  const luk = (baseStats.luk ?? 5) + (eq.bonusStats.luk ?? 0);
 
   const tierBonusHp = job.tier === 'T2' ? 180 : job.tier === 'T1' ? 60 : 0;
   const tierBonusMp = job.tier === 'T2' ? 80 : job.tier === 'T1' ? 25 : 0;
@@ -225,8 +293,8 @@ export function calculateDerivedStats(
 
   const hit = Math.round(78 + level * 2 + dex * 2.2 + agi * 0.5 + spirit.hit);
   const flee = Math.round(8 + level * 1.2 + agi * 1.8 + spirit.flee);
-  const critChance = Math.min(0.6, 0.05 + dex * 0.006 + agi * 0.004 + spirit.critPct / 100);
-  const critMultiplier = 1.65 + spirit.critDmgPct / 100;
+  const critChance = Math.min(0.65, 0.05 + dex * 0.006 + agi * 0.004 + Math.max(0, luk - 5) * 0.004 + spirit.critPct / 100);
+  const critMultiplier = 1.65 + Math.max(0, luk - 5) * 0.005 + spirit.critDmgPct / 100;
   const attackCooldownMs = Math.max(360, Math.round(920 - agi * 12 - dex * 5));
   const mountBonus = fashion?.mountId ? 44 : 0;
   const moveSpeed = Math.min(365, Math.round(192 + agi * 1.9 + mountBonus));
@@ -256,16 +324,19 @@ export function calculateDamage(params: {
   critMultiplier?: number;
   skillMultiplier?: number;
   isMagic?: boolean;
+  attackerElement?: string;
+  targetElement?: string;
   rng?: () => number;
-}): { damage: number; isCrit: boolean; isMiss: boolean } {
+}): { damage: number; isCrit: boolean; isMiss: boolean; elementRelation: 'weak' | 'resist' | 'neutral' } {
   const rng = params.rng ?? Math.random;
   const mult = params.skillMultiplier ?? 1;
+  const elem = getElementMultiplier(params.attackerElement, params.targetElement);
 
   // Magic spells never miss; physical attacks check hit vs flee
   if (!params.isMagic) {
     const hitProb = Math.max(0.55, Math.min(0.98, 0.88 + (params.attackerHit - params.targetFlee) * 0.006));
     if (rng() > hitProb) {
-      return { damage: 0, isCrit: false, isMiss: true };
+      return { damage: 0, isCrit: false, isMiss: true, elementRelation: elem.relation };
     }
   }
 
@@ -274,9 +345,9 @@ export function calculateDamage(params: {
   const effectiveDef = params.isMagic ? params.targetDef * 0.55 : params.targetDef;
   const baseDamage = Math.max(4, params.atkPower * mult - effectiveDef * 0.75);
   const critScale = params.critMultiplier ?? 1.65;
-  const finalDamage = Math.max(1, Math.round(baseDamage * variance * (isCrit ? critScale : 1)));
+  const finalDamage = Math.max(1, Math.round(baseDamage * elem.multiplier * variance * (isCrit ? critScale : 1)));
 
-  return { damage: finalDamage, isCrit, isMiss: false };
+  return { damage: finalDamage, isCrit, isMiss: false, elementRelation: elem.relation };
 }
 
 export function applyExpAndLevelUp(
@@ -332,30 +403,51 @@ export function applyExpAndLevelUp(
 }
 
 export function getUpgradeSuccessRate(currentPlus: number): number {
-  const rates: Record<number, number> = {
-    0: 1.0,
-    1: 0.95,
-    2: 0.85,
-    3: 0.7,
-    4: 0.55,
-    5: 0.4,
-    6: 0.25,
+  const tier = DEBIUM_UPGRADE_TABLE.find((t) => t.fromPlus === currentPlus);
+  return tier ? tier.successRatePct / 100 : 0;
+}
+
+export function getDebiumRankName(plusLevel: number): string {
+  if (plusLevel <= 0) return 'ธรรมดา';
+  const tier = DEBIUM_UPGRADE_TABLE.find((t) => t.toPlus === plusLevel);
+  return tier?.rank ?? 'เทพ';
+}
+
+export function getDebiumUpgradeCost(currentPlus: number): {
+  stones: number;
+  gold: number;
+  amberInsurance: string;
+  rank: string;
+} {
+  const tier = DEBIUM_UPGRADE_TABLE.find((t) => t.fromPlus === currentPlus);
+  return {
+    stones: tier?.stonesRequired ?? 1,
+    gold: tier?.billaCost ?? 50,
+    amberInsurance: tier?.amberInsurance ?? '—',
+    rank: tier?.rank ?? 'เทพ',
   };
-  return rates[currentPlus] ?? 0;
+}
+
+export function getDebiumAmberCount(currentPlus: number): number {
+  const tier = DEBIUM_UPGRADE_TABLE.find((t) => t.fromPlus === currentPlus);
+  if (!tier) return 0;
+  const match = /\d+/.exec(tier.amberInsurance);
+  return match ? Number(match[0]) : 0;
 }
 
 export function attemptUpgrade(
   currentPlus: number,
   rng: () => number = Math.random,
+  useAmber = false,
 ): { success: boolean; newPlus: number } {
-  if (currentPlus >= 7) {
-    return { success: false, newPlus: 7 };
+  if (currentPlus >= 16) {
+    return { success: false, newPlus: 16 };
   }
   const rate = getUpgradeSuccessRate(currentPlus);
   const success = rng() <= rate;
   return {
     success,
-    newPlus: success ? currentPlus + 1 : Math.max(0, currentPlus - 1),
+    newPlus: success ? currentPlus + 1 : useAmber ? currentPlus : Math.max(0, currentPlus - 1),
   };
 }
 
@@ -366,7 +458,7 @@ export function createStarterPlayer(
   fashionOverride?: Partial<FashionLoadout>,
 ): PlayerState {
   const cls = CLASSES[classId] ?? CLASSES.cadet;
-  const baseStats: BaseStats = { ...cls.baseStats };
+  const baseStats: BaseStats = { ...cls.baseStats, luk: cls.baseStats.luk ?? 5 };
   const starterWeapon: InventoryItem = {
     uid: `${id}_wp_start`,
     itemId: cls.starterWeaponId,
@@ -418,7 +510,8 @@ export function createStarterPlayer(
       { uid: `${id}_pot_hp`, itemId: 'pot_hp_small', quantity: 6, plusLevel: 0 },
       { uid: `${id}_pot_mp`, itemId: 'pot_mp_small', quantity: 4, plusLevel: 0 },
       { uid: `${id}_scroll`, itemId: 'scroll_town', quantity: 2, plusLevel: 0 },
-      { uid: `${id}_stone`, itemId: 'stone_upgrade', quantity: 2, plusLevel: 0 },
+      { uid: `${id}_stone`, itemId: 'stone_upgrade', quantity: 3, plusLevel: 0 },
+      { uid: `${id}_amber`, itemId: 'amber_insurance', quantity: 3, plusLevel: 0 },
     ],
     quests: [],
     killsTotal: 0,
@@ -426,6 +519,7 @@ export function createStarterPlayer(
     buffUntil: 0,
     lastAttackAt: 0,
     isMoving: false,
+    activeElement: 'ปกติ',
   };
 }
 

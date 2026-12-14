@@ -1,17 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Backpack, BookOpen, Crown, Pause, Shield, Shirt, Volume2, VolumeX } from 'lucide-react';
+import { Backpack, BookOpen, Crown, Globe, Library, Pause, Shield, Shirt, Skull, Swords, Volume2, VolumeX } from 'lucide-react';
 import { CLASSES, JOB_ORDER, JOBS, ITEMS, MAPS, MONSTERS, NPCS } from '../shared/gameData';
-import { canAdvanceJob, canDrawSpirit } from '../shared/rules';
+import { canAdvanceJob, canDrawSpirit, ELEMENT_OPTIONS } from '../shared/rules';
 import type {
+  BossStatusEntry,
   ChatMessage,
   LootDrop,
   MonsterEntity,
   PlayerState,
   PublicPlayer,
+  WeaponElement,
 } from '../shared/types';
 import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
 
-export type HudModalId = 'status' | 'inventory' | 'quests' | 'jobs' | 'dressroom';
+export type HudModalId = 'status' | 'inventory' | 'quests' | 'jobs' | 'dressroom' | 'wiki' | 'bosses' | 'worldmap';
 
 interface GameHUDProps {
   self: PlayerState;
@@ -19,12 +21,16 @@ interface GameHUDProps {
   monsters: MonsterEntity[];
   loot: LootDrop[];
   onlineCount: number;
+  bossStatuses?: BossStatusEntry[];
   selectedMonster: MonsterEntity | null;
   chatMessages: ChatMessage[];
   muted: boolean;
+  autoHunt?: boolean;
   activeModal: HudModalId | null;
   onToggleModal: (modal: HudModalId) => void;
   onToggleMute: () => void;
+  onToggleAutoHunt?: () => void;
+  onSelectElement?: (element: WeaponElement) => void;
   onPause: () => void;
   onTriggerSkill: (slotIndex: number) => void;
   onUseQuickItem: (itemId: string) => void;
@@ -39,12 +45,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   monsters,
   loot,
   onlineCount,
+  bossStatuses = [],
   selectedMonster,
   chatMessages,
   muted,
+  autoHunt = false,
   activeModal,
   onToggleModal,
   onToggleMute,
+  onToggleAutoHunt,
+  onSelectElement,
   onPause,
   onTriggerSkill,
   onUseQuickItem,
@@ -111,6 +121,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   }
 
   const completedQuestsCount = self.quests.filter((q) => q.status === 'completed').length;
+  const aliveWorldBossCount = bossStatuses.filter((b) => b.rank === 'บอส' && b.alive).length;
   const hasJobOrSpiritAlert = JOB_ORDER.some((jid) => {
     const j = JOBS[jid];
     if (j.race !== self.race) return false;
@@ -210,6 +221,24 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <span className="text-amber-300 font-semibold whitespace-nowrap">
                 {self.gold.toLocaleString()} G
               </span>
+              {onSelectElement && (
+                <select
+                  aria-label="เลือกธาตุอาวุธ"
+                  title="เคลือบธาตุอาวุธ (ไฟ>ดิน>ลม>น้ำ>ไฟ, แสง<->มืด)"
+                  value={self.activeElement ?? 'ปกติ'}
+                  onChange={(e) => {
+                    e.currentTarget.blur();
+                    onSelectElement(e.target.value as WeaponElement);
+                  }}
+                  className="bg-[#0b0e15] border border-amber-700/60 rounded px-1 py-0.5 text-[9px] sm:text-[10px] text-amber-200 focus:outline-none cursor-pointer"
+                >
+                  {ELEMENT_OPTIONS.map((el) => (
+                    <option key={el} value={el}>
+                      {el}
+                    </option>
+                  ))}
+                </select>
+              )}
               {self.statPoints > 0 && (
                 <button
                   type="button"
@@ -227,39 +256,93 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         </div>
 
-        {/* Center Target Monster Bar */}
-        {selectedMonster && selectedMonster.alive && MONSTERS[selectedMonster.monsterId] && (
-          <div className="hidden sm:flex flex-col items-center bg-[#141722]/90 border border-red-800/70 rounded-lg px-4 py-2 min-w-[230px] shadow-lg">
-            <div className="flex items-center justify-between w-full text-xs mb-1">
-              <span className="font-bold text-amber-100">
-                {MONSTERS[selectedMonster.monsterId].name}
-              </span>
-              <span className="font-mono-num text-stone-300">
-                Lv.{MONSTERS[selectedMonster.monsterId].level}
-              </span>
+        {/* Center Target Monster / Boss Encounter Bar */}
+        {selectedMonster && selectedMonster.alive && MONSTERS[selectedMonster.monsterId] && (() => {
+          const mDef = MONSTERS[selectedMonster.monsterId];
+          const pct = Math.max(0, Math.min(100, (selectedMonster.hp / Math.max(1, selectedMonster.maxHp)) * 100));
+          const isBoss = Boolean(mDef.isBoss);
+
+          return (
+            <div
+              className={`hidden sm:flex items-center gap-3 rounded-lg px-3.5 py-2 shadow-xl border ${
+                isBoss
+                  ? 'bg-gradient-to-r from-[#231018]/95 via-[#181524]/95 to-[#231018]/95 border-amber-500/80 min-w-[300px]'
+                  : 'bg-[#141722]/90 border-red-800/70 min-w-[240px]'
+              }`}
+            >
+              {mDef.wikiImgUrl && (
+                <div
+                  className={`w-10 h-10 rounded-md bg-[#0b0e15] border flex items-center justify-center shrink-0 overflow-hidden ${
+                    isBoss ? 'border-amber-400/80' : 'border-stone-700'
+                  }`}
+                >
+                  <img
+                    src={mDef.wikiImgUrl}
+                    alt={mDef.name}
+                    referrerPolicy="no-referrer"
+                    className="max-w-full max-h-full object-contain"
+                  />
+                </div>
+              )}
+              <div className="flex-1 min-w-[180px]">
+                <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {isBoss && (
+                      <span className="px-1.5 py-0.2 rounded bg-red-600 text-white text-[9px] font-bold shrink-0">
+                        {mDef.rank ?? 'บอส'}
+                      </span>
+                    )}
+                    <span className={`font-bold truncate ${isBoss ? 'text-amber-200' : 'text-amber-100'}`}>
+                      {mDef.name}
+                    </span>
+                  </div>
+                  <span className="font-mono-num text-stone-300 shrink-0">Lv.{mDef.level}</span>
+                </div>
+                <div className="w-full h-2.5 bg-stone-950 rounded-sm overflow-hidden border border-stone-700">
+                  <div
+                    className={`h-full transition-all duration-100 ${
+                      isBoss ? 'bg-gradient-to-r from-red-600 via-orange-500 to-amber-400' : 'bg-red-500'
+                    }`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[10px] font-mono-num text-stone-300 mt-0.5">
+                  <span>
+                    {Math.round(selectedMonster.hp).toLocaleString()} / {Math.round(selectedMonster.maxHp).toLocaleString()}
+                  </span>
+                  <span className="text-sky-300">
+                    {mDef.element ?? 'ปกติ'}
+                    {mDef.race ? ` · ${mDef.race}` : ''}
+                  </span>
+                </div>
+              </div>
             </div>
-            <div className="w-full h-2.5 bg-stone-950 rounded-sm overflow-hidden border border-stone-700">
-              <div
-                className="h-full bg-red-500 transition-all duration-100"
-                style={{
-                  width: `${Math.max(0, Math.min(100, (selectedMonster.hp / selectedMonster.maxHp) * 100))}%`,
-                }}
-              />
-            </div>
-            <div className="text-[10px] font-mono-num text-stone-300 mt-0.5">
-              {Math.round(selectedMonster.hp)} / {Math.round(selectedMonster.maxHp)}
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Top-Right Minimap & Utility Buttons */}
         <div className="pointer-events-auto flex flex-col items-end gap-1.5 sm:gap-2 shrink-0">
-          <div className="sm:hidden bg-[#141722]/90 border border-[#8c6a36]/65 rounded-md px-2 py-1 text-[11px] font-semibold text-amber-200 max-w-[140px] truncate">
-            {mapDef.name}
-          </div>
-          <div className="hidden sm:block bg-[#141722]/90 border border-[#8c6a36]/65 rounded-lg p-2 shadow-lg">
-            <div className="flex items-center justify-between gap-3 text-[11px] mb-1.5">
-              <span className="font-semibold text-amber-200 truncate max-w-[115px]">{mapDef.name}</span>
+          <button
+            type="button"
+            tabIndex={-1}
+            title="เปิดแผนที่โลกอสุรา [G]"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleModal('worldmap');
+            }}
+            className="sm:hidden bg-[#141722]/90 border border-[#8c6a36]/65 hover:border-sky-400 rounded-md px-2 py-1 text-[11px] font-semibold text-amber-200 max-w-[155px] truncate cursor-pointer"
+          >
+            {mapDef.name} [G]
+          </button>
+          <div
+            role="button"
+            tabIndex={-1}
+            title="คลิกเพื่อเปิดแผนที่โลก & 250 แมพ [G]"
+            onClick={() => onToggleModal('worldmap')}
+            className="hidden sm:block bg-[#141722]/90 hover:border-sky-400/80 border border-[#8c6a36]/65 rounded-lg p-2 shadow-lg cursor-pointer transition-colors"
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px] mb-1.5">
+              <span className="font-semibold text-amber-200 truncate max-w-[105px]">{mapDef.name}</span>
               <span className="font-mono-num text-stone-400">ออนไลน์ {onlineCount}</span>
             </div>
             <div
@@ -429,6 +512,65 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <button
               type="button"
               tabIndex={-1}
+              aria-label="เรดาร์มหาบอสโลก (B)"
+              title="เรดาร์มหาบอสโลก & วาร์ป [B]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleModal('bosses');
+              }}
+              className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
+                activeModal === 'bosses'
+                  ? 'bg-red-600 border-red-300 text-white'
+                  : 'bg-[#141722]/90 border-red-700/65 text-red-300 hover:bg-stone-800'
+              }`}
+            >
+              <Skull className="w-4 h-4" />
+              {aliveWorldBossCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-3.5 h-3.5 px-0.5 rounded-full bg-emerald-400 text-stone-950 text-[9px] font-mono-num font-bold flex items-center justify-center">
+                  {aliveWorldBossCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="แผนที่โลก (G)"
+              title="แผนที่โลก & สารบัญ 250 แมพ [G]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleModal('worldmap');
+              }}
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
+                activeModal === 'worldmap'
+                  ? 'bg-sky-500 border-sky-200 text-stone-950'
+                  : 'bg-[#141722]/90 border-sky-700/65 text-sky-300 hover:bg-stone-800'
+              }`}
+            >
+              <Globe className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="สารานุกรมอสุรา (K)"
+              title="สารานุกรมข้อมูล Asura Wiki [K]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleModal('wiki');
+              }}
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
+                activeModal === 'wiki'
+                  ? 'bg-sky-500 border-sky-300 text-stone-950'
+                  : 'bg-[#141722]/90 border-[#8c6a36]/65 text-sky-200 hover:bg-stone-800'
+              }`}
+            >
+              <Library className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
               aria-label={muted ? 'เปิดเสียง (M)' : 'ปิดเสียง (M)'}
               title="เปิด/ปิดเสียง [M]"
               onClick={(e) => {
@@ -517,6 +659,30 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           )}
 
           <div className="flex items-center gap-0.5 sm:gap-1.5 bg-[#141722]/92 border border-[#8c6a36]/70 rounded-lg p-1 sm:p-1.5 shadow-xl max-w-full overflow-x-auto">
+            {/* Auto-Hunt Toggle */}
+            {onToggleAutoHunt && (
+              <button
+                type="button"
+                tabIndex={-1}
+                title="บอทล่ามอนสเตอร์อัตโนมัติ [Z]"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleAutoHunt();
+                }}
+                className={`relative w-9 h-10 sm:w-11 sm:h-11 rounded-md border flex flex-col items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                  autoHunt
+                    ? 'bg-emerald-500 border-emerald-200 text-stone-950 animate-pulse'
+                    : 'bg-stone-900 hover:bg-stone-800 border-stone-600 text-emerald-300'
+                }`}
+              >
+                <Swords className="w-3.5 h-3.5" />
+                <span className="text-[7px] sm:text-[8px] font-bold leading-tight mt-0.5">
+                  {autoHunt ? 'บอท ON' : 'ออโต้'}
+                </span>
+                <span className="text-[7px] font-mono-num opacity-80">[Z]</span>
+              </button>
+            )}
+
             {/* Basic Attack */}
             <button
               type="button"

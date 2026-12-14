@@ -398,19 +398,32 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
   ctx.rotate(facingAngle + idleTilt + swingAngle);
   if (wPlus >= 1) {
     ctx.strokeStyle =
-      wPlus >= 6
-        ? 'rgba(249,115,22,0.5)'
-        : wPlus >= 4
-          ? 'rgba(251,191,36,0.45)'
-          : 'rgba(56,189,248,0.45)';
-    ctx.lineWidth = 8;
+      wPlus >= 14
+        ? 'rgba(244,63,94,0.7)'
+        : wPlus >= 10
+          ? 'rgba(168,85,247,0.6)'
+          : wPlus >= 6
+            ? 'rgba(249,115,22,0.55)'
+            : wPlus >= 4
+              ? 'rgba(251,191,36,0.45)'
+              : 'rgba(56,189,248,0.45)';
+    ctx.lineWidth = wPlus >= 12 ? 10 : 8;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.lineTo(wLen, 0);
     ctx.stroke();
   }
-  ctx.strokeStyle = wPlus >= 4 ? '#fde047' : job.isMagicBasic ? job.accentColor : '#e2e8f0';
+  ctx.strokeStyle =
+    wPlus >= 14
+      ? '#fda4af'
+      : wPlus >= 10
+        ? '#e9d5ff'
+        : wPlus >= 4
+          ? '#fde047'
+          : job.isMagicBasic
+            ? job.accentColor
+            : '#e2e8f0';
   ctx.lineWidth = job.isMagicBasic ? 3 : 4.2;
   ctx.lineCap = 'round';
   ctx.beginPath();
