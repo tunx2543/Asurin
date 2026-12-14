@@ -1051,15 +1051,37 @@ export default function App() {
               soundEngine.playPickup();
               sendMsg({ type: 'buy_item', itemId });
             }}
-            onUpgradeSlot={(slot: EquipSlot, useAmber?: boolean) =>
-              sendMsg({ type: 'upgrade_equip', slot, useAmber })
+            onUpgradeSlot={(payload) =>
+              sendMsg({
+                type: 'upgrade_equip',
+                slot: payload.slot,
+                useAmber: payload.useAmber,
+                debiumItemId: payload.debiumItemId,
+                chanceItemId: payload.chanceItemId,
+                protectItemId: payload.protectItemId,
+              })
             }
             onCraftRecipe={(recipeId: number, count = 1) => {
               soundEngine.playPickup();
               sendMsg({ type: 'craft_recipe', recipeId, count });
             }}
             onEnhanceSlot={(slot: EquipSlot) => sendMsg({ type: 'enhance_slot', slot })}
-            onFuseSlot={(slot: EquipSlot) => sendMsg({ type: 'fuse_slot', slot })}
+            onFuseSlot={(payload) =>
+              sendMsg({
+                type: 'fuse_slot',
+                slot: payload.slot,
+                action: payload.action,
+                lockedIndices: payload.lockedIndices,
+                useAmber: payload.useAmber,
+              })
+            }
+            onResetSlot={(slot: EquipSlot, target: 'enhance' | 'refine' | 'fusion') =>
+              sendMsg({ type: 'reset_slot', slot, target })
+            }
+            onPowderSnack={(itemUid: string, count = 1) => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'powder_snack', itemUid, count });
+            }}
             onRebirthSlot={(slot: EquipSlot, tabletItemId: string) =>
               sendMsg({ type: 'rebirth_slot', slot, tabletItemId })
             }

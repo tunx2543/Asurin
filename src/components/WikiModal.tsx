@@ -623,11 +623,34 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
           )}
 
           {tab === 'debium' && (
-            <div className="space-y-3">
+            <div className="space-y-4">
               <p className="text-xs text-stone-300">
                 ตารางอัตราสำเร็จการตีบวกด้วยแร่ดีเบียมตั้งแต่ <strong className="text-amber-300">+1 (ทาส)</strong> จนถึง{' '}
-                <strong className="text-rose-300">+16 (เทพ)</strong> อ้างอิงจากข้อมูลระบบดีเบียม Asura Wiki
+                <strong className="text-rose-300">+16 (เทพ)</strong> พร้อมดีเบียม 7 สี ใบเพิ่มโอกาส และตัวช่วยปรับแต่งอุปกรณ์จาก{' '}
+                <span className="text-sky-300">asura-wiki.online/modify</span>
               </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+                {[
+                  { name: 'ดีเบียมสีแดง (#10214)', hex: '#ef4444', note: 'ศาสตราเวท (ออร่าแดง)' },
+                  { name: 'ดีเบียมสีม่วง (#10215)', hex: '#a855f7', note: 'กาลเวลา (ออร่าม่วง)' },
+                  { name: 'ดีเบียมสีฟ้า (#10216)', hex: '#38bdf8', note: 'ความว่างเปล่า (ออร่าฟ้า)' },
+                  { name: 'ดีเบียมสีเขียว (#10217)', hex: '#22c55e', note: 'ความสมบูรณ์ (ออร่าเขียว)' },
+                  { name: 'ดีเบียมสีเหลือง (#10218)', hex: '#facc15', note: 'ความลวง (ออร่าเหลือง)' },
+                  { name: 'ดีเบียมสีส้ม (#10219)', hex: '#f97316', note: 'มหาโชค (ออร่าส้ม)' },
+                  { name: 'ดีเบียมสีรุ้ง (#10939)', hex: '#f472b6', note: 'แห่งแฟชั่น (ประกายสายรุ้ง 7 สี)' },
+                  { name: 'ดีเบียมทองคำขาว (#10940)', hex: '#e2e8f0', note: 'เสริมค่าพลังฟิวชัน 50%' },
+                ].map((c) => (
+                  <div key={c.name} className="p-2.5 rounded bg-[#0e1119] border border-stone-800 flex items-center gap-2.5">
+                    <span className="w-3.5 h-3.5 rounded-full shrink-0 border border-white/30" style={{ backgroundColor: c.hex }} />
+                    <div className="min-w-0">
+                      <div className="font-bold text-stone-100 truncate">{c.name}</div>
+                      <div className="text-[10px] text-stone-400 truncate">{c.note}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
               <div className="overflow-x-auto rounded-lg border border-stone-800">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-[#0e1119] text-amber-200 border-b border-stone-800">

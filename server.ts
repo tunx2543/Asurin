@@ -7,7 +7,11 @@ import {
   ASURA_EXCHANGE_OFFERS,
   CHARACTER_REBIRTH_MAX,
   CHARACTER_REBIRTH_TIERS,
+  DEBIUM_COLOR_STONES,
   ENHANCE_TIER_RULES,
+  GEM_MODIFY_COSTS,
+  MODIFY_CHANCE_SCROLLS,
+  MODIFY_PROTECT_ITEMS,
   MOUNT_EVOLUTION_TIERS,
   REBIRTH_OFFERINGS,
   REBIRTH_TABLET_RULES,
@@ -31,6 +35,7 @@ import {
   canAdvanceJob,
   canDrawSpirit,
   canEquipItemForJob,
+  changeFusionOptions,
   createDefaultFashion,
   createDefaultProfessions,
   createStarterPlayer,
@@ -41,9 +46,11 @@ import {
   getDebiumUpgradeCost,
   getGatherItemsForNode,
   getItemDef,
+  getPowderForSnackItemId,
   inferSkillElement,
   resolveMapPosition,
   rollFusionOptions,
+  upgradeFusionValues,
 } from './src/shared/rules';
 import { buildGatheringNodesForMap } from './src/shared/worldBuilder';
 import type {
@@ -51,9 +58,11 @@ import type {
   ChatMessage,
   ClientMessage,
   CombatEffectEvent,
+  DebiumColorId,
   EquipSlot,
   FloatingTextEvent,
   GatheringNodeEntity,
+  GemSlotType,
   InventoryItem,
   LootDrop,
   MapId,
@@ -228,6 +237,7 @@ function toPublicPlayer(s: ClientSession): PublicPlayer {
     hp: p.hp,
     maxHp: p.maxHp,
     weaponPlus: p.equipped.weapon?.plusLevel ?? 0,
+    weaponColor: p.equipped.weapon?.debiumColor,
     isMoving: p.isMoving,
     lastSwingAt: s.lastSwingAt,
     buffActive: p.buffUntil > Date.now(),
@@ -256,6 +266,26 @@ function consumeInventoryItem(player: PlayerState, itemId: string, qty: number):
     if (it.quantity <= 0) player.inventory.splice(i, 1);
   }
   return true;
+}
+
+function countDebiumStone(player: PlayerState, stoneItemId: string): number {
+  if (stoneItemId === 'stone_upgrade' || stoneItemId === 'wiki_10214') {
+    return countInventoryItem(player, 'stone_upgrade') + countInventoryItem(player, 'wiki_10214');
+  }
+  return countInventoryItem(player, stoneItemId);
+}
+
+function consumeDebiumStone(player: PlayerState, stoneItemId: string, qty: number): boolean {
+  if (stoneItemId === 'stone_upgrade' || stoneItemId === 'wiki_10214') {
+    if (countDebiumStone(player, stoneItemId) < qty) return false;
+    const baseHave = countInventoryItem(player, 'stone_upgrade');
+    const takeBase = Math.min(qty, baseHave);
+    if (takeBase > 0) consumeInventoryItem(player, 'stone_upgrade', takeBase);
+    const takeAlt = qty - takeBase;
+    if (takeAlt > 0) consumeInventoryItem(player, 'wiki_10214', takeAlt);
+    return true;
+  }
+  return consumeInventoryItem(player, stoneItemId, qty);
 }
 
 function addItemToInventory(player: PlayerState, itemId: string, quantity = 1, plusLevel = 0): boolean {
@@ -328,13 +358,26 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     }
   }
 
-  // Grant EXP directly to killer + Pet EXP
+  // Grant EXP directly to killer (with Soul Gem / Fusion EXP bonus) + Pet EXP
+  const killerDerived = calculateDerivedStats(
+    killer.baseStats,
+    killer.level,
+    killer.equipped,
+    killer.classId,
+    killer.buffUntil > now,
+    killer.collectedSpirits,
+    killer.race,
+    killer.fashion,
+    killer.activePet,
+    killer.mountRank ?? 0,
+  );
+  const expGain = Math.max(1, Math.round(mDef.expReward * (1 + (killerDerived.expRatePct ?? 0) / 100)));
   const oldLevel = killer.level;
-  const lvlRes = applyExpAndLevelUp(killer, mDef.expReward);
+  const lvlRes = applyExpAndLevelUp(killer, expGain);
   addFloatingText(mob.mapId, {
     x: mob.x,
     y: mob.y - 24,
-    text: `+${mDef.expReward} EXP`,
+    text: `+${expGain} EXP`,
     tone: 'exp',
   });
 
@@ -429,8 +472,9 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     createdAt: now,
   });
 
-  // Spawn item drops on ground (LUK increases drop luck)
-  const lukFactor = 1 + Math.max(0, (killer.baseStats.luk ?? 5) - 5) * 0.006;
+  // Spawn item drops on ground (LUK & Drop Rate bonus increase drop luck)
+  const dropBonus = 1 + (killerDerived.dropRatePct ?? 0) / 100;
+  const lukFactor = (1 + Math.max(0, (killer.baseStats.luk ?? 5) - 5) * 0.006) * dropBonus;
   for (const drop of mDef.drops) {
     if (Math.random() <= Math.min(1, drop.chance * lukFactor)) {
       lootByMap[mob.mapId].push({
@@ -447,7 +491,7 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     }
   }
 
-  // Asura System & Exchange Drops (Enhance shards, Ether, Soul Gems, Tablets, Coins, Pets)
+  // Asura System & Modify Drops (Enhance shards, Ether, Colored Debium, Chance/Protect catalysts, Gem Mods, Snacks)
   const spawnGroundDrop = (itemId: string, isMvp = false) => {
     if (!getItemDef(itemId)) return;
     lootByMap[mob.mapId].push({
@@ -465,8 +509,16 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
 
   if (Math.random() <= 0.18 * lukFactor) spawnGroundDrop('wiki_2210');
   if (Math.random() <= 0.1 * lukFactor) spawnGroundDrop('wiki_2456');
+  if (mDef.level >= 15 && Math.random() <= 0.08 * lukFactor) {
+    const snackPool = ['wiki_2249', 'wiki_2250', 'wiki_2252', 'wiki_2287', 'wiki_2288', 'wiki_2285'];
+    spawnGroundDrop(snackPool[Math.floor(Math.random() * snackPool.length)]);
+  }
   if (mDef.level >= 22 && Math.random() <= 0.09 * lukFactor) {
     spawnGroundDrop(Math.random() < 0.55 ? 'wiki_2362' : 'wiki_10941');
+  }
+  if (mDef.level >= 28 && Math.random() <= 0.07 * lukFactor) {
+    const modPool = ['wiki_10215', 'wiki_10216', 'wiki_10217', 'wiki_10218', 'wiki_10219', 'wiki_2062', 'wiki_2065'];
+    spawnGroundDrop(modPool[Math.floor(Math.random() * modPool.length)]);
   }
   if (mDef.level >= 35 && Math.random() <= 0.06 * lukFactor) {
     spawnGroundDrop(Math.random() < 0.5 ? 'wiki_9994' : 'wiki_10987');
@@ -478,9 +530,21 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     spawnGroundDrop(coinPick, true);
     spawnGroundDrop(mDef.level >= 40 ? 'wiki_2362' : 'wiki_2210', true);
     spawnGroundDrop(Math.random() < 0.5 ? 'wiki_10996' : 'wiki_10987', true);
-    const gemDrops = ['wiki_10992', 'wiki_10993', 'wiki_10994'];
+    const gemDrops = ['wiki_10992', 'wiki_10993', 'wiki_10994', 'wiki_10995'];
     if (Math.random() <= 0.55) {
       spawnGroundDrop(gemDrops[Math.floor(Math.random() * gemDrops.length)], true);
+    }
+    if (Math.random() <= 0.45) {
+      const debiumColors = ['wiki_10215', 'wiki_10216', 'wiki_10217', 'wiki_10218', 'wiki_10219', 'wiki_10939', 'wiki_10940'];
+      spawnGroundDrop(debiumColors[Math.floor(Math.random() * debiumColors.length)], true);
+    }
+    if (Math.random() <= 0.45) {
+      const catalysts = ['wiki_2061', 'wiki_2062', 'wiki_2065', 'wiki_2066', 'wiki_2067', 'wiki_2068', 'wiki_2242'];
+      spawnGroundDrop(catalysts[Math.floor(Math.random() * catalysts.length)], true);
+    }
+    if (Math.random() <= 0.4) {
+      const gemMods = ['wiki_10988', 'wiki_10989', 'wiki_10990', 'wiki_10991'];
+      spawnGroundDrop(gemMods[Math.floor(Math.random() * gemMods.length)], true);
     }
     if (Math.random() <= 0.45) {
       spawnGroundDrop(mDef.level >= 60 ? 'wiki_9996' : 'wiki_9995', true);
@@ -559,19 +623,26 @@ function hydrateSavedPlayer(saved: Partial<PlayerState>, newId: string): PlayerS
   if (saved.activeElement && ELEMENT_OPTIONS.includes(saved.activeElement)) {
     base.activeElement = saved.activeElement;
   }
+  const validColors: DebiumColorId[] = ['red', 'purple', 'blue', 'green', 'yellow', 'orange', 'rainbow'];
+  const validGemTypes: GemSlotType[] = ['attack', 'defense', 'support', 'special'];
   const sanitizeGearItem = (raw: InventoryItem, prefix: string): InventoryItem => ({
     uid: nextUid(prefix),
     itemId: raw.itemId,
     quantity: Math.max(1, Math.floor(raw.quantity || 1)),
     plusLevel: Math.max(0, Math.min(16, Math.floor(raw.plusLevel || 0))),
+    debiumColor: raw.debiumColor && validColors.includes(raw.debiumColor) ? raw.debiumColor : undefined,
     enhanceTier: typeof raw.enhanceTier === 'number' ? Math.max(0, Math.min(4, Math.floor(raw.enhanceTier))) : 0,
     enhanceStep: typeof raw.enhanceStep === 'number' ? Math.max(0, Math.min(9, Math.floor(raw.enhanceStep))) : 0,
     rebirthLevel: typeof raw.rebirthLevel === 'number' ? Math.max(0, Math.min(6, Math.floor(raw.rebirthLevel))) : 0,
     fusionOptions: Array.isArray(raw.fusionOptions) ? raw.fusionOptions.slice(0, 3) : undefined,
-    gemSlotType: raw.gemSlotType,
+    gemSlotType: raw.gemSlotType && validGemTypes.includes(raw.gemSlotType) ? raw.gemSlotType : undefined,
     gemSlotLevel: typeof raw.gemSlotLevel === 'number' ? Math.max(1, Math.min(3, Math.floor(raw.gemSlotLevel))) : undefined,
     socketedGem: raw.socketedGem ?? null,
   });
+
+  if (Array.isArray(saved.extractedFusionOptions)) {
+    base.extractedFusionOptions = saved.extractedFusionOptions.slice(0, 3);
+  }
 
   if (saved.equipped) {
     if (saved.equipped.weapon && getItemDef(saved.equipped.weapon.itemId)) {
@@ -1382,16 +1453,46 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
         return;
       }
+
+      const stone =
+        DEBIUM_COLOR_STONES.find(
+          (s) => s.itemId === msg.debiumItemId || (s.altWikiId && `wiki_${s.altWikiId}` === msg.debiumItemId),
+        ) ?? DEBIUM_COLOR_STONES[0];
+
+      // If already +16, allow changing Debium weapon aura color directly with 1 stone + 100 G
       if (targetItem.plusLevel >= 16) {
-        sendTo(ws, { type: 'notice', text: 'อุปกรณ์นี้ตีบวกถึงระดับสูงสุด (+16 เทพ) แล้ว', tone: 'info' });
+        if (stone.colorId === targetItem.debiumColor) {
+          sendTo(ws, { type: 'notice', text: 'อุปกรณ์นี้ตีบวกถึงระดับสูงสุด (+16 เทพ) แล้ว', tone: 'info' });
+          return;
+        }
+        if (countDebiumStone(player, stone.itemId) < 1) {
+          sendTo(ws, { type: 'notice', text: `ต้องใช้ ${stone.name} ×1 เพื่อเปลี่ยนสีออร่า`, tone: 'warning' });
+          return;
+        }
+        if (player.gold < 100) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 100 G', tone: 'warning' });
+          return;
+        }
+        player.gold -= 100;
+        consumeDebiumStone(player, stone.itemId, 1);
+        targetItem.debiumColor = stone.colorId;
+        refreshPlayerVitals(player);
+        sendTo(ws, {
+          type: 'upgrade_result',
+          success: true,
+          slot: msg.slot,
+          newPlus: targetItem.plusLevel,
+          message: `ย้อมออร่าด้วย ${stone.name} สำเร็จ!`,
+        });
         return;
       }
+
       const cost = getDebiumUpgradeCost(targetItem.plusLevel);
-      const totalStones = countInventoryItem(player, 'stone_upgrade');
+      const totalStones = countDebiumStone(player, stone.itemId);
       if (totalStones < cost.stones) {
         sendTo(ws, {
           type: 'notice',
-          text: `ต้องใช้ ดีเบียมสีแดง ${cost.stones} ก้อน (มี ${totalStones} ก้อน)`,
+          text: `ต้องใช้ ${stone.name} ${cost.stones} ก้อน (มี ${totalStones} ก้อน)`,
           tone: 'warning',
         });
         return;
@@ -1401,35 +1502,56 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         return;
       }
 
-      const amberNeeded = msg.useAmber ? getDebiumAmberCount(targetItem.plusLevel) : 0;
-      const totalAmbers = countInventoryItem(player, 'amber_insurance');
-      if (amberNeeded > 0 && totalAmbers < amberNeeded) {
+      const chanceScroll = msg.chanceItemId
+        ? MODIFY_CHANCE_SCROLLS.find((c) => c.itemId === msg.chanceItemId)
+        : undefined;
+      if (chanceScroll && countInventoryItem(player, chanceScroll.itemId) < 1) {
+        sendTo(ws, { type: 'notice', text: `ไม่มี ${chanceScroll.name} ในกระเป๋า`, tone: 'warning' });
+        return;
+      }
+
+      const reqProtectId = msg.protectItemId ?? (msg.useAmber ? 'amber_insurance' : undefined);
+      const protectDef = reqProtectId
+        ? MODIFY_PROTECT_ITEMS.find((p) => p.itemId === reqProtectId)
+        : undefined;
+      const protectQty = protectDef
+        ? protectDef.usesTierAmberCount
+          ? getDebiumAmberCount(targetItem.plusLevel)
+          : 1
+        : 0;
+      if (protectDef && protectQty > 0 && countInventoryItem(player, protectDef.itemId) < protectQty) {
         sendTo(ws, {
           type: 'notice',
-          text: `ต้องใช้อำพันลึกลับ ${amberNeeded} ก้อน สำหรับประกันดีเบียม (มี ${totalAmbers} ก้อน)`,
+          text: `ต้องใช้ ${protectDef.name} ${protectQty} ชิ้น (มี ${countInventoryItem(player, protectDef.itemId)})`,
           tone: 'warning',
         });
         return;
       }
 
       player.gold -= cost.gold;
-      consumeInventoryItem(player, 'stone_upgrade', cost.stones);
+      consumeDebiumStone(player, stone.itemId, cost.stones);
+      if (chanceScroll) consumeInventoryItem(player, chanceScroll.itemId, 1);
+      if (protectDef && protectQty > 0) consumeInventoryItem(player, protectDef.itemId, protectQty);
 
-      const useAmberFlag = Boolean(msg.useAmber && amberNeeded > 0);
-      if (useAmberFlag) {
-        consumeInventoryItem(player, 'amber_insurance', amberNeeded);
-      }
-
-      const res = attemptUpgrade(targetItem.plusLevel, Math.random, useAmberFlag);
+      const res = attemptUpgrade(
+        targetItem.plusLevel,
+        Math.random,
+        false,
+        chanceScroll?.bonusPct ?? 0,
+        protectDef?.saveRatePct ?? 0,
+      );
       targetItem.plusLevel = res.newPlus;
+      if (res.success || !targetItem.debiumColor) {
+        if (res.success) targetItem.debiumColor = stone.colorId;
+      }
       refreshPlayerVitals(player);
 
       const itemName = getItemDef(targetItem.itemId)?.name ?? 'อุปกรณ์';
       const rankLabel = res.newPlus > 0 ? ` (${getDebiumRankName(res.newPlus)})` : '';
       const resultMsg = res.success
-        ? `ตีบวกสำเร็จ! ${itemName} เลื่อนเป็น +${res.newPlus}${rankLabel}`
-        : useAmberFlag
-          ? `ตีบวกล้มเหลว! อำพันลึกลับช่วยปกป้อง ${itemName} คงอยู่ที่ +${res.newPlus}${rankLabel}`
+        ? `ตีบวกสำเร็จด้วย ${stone.name}! ${itemName} เลื่อนเป็น +${res.newPlus}${rankLabel}`
+        : res.savedByProtect
+          ? `ตีบวกล้มเหลว! ${protectDef?.name ?? 'ตัวประกัน'} ช่วยปกป้อง ${itemName} คงอยู่ที่ +${res.newPlus}${rankLabel}`
           : `ตีบวกล้มเหลว! ${itemName} ลดระดับเป็น +${res.newPlus}${rankLabel}`;
 
       sendTo(ws, {
@@ -1494,22 +1616,228 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
         return;
       }
-      const etherId = countInventoryItem(player, 'wiki_2456') > 0 ? 'wiki_2456' : 'wiki_10996';
-      if (countInventoryItem(player, etherId) < 1) {
-        sendTo(ws, { type: 'notice', text: 'ต้องใช้อีเทอร์ลึกลับ หรือ วิญญาณแห่งฟิวชัน อย่างน้อย 1 ชิ้น', tone: 'warning' });
+      const action = msg.action ?? 'fuse';
+
+      if (action === 'fuse') {
+        const etherId = countInventoryItem(player, 'wiki_2456') > 0 ? 'wiki_2456' : 'wiki_10996';
+        if (countInventoryItem(player, etherId) < 1) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้อีเทอร์ลึกลับ หรือ วิญญาณแห่งฟิวชัน อย่างน้อย 1 ชิ้น', tone: 'warning' });
+          return;
+        }
+        if (player.gold < 200) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 200 G สำหรับฟิวชัน', tone: 'warning' });
+          return;
+        }
+        player.gold -= 200;
+        consumeInventoryItem(player, etherId, 1);
+        targetItem.fusionOptions = rollFusionOptions();
+        refreshPlayerVitals(player);
+        sendTo(ws, {
+          type: 'notice',
+          text: `ฟิวชันสำเร็จ! สุ่มออปชันใหม่ ${targetItem.fusionOptions.map((o) => `${o.label}+${o.value}`).join(', ')}`,
+          tone: 'success',
+        });
+      } else if (action === 'change') {
+        const currentOpts = targetItem.fusionOptions ?? [];
+        if (currentOpts.length === 0) {
+          sendTo(ws, { type: 'notice', text: 'อุปกรณ์นี้ยังไม่มีพลังฟิวชัน กรุณาฟิวชันก่อนปรับพลัง', tone: 'warning' });
+          return;
+        }
+        const validLocked = [...new Set(msg.lockedIndices ?? [])].filter(
+          (i) => Number.isInteger(i) && i >= 0 && i < currentOpts.length,
+        );
+        if (validLocked.length >= currentOpts.length) {
+          sendTo(ws, { type: 'notice', text: 'กรุณาเหลืออย่างน้อย 1 แถวที่ไม่ได้ล็อกเพื่อสุ่มเปลี่ยนพลัง', tone: 'warning' });
+          return;
+        }
+        const etherId = countInventoryItem(player, 'wiki_2456') > 0 ? 'wiki_2456' : 'wiki_10996';
+        if (countInventoryItem(player, etherId) < 1) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้อีเทอร์ลึกลับ ×1 สำหรับปรับพลังฟิวชัน', tone: 'warning' });
+          return;
+        }
+        const lockCost = validLocked.length;
+        const preserveCount = countInventoryItem(player, 'wiki_10991') + countInventoryItem(player, 'amber_insurance');
+        if (lockCost > 0 && preserveCount < lockCost) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `ล็อก ${lockCost} แถวต้องใช้วิญญาณแห่งการคงรูป หรือ อำพันลึกลับ รวม ${lockCost} ชิ้น`,
+            tone: 'warning',
+          });
+          return;
+        }
+        if (player.gold < 200) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 200 G', tone: 'warning' });
+          return;
+        }
+        player.gold -= 200;
+        consumeInventoryItem(player, etherId, 1);
+        if (lockCost > 0) {
+          const takeKeep = Math.min(lockCost, countInventoryItem(player, 'wiki_10991'));
+          if (takeKeep > 0) consumeInventoryItem(player, 'wiki_10991', takeKeep);
+          const takeAmb = lockCost - takeKeep;
+          if (takeAmb > 0) consumeInventoryItem(player, 'amber_insurance', takeAmb);
+        }
+        targetItem.fusionOptions = changeFusionOptions(currentOpts, validLocked);
+        refreshPlayerVitals(player);
+        sendTo(ws, {
+          type: 'notice',
+          text: `ปรับพลังฟิวชันสำเร็จ! (${targetItem.fusionOptions.map((o) => `${o.label}+${o.value}`).join(', ')})`,
+          tone: 'success',
+        });
+      } else if (action === 'value') {
+        const currentOpts = targetItem.fusionOptions ?? [];
+        if (currentOpts.length === 0) {
+          sendTo(ws, { type: 'notice', text: 'อุปกรณ์นี้ยังไม่มีพลังฟิวชันให้เสริมค่า', tone: 'warning' });
+          return;
+        }
+        if (countInventoryItem(player, 'wiki_10940') < 1) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ ดีเบียมทองคำขาว ×1 สำหรับเสริมค่าพลังฟิวชัน', tone: 'warning' });
+          return;
+        }
+        if (msg.useAmber && countInventoryItem(player, 'amber_insurance') < 1) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้อำพันลึกลับ ×1 สำหรับประกันค่าฟิวชัน', tone: 'warning' });
+          return;
+        }
+        if (player.gold < 300) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 300 G', tone: 'warning' });
+          return;
+        }
+        player.gold -= 300;
+        consumeInventoryItem(player, 'wiki_10940', 1);
+        if (msg.useAmber) consumeInventoryItem(player, 'amber_insurance', 1);
+        const res = upgradeFusionValues(currentOpts, Boolean(msg.useAmber));
+        targetItem.fusionOptions = res.options.length > 0 ? res.options : undefined;
+        refreshPlayerVitals(player);
+        sendTo(ws, {
+          type: 'notice',
+          text: res.success
+            ? `เสริมค่าฟิวชันสำเร็จ! พลังเพิ่มขึ้น (${res.options.map((o) => `${o.label}+${o.value}`).join(', ')})`
+            : res.cleared
+              ? 'เสริมค่าฟิวชันพลาด! พลังฟิวชันบนอุปกรณ์สูญหาย'
+              : 'เสริมค่าฟิวชันไม่สำเร็จ (อำพันลึกลับรักษาพลังเดิมไว้แล้ว)',
+          tone: res.success ? 'success' : 'warning',
+        });
+      } else if (action === 'extract') {
+        const currentOpts = targetItem.fusionOptions ?? [];
+        if (currentOpts.length === 0) {
+          sendTo(ws, { type: 'notice', text: 'อุปกรณ์นี้ไม่มีพลังฟิวชันให้ถอดสกัด', tone: 'warning' });
+          return;
+        }
+        const needSpirits = currentOpts.length;
+        if (countInventoryItem(player, 'wiki_10996') < needSpirits) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `ต้องใช้วิญญาณแห่งฟิวชัน ×${needSpirits} สำหรับถอดพลังฟิวชัน`,
+            tone: 'warning',
+          });
+          return;
+        }
+        if (player.gold < 250) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 250 G', tone: 'warning' });
+          return;
+        }
+        player.gold -= 250;
+        consumeInventoryItem(player, 'wiki_10996', needSpirits);
+        player.extractedFusionOptions = currentOpts.map((o) => ({ ...o }));
+        targetItem.fusionOptions = undefined;
+        refreshPlayerVitals(player);
+        sendTo(ws, {
+          type: 'notice',
+          text: `ถอดสกัดวิญญาณฟิวชัน ${needSpirits} แถวเก็บไว้เรียบร้อยแล้ว! สามารถนำไปประทับใส่อุปกรณ์ชิ้นอื่นได้`,
+          tone: 'success',
+        });
+      } else if (action === 'imprint') {
+        const stored = player.extractedFusionOptions ?? [];
+        if (stored.length === 0) {
+          sendTo(ws, { type: 'notice', text: 'ยังไม่มีพลังฟิวชันที่ถอดเก็บไว้', tone: 'warning' });
+          return;
+        }
+        if (countInventoryItem(player, 'wiki_2456') < 1) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้อีเทอร์ลึกลับ ×1 เพื่อประทับพลังฟิวชัน', tone: 'warning' });
+          return;
+        }
+        if (player.gold < 250) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 250 G', tone: 'warning' });
+          return;
+        }
+        player.gold -= 250;
+        consumeInventoryItem(player, 'wiki_2456', 1);
+        targetItem.fusionOptions = stored.map((o) => ({ ...o }));
+        player.extractedFusionOptions = undefined;
+        refreshPlayerVitals(player);
+        sendTo(ws, {
+          type: 'notice',
+          text: `ประทับพลังฟิวชันที่สกัดไว้ลงในอุปกรณ์สำเร็จ!`,
+          tone: 'success',
+        });
+      }
+      break;
+    }
+
+    case 'reset_slot': {
+      const targetItem = player.equipped[msg.slot];
+      if (!targetItem) {
+        sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
         return;
       }
-      if (player.gold < 200) {
-        sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 200 G สำหรับฟิวชัน', tone: 'warning' });
+      if (player.gold < 300) {
+        sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 300 G สำหรับลบล้างคุณสมบัติ', tone: 'warning' });
         return;
       }
-      player.gold -= 200;
-      consumeInventoryItem(player, etherId, 1);
-      targetItem.fusionOptions = rollFusionOptions();
-      refreshPlayerVitals(player);
+      if (msg.target === 'enhance') {
+        if ((targetItem.enhanceTier ?? 0) === 0 && (targetItem.enhanceStep ?? 0) === 0) {
+          sendTo(ws, { type: 'notice', text: 'อุปกรณ์นี้ยังไม่ได้ยกระดับ', tone: 'info' });
+          return;
+        }
+        player.gold -= 300;
+        targetItem.enhanceTier = 0;
+        targetItem.enhanceStep = 0;
+        refreshPlayerVitals(player);
+        sendTo(ws, { type: 'notice', text: 'ลบล้างค่ายกระดับ (Level/Tier) เรียบร้อยแล้ว', tone: 'success' });
+      } else if (msg.target === 'refine') {
+        if ((targetItem.plusLevel ?? 0) === 0 && !targetItem.debiumColor) {
+          sendTo(ws, { type: 'notice', text: 'อุปกรณ์นี้ยังไม่ได้ตีบวกดีเบียม', tone: 'info' });
+          return;
+        }
+        player.gold -= 300;
+        targetItem.plusLevel = 0;
+        targetItem.debiumColor = undefined;
+        refreshPlayerVitals(player);
+        sendTo(ws, { type: 'notice', text: 'ลบล้างค่าตีบวกและสีดีเบียมเรียบร้อยแล้ว', tone: 'success' });
+      } else if (msg.target === 'fusion') {
+        if (!targetItem.fusionOptions || targetItem.fusionOptions.length === 0) {
+          sendTo(ws, { type: 'notice', text: 'อุปกรณ์นี้ยังไม่มีค่าฟิวชัน', tone: 'info' });
+          return;
+        }
+        player.gold -= 300;
+        targetItem.fusionOptions = undefined;
+        refreshPlayerVitals(player);
+        sendTo(ws, { type: 'notice', text: 'ลบล้างค่าพลังฟิวชันเรียบร้อยแล้ว', tone: 'success' });
+      }
+      break;
+    }
+
+    case 'powder_snack': {
+      const idx = player.inventory.findIndex((it) => it.uid === msg.itemUid);
+      if (idx === -1) return;
+      const invItem = player.inventory[idx];
+      const conv = getPowderForSnackItemId(invItem.itemId);
+      if (!conv) {
+        sendTo(ws, { type: 'notice', text: 'ไอเทมนี้ไม่ใช่ขนมตะโก้จำแลงคู่หูที่ย่อยเป็นผงตะโก้ได้', tone: 'warning' });
+        return;
+      }
+      const count = Math.max(1, Math.min(invItem.quantity, Math.floor(msg.count ?? 1)));
+      if (!addItemToInventory(player, conv.powderItemId, count * conv.qty, 0)) {
+        sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนย่อยผงตะโก้', tone: 'warning' });
+        return;
+      }
+      invItem.quantity -= count;
+      if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+      const snackName = getItemDef(invItem.itemId)?.name ?? 'ขนมตะโก้';
+      const powderName = getItemDef(conv.powderItemId)?.name ?? `ผงตะโก้เกรด ${conv.grade}`;
       sendTo(ws, {
         type: 'notice',
-        text: `ฟิวชันสำเร็จ! สุ่มออปชันใหม่ ${targetItem.fusionOptions.map((o) => `${o.label}+${o.value}`).join(', ')}`,
+        text: `ย่อย ${snackName} ×${count} ได้รับ ${powderName} ×${count * conv.qty}!`,
         tone: 'success',
       });
       break;
@@ -1636,6 +1964,156 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         sendTo(ws, {
           type: 'notice',
           text: `ฝัง ${opt.name} R${rank} (+${targetItem.socketedGem.value} ${opt.label}) สำเร็จ!`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'rank_up') {
+        const gem = targetItem.socketedGem;
+        if (!gem) {
+          sendTo(ws, { type: 'notice', text: 'ยังไม่มีมณีที่ฝังอยู่ในช่องนี้', tone: 'warning' });
+          return;
+        }
+        if (gem.rank >= 3) {
+          sendTo(ws, { type: 'notice', text: 'มณีวิญญาณอยู่ที่ระดับสูงสุด R3 แล้ว', tone: 'info' });
+          return;
+        }
+        const nextRank = (gem.rank + 1) as 2 | 3;
+        if ((targetItem.gemSlotLevel ?? 1) < nextRank) {
+          sendTo(ws, { type: 'notice', text: `กรุณาอัปเกรดช่องมณีเป็น R${nextRank} ก่อนเลื่อนขั้นมณี`, tone: 'warning' });
+          return;
+        }
+        const mainNeed = GEM_MODIFY_COSTS.RANK_MAIN_BY_RANK[gem.rank];
+        const spiritNeed = GEM_MODIFY_COSTS.RANK_SPIRIT_BY_RANK[gem.rank];
+        if (countInventoryItem(player, 'wiki_10988') < mainNeed || countInventoryItem(player, 'wiki_10987') < spiritNeed) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `ต้องใช้วิญญาณแห่งการเลื่อนระดับ ×${mainNeed} และ มณีวิญญาณ ×${spiritNeed}`,
+            tone: 'warning',
+          });
+          return;
+        }
+        if (player.gold < 400) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 400 G', tone: 'warning' });
+          return;
+        }
+        player.gold -= 400;
+        consumeInventoryItem(player, 'wiki_10988', mainNeed);
+        consumeInventoryItem(player, 'wiki_10987', spiritNeed);
+        const opt = SOUL_GEM_OPTIONS.find((o) => o.type === gem.type && o.stat === gem.stat);
+        gem.rank = nextRank;
+        gem.value = opt ? opt.valuesByRank[nextRank - 1] : Math.round(gem.value * 1.28);
+        refreshPlayerVitals(player);
+        sendTo(ws, {
+          type: 'notice',
+          text: `เลื่อนขั้นมณีสำเร็จ! ${gem.label} R${gem.rank} (+${gem.value})`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'chaos') {
+        const gem = targetItem.socketedGem;
+        if (!gem) {
+          sendTo(ws, { type: 'notice', text: 'ยังไม่มีมณีที่ฝังอยู่ในช่องนี้', tone: 'warning' });
+          return;
+        }
+        const idx = gem.rank - 1;
+        const mainNeed = GEM_MODIFY_COSTS.CHAOS_MAIN_BY_RANK[idx];
+        const spiritNeed = GEM_MODIFY_COSTS.CHAOS_SPIRIT_BY_RANK[idx];
+        if (countInventoryItem(player, 'wiki_10989') < mainNeed || countInventoryItem(player, 'wiki_10987') < spiritNeed) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `ต้องใช้วิญญาณแห่งการเปลี่ยนแปลง ×${mainNeed} และ มณีวิญญาณ ×${spiritNeed}`,
+            tone: 'warning',
+          });
+          return;
+        }
+        if (player.gold < 300) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 300 G', tone: 'warning' });
+          return;
+        }
+        const pool = SOUL_GEM_OPTIONS.filter((o) => o.type === gem.type && o.stat !== gem.stat);
+        const nextOpt = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : SOUL_GEM_OPTIONS.find((o) => o.type === gem.type);
+        if (!nextOpt) return;
+        player.gold -= 300;
+        consumeInventoryItem(player, 'wiki_10989', mainNeed);
+        consumeInventoryItem(player, 'wiki_10987', spiritNeed);
+        const [minV, maxV] = nextOpt.minMaxByRank[idx];
+        gem.stat = nextOpt.stat;
+        gem.label = nextOpt.label;
+        gem.value = minV + Math.floor(Math.random() * (maxV - minV + 1));
+        refreshPlayerVitals(player);
+        sendTo(ws, {
+          type: 'notice',
+          text: `เปลี่ยนชนิดมณีสำเร็จ! กลายเป็น ${gem.label} R${gem.rank} (+${gem.value})`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'alteration') {
+        const gem = targetItem.socketedGem;
+        if (!gem) {
+          sendTo(ws, { type: 'notice', text: 'ยังไม่มีมณีที่ฝังอยู่ในช่องนี้', tone: 'warning' });
+          return;
+        }
+        const idx = gem.rank - 1;
+        const mainNeed = GEM_MODIFY_COSTS.ALTERATION_MAIN_BY_RANK[idx];
+        const spiritNeed = GEM_MODIFY_COSTS.ALTERATION_SPIRIT_BY_RANK[idx];
+        if (countInventoryItem(player, 'wiki_10990') < mainNeed || countInventoryItem(player, 'wiki_10987') < spiritNeed) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `ต้องใช้วิญญาณแห่งการผันแปร ×${mainNeed} และ มณีวิญญาณ ×${spiritNeed}`,
+            tone: 'warning',
+          });
+          return;
+        }
+        if (player.gold < 250) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 250 G', tone: 'warning' });
+          return;
+        }
+        const opt = SOUL_GEM_OPTIONS.find((o) => o.type === gem.type && o.stat === gem.stat);
+        if (!opt) return;
+        player.gold -= 250;
+        consumeInventoryItem(player, 'wiki_10990', mainNeed);
+        consumeInventoryItem(player, 'wiki_10987', spiritNeed);
+        const [minV, maxV] = opt.minMaxByRank[idx];
+        gem.value = minV + Math.floor(Math.random() * (maxV - minV + 1));
+        refreshPlayerVitals(player);
+        sendTo(ws, {
+          type: 'notice',
+          text: `สุ่มค่าพลังมณีใหม่! ${gem.label} R${gem.rank} = +${gem.value} (ช่วง ${minV}..${maxV})`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'remove') {
+        const gem = targetItem.socketedGem;
+        if (!gem) {
+          sendTo(ws, { type: 'notice', text: 'ยังไม่มีมณีที่ฝังอยู่ในช่องนี้', tone: 'warning' });
+          return;
+        }
+        const idx = gem.rank - 1;
+        const mainNeed = GEM_MODIFY_COSTS.REMOVE_MAIN_BY_RANK[idx];
+        const spiritNeed = GEM_MODIFY_COSTS.REMOVE_SPIRIT_BY_RANK[idx];
+        if (countInventoryItem(player, 'wiki_10991') < mainNeed || countInventoryItem(player, 'wiki_10987') < spiritNeed) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `ต้องใช้วิญญาณแห่งการคงรูป ×${mainNeed} และ มณีวิญญาณ ×${spiritNeed}`,
+            tone: 'warning',
+          });
+          return;
+        }
+        if (player.gold < 250) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 250 G', tone: 'warning' });
+          return;
+        }
+        const opt = SOUL_GEM_OPTIONS.find((o) => o.type === gem.type);
+        const returnId = opt?.gemItemId ?? 'wiki_10992';
+        if (!addItemToInventory(player, returnId, 1, 0)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนถอดมณี', tone: 'warning' });
+          return;
+        }
+        player.gold -= 250;
+        consumeInventoryItem(player, 'wiki_10991', mainNeed);
+        consumeInventoryItem(player, 'wiki_10987', spiritNeed);
+        targetItem.socketedGem = null;
+        refreshPlayerVitals(player);
+        const gName = getItemDef(returnId)?.name ?? 'มณีวิญญาณ';
+        sendTo(ws, {
+          type: 'notice',
+          text: `ถอดมณีวิญญาณสำเร็จ! ได้รับ ${gName} ×1 คืนเข้ากระเป๋า`,
           tone: 'success',
         });
       }
@@ -2068,14 +2546,30 @@ setInterval(() => {
   tickCount += 1;
   const dt = 0.05; // 50ms
 
-  // Passive HP/MP regen once per second (every 20 ticks)
+  // Passive HP/MP regen once per second (every 20 ticks, including Soul Gem/Fusion HP/MP regen)
   if (tickCount % 20 === 0) {
     for (const s of sessions.values()) {
       const p = s.player;
       if (!p || p.hp <= 0) continue;
       const inTown = p.mapId === 'town';
-      const hpRegen = inTown ? Math.max(6, Math.round(p.maxHp * 0.04)) : Math.max(2, Math.round(p.maxHp * 0.01));
-      const mpRegen = inTown ? Math.max(5, Math.round(p.maxMp * 0.05)) : Math.max(2, Math.round(p.maxMp * 0.02));
+      const derived = calculateDerivedStats(
+        p.baseStats,
+        p.level,
+        p.equipped,
+        p.classId,
+        p.buffUntil > now,
+        p.collectedSpirits,
+        p.race,
+        p.fashion,
+        p.activePet,
+        p.mountRank ?? 0,
+      );
+      const hpRegen =
+        (inTown ? Math.max(6, Math.round(p.maxHp * 0.04)) : Math.max(2, Math.round(p.maxHp * 0.01))) +
+        Math.max(0, derived.hpRegenBonus ?? 0);
+      const mpRegen =
+        (inTown ? Math.max(5, Math.round(p.maxMp * 0.05)) : Math.max(2, Math.round(p.maxMp * 0.02))) +
+        Math.max(0, derived.mpRegenBonus ?? 0);
       p.hp = Math.min(p.maxHp, p.hp + hpRegen);
       p.mp = Math.min(p.maxMp, p.mp + mpRegen);
     }
