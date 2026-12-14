@@ -59,7 +59,7 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
         ctx.clearRect(0, 0, width, height);
 
         let effectiveScale = scale;
-        let anchorY = height * 0.64;
+        let anchorY = height * 0.72;
 
         if (mount) {
           const resolved = getResolvedMountFrame(mount, mountRank, dirX, dirY, isMoving, now);
@@ -70,12 +70,14 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
           const totalSpan = Math.max(82, Math.max(spriteH + 18, seatTop + 22));
           effectiveScale = Math.min(scale, (height * 0.72) / totalSpan);
           anchorY = height * 0.76;
+        } else {
+          effectiveScale = Math.min(scale, (height * 0.72) / 76);
         }
 
         // Pedestal glow
         ctx.fillStyle = 'rgba(217, 119, 6, 0.14)';
         ctx.beginPath();
-        ctx.ellipse(width / 2, mount ? height * 0.84 : height * 0.78, 52, 18, 0, 0, Math.PI * 2);
+        ctx.ellipse(width / 2, mount ? height * 0.86 : height * 0.82, 52, 18, 0, 0, Math.PI * 2);
         ctx.fill();
 
         drawCharacterSprite(ctx, {

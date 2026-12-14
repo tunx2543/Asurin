@@ -44,11 +44,32 @@ interface RideMeta {
   mirror?: number[];
 }
 
-interface DressCoreData {
+export interface DressPaletteRow {
+  name?: string;
+  colors: number[];
+}
+
+export interface DressPaletteSet {
+  file?: string;
+  rows: DressPaletteRow[];
+}
+
+export interface DressCoreData {
   ver: string;
   drawn_full: string[];
   sheets: Record<string, string>;
   meta: {
+    dirs?: number;
+    draw_order?: string[];
+    anchor_types?: string[];
+    hair_pal?: Record<string, DressPaletteSet>;
+    item_body?: Record<string, Array<string | null>>;
+    item_body_pal?: Record<string, Array<[number, number] | null>>;
+    job_pal?: Record<string, [number, number]>;
+    palettes?: {
+      suit?: Record<string, DressPaletteSet>;
+    };
+    item_part?: Record<string, string>;
     rides: Record<string, RideMeta>;
   };
 }
@@ -83,7 +104,15 @@ const partPromises = new Map<string, Promise<RidePartData | null>>();
 const sheetImgCache = new Map<string, HTMLImageElement>();
 const gifImgCache = new Map<string, HTMLImageElement>();
 
-function ensureCore(): Promise<DressCoreData | null> {
+export function getLoadedDressCore(): DressCoreData | null {
+  return coreData;
+}
+
+export function isDrawnFullKey(key: string): boolean {
+  return drawnFullSet.has(key);
+}
+
+export function ensureDressCore(): Promise<DressCoreData | null> {
   if (coreData) return Promise.resolve(coreData);
   if (corePromise) return corePromise;
   corePromise = fetch('/api/asura-dress/core')
@@ -101,6 +130,10 @@ function ensureCore(): Promise<DressCoreData | null> {
       return null;
     });
   return corePromise;
+}
+
+function ensureCore(): Promise<DressCoreData | null> {
+  return ensureDressCore();
 }
 
 function loadSheetImage(url: string): HTMLImageElement {

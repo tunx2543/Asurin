@@ -61,6 +61,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   rebirth_set_box: {
     id: 'rebirth_set_box',
+    wikiId: 1061,
     name: 'กล่องชุดเซ็ตจุติแห่งเงาปริศนา',
     category: 'consumable',
     isMysteryBox: true,
@@ -81,7 +82,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   amber_insurance: {
     id: 'amber_insurance',
-    wikiId: 10220,
+    wikiId: 2281,
     name: 'อำพันลึกลับ (ประกันดีเบียม)',
     category: 'material',
     description: 'ใช้เป็นประกันดีเบียม ป้องกันไม่ให้อุปกรณ์ลดระดับเมื่อตีบวกล้มเหลว',
@@ -91,6 +92,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   mat_jelly: {
     id: 'mat_jelly',
+    wikiId: 10068,
     name: 'เมือกวุ้นสีเขียว',
     category: 'material',
     description: 'ของดรอปจากวุ้นแห่งทุ่งเซาท์เทิร์นไชร์ ขายร้านค้าได้ราคาดี',
@@ -100,6 +102,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   mat_tusk: {
     id: 'mat_tusk',
+    wikiId: 5307,
     name: 'ตราเขี้ยวทมิฬ',
     category: 'material',
     description: 'สัญลักษณ์ของกองทัพเขี้ยวทมิฬแห่งป่าวินเดิลวู้ด',
@@ -109,6 +112,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   mat_crystal: {
     id: 'mat_crystal',
+    wikiId: 5206,
     name: 'ผลึกวิญญาณจตุรกร',
     category: 'material',
     description: 'ผลึกเวทโบราณจากวิหารจตุรกร',
@@ -855,6 +859,7 @@ export const NPCS: NpcDef[] = [
     role: 'quest',
     greeting: 'ยินดีต้อนรับสู่ปราสาทเซาท์เทิร์นฟอร์ท! พร้อมรับภารกิจปราบวุ้น กองทัพเขี้ยวทมิฬ และล่ามหาบอสโลกหรือยัง?',
     color: '#fbbf24',
+    wikiImgUrl: '/api/asura-dress/npc/death_valley_soldier03_4.png',
   },
   {
     id: 'npc_merchant',
@@ -866,6 +871,7 @@ export const NPCS: NpcDef[] = [
     role: 'shop',
     greeting: 'แวะซื้อเรดโพชั่น ดีเบียม อำพันลึกลับ หรืออาวุธประจำอาชีพก่อนออกล่ามอนสเตอร์ได้จ้า!',
     color: '#34d399',
+    wikiImgUrl: '/api/asura-dress/npc/southern_shire_goblin_thinky.png',
   },
   {
     id: 'npc_blacksmith',
@@ -877,6 +883,7 @@ export const NPCS: NpcDef[] = [
     role: 'blacksmith',
     greeting: 'นำดีเบียมสีแดงมาให้ข้าสิ! หากมีอำพันลึกลับใช้เป็นประกันได้ อุปกรณ์จะไม่ลดระดับเมื่อตีพลาด!',
     color: '#f97316',
+    wikiImgUrl: '/api/asura-dress/npc/southern_shire_dwarf_upgrade_ani.png',
   },
   {
     id: 'npc_healer',
@@ -888,6 +895,7 @@ export const NPCS: NpcDef[] = [
     role: 'healer',
     greeting: 'บาดเจ็บมาหรือ? พักรับพรฟื้นฟู HP และ MP ให้เต็มเปี่ยมก่อนออกเดินทางเถิด',
     color: '#60a5fa',
+    wikiImgUrl: '/api/asura-dress/npc/southern_fort_alchemist_female.png',
   },
   {
     id: 'npc_jobmaster',
@@ -899,6 +907,7 @@ export const NPCS: NpcDef[] = [
     role: 'jobmaster',
     greeting: 'สายเลือดมนุษย์และอสุรามี 22 อาชีพพร้อมโบนัสดวงจิตถาวร เจ้าต้องการเปลี่ยนสายอาชีพหรือดึงดวงจิตหรือไม่?',
     color: '#a855f7',
+    wikiImgUrl: '/api/asura-dress/npc/event_elder_monk.png',
   },
   {
     id: 'npc_stylist',
@@ -910,6 +919,7 @@ export const NPCS: NpcDef[] = [
     role: 'stylist',
     greeting: 'เชิญเลือกชมชุดแฟชั่น หมวก หน้ากาก ปีก สัตว์ขี่ และออร่าครบชุดจาก Asura Wiki ได้เลย!',
     color: '#ec4899',
+    wikiImgUrl: '/api/asura-dress/npc/southern_shire_maid_ani.png',
   },
   {
     id: 'npc_teleporter',
@@ -921,6 +931,7 @@ export const NPCS: NpcDef[] = [
     role: 'teleporter',
     greeting: 'ข้าสามารถส่งเจ้าไปยังทุกแผนที่ล่าบอส ตั้งแต่วินโดเนียจนถึงลานประลองมหาบอสโลกได้ในพริบตา!',
     color: '#38bdf8',
+    wikiImgUrl: '/api/asura-dress/npc/general_goblin_warp.png',
   },
   {
     id: 'npc_crafter',
@@ -932,6 +943,7 @@ export const NPCS: NpcDef[] = [
     role: 'crafter',
     greeting: 'ออกเก็บแร่ สมุนไพร ตัดไม้ ล่าสัตว์ตามแผนที่ แล้วมาแปรรูปและคราฟต์อาวุธชุดเกราะตำนาน 676 สูตรได้ที่นี่!',
     color: '#84cc16',
+    wikiImgUrl: '/api/asura-dress/npc/southern_shire_dwarf_bovy.png',
   },
   {
     id: 'npc_rebirth_guide',
@@ -943,6 +955,7 @@ export const NPCS: NpcDef[] = [
     role: 'rebirth',
     greeting: 'เมื่อเจ้าฝึกฝนจนถึง Lv.99 แล้ว จงรวบรวมเครื่องบูชา 6 ชิ้นและเข้าพบเงาปริศนา ณ วิหารท้าวจตุรกร เพื่อจุติรับโบนัส +33 แต้มต่อรอบและออร่าสายฟ้า!',
     color: '#38bdf8',
+    wikiImgUrl: '/api/asura-dress/npc/hunter_guild_hunter_ufria.png',
   },
   {
     id: 'npc_shadow_rebirth',
@@ -954,6 +967,7 @@ export const NPCS: NpcDef[] = [
     role: 'rebirth',
     greeting: 'ผู้กล้าที่พิชิตขีดจำกัด Lv.99... จงผ่านบททดสอบห้องปริศนาและถวายเครื่องบูชาแห่งเทพ เพื่อถือกำเนิดใหม่พร้อมพลังสายฟ้าจุติ!',
     color: '#c084fc',
+    wikiImgUrl: '/api/asura-dress/npc/general_podium.png',
   },
 ];
 

@@ -2950,11 +2950,45 @@ async function startServer() {
     ver: string;
     drawn_full: string[];
     sheets: Record<string, string>;
-    meta: { rides: Record<string, unknown> };
+    meta: Record<string, unknown>;
   }
   let dressCoreCache: DressCoreCachePayload | null = null;
   let dressCoreInflight: Promise<DressCoreCachePayload> | null = null;
   const dressAtlasCache = new Map<string, { contentType: string; data: Buffer }>();
+  const asuraAssetCache = new Map<string, { contentType: string; data: Buffer }>();
+
+  async function serveCachedUpstreamAsset(
+    cacheKey: string,
+    upstreamUrl: string,
+    contentType: string,
+    res: express.Response,
+  ) {
+    const cached = asuraAssetCache.get(cacheKey);
+    if (cached) {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Content-Type', cached.contentType);
+      res.send(cached.data);
+      return;
+    }
+    try {
+      const upstream = await fetch(upstreamUrl, { signal: AbortSignal.timeout(10000) });
+      if (!upstream.ok) {
+        res.status(upstream.status).json({ error: 'Upstream asset not found' });
+        return;
+      }
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      if (asuraAssetCache.size >= 1200) {
+        const firstKey = asuraAssetCache.keys().next().value;
+        if (firstKey) asuraAssetCache.delete(firstKey);
+      }
+      asuraAssetCache.set(cacheKey, { contentType, data: buf });
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Content-Type', contentType);
+      res.send(buf);
+    } catch {
+      res.status(502).json({ error: 'Failed to fetch asset' });
+    }
+  }
 
   app.get('/api/asura-dress/core', async (_req, res) => {
     if (dressCoreCache) {
@@ -2965,7 +2999,7 @@ async function startServer() {
     try {
       if (!dressCoreInflight) {
         dressCoreInflight = fetch('https://asura-wiki.online/dressdata/core', {
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.timeout(10000),
         })
           .then(async (r) => {
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -2973,17 +3007,13 @@ async function startServer() {
               ver?: string;
               drawn_full?: string[];
               sheets?: Record<string, string>;
-              meta?: { rides?: Record<string, unknown> };
+              meta?: Record<string, unknown>;
             };
-            const rideSheets: Record<string, string> = {};
-            for (const [k, v] of Object.entries(raw.sheets ?? {})) {
-              if (k.startsWith('ride:')) rideSheets[k] = v;
-            }
             dressCoreCache = {
               ver: raw.ver ?? '1',
               drawn_full: raw.drawn_full ?? [],
-              sheets: rideSheets,
-              meta: { rides: raw.meta?.rides ?? {} },
+              sheets: raw.sheets ?? {},
+              meta: raw.meta ?? {},
             };
             return dressCoreCache;
           })
@@ -3032,7 +3062,7 @@ async function startServer() {
       const arrBuf = await upstream.arrayBuffer();
       const buf = Buffer.from(arrBuf);
       const contentType = file.endsWith('.json') ? 'application/json; charset=utf-8' : 'image/png';
-      if (dressAtlasCache.size >= 800) {
+      if (dressAtlasCache.size >= 1600) {
         const firstKey = dressAtlasCache.keys().next().value;
         if (firstKey) dressAtlasCache.delete(firstKey);
       }
@@ -3043,6 +3073,93 @@ async function startServer() {
     } catch {
       res.status(502).json({ error: 'Failed to fetch atlas asset' });
     }
+  });
+
+  app.get('/api/asura-dress/item-sheet/:file', async (req, res) => {
+    const file = String(req.params.file || '').trim();
+    if (!/^small_\d+\.png$/i.test(file)) {
+      res.status(400).json({ error: 'Invalid item sheet file' });
+      return;
+    }
+    await serveCachedUpstreamAsset(
+      `item/${file}`,
+      `https://asura-wiki.online/assets/img/items/${encodeURIComponent(file)}`,
+      'image/png',
+      res,
+    );
+  });
+
+  app.get('/api/asura-dress/buff-sheet/:file', async (req, res) => {
+    const file = String(req.params.file || '').trim();
+    if (!/^buff_\d+\.png$/i.test(file)) {
+      res.status(400).json({ error: 'Invalid buff sheet file' });
+      return;
+    }
+    await serveCachedUpstreamAsset(
+      `buff/${file}`,
+      `https://asura-wiki.online/assets/img/buffs/${encodeURIComponent(file)}`,
+      'image/png',
+      res,
+    );
+  });
+
+  app.get('/api/asura-dress/npc/:file', async (req, res) => {
+    const file = String(req.params.file || '').trim();
+    if (!/^[a-z0-9_.-]+\.png$/i.test(file)) {
+      res.status(400).json({ error: 'Invalid npc file' });
+      return;
+    }
+    await serveCachedUpstreamAsset(
+      `npc/${file}`,
+      `https://asura-wiki.online/assets/img/npc/${encodeURIComponent(file)}`,
+      'image/png',
+      res,
+    );
+  });
+
+  app.get('/api/asura-dress/monster/:file', async (req, res) => {
+    const file = String(req.params.file || '').trim();
+    if (!/^[a-z0-9_.-]+\.(gif|png)$/i.test(file)) {
+      res.status(400).json({ error: 'Invalid monster file' });
+      return;
+    }
+    const contentType = file.toLowerCase().endsWith('.png') ? 'image/png' : 'image/gif';
+    await serveCachedUpstreamAsset(
+      `monster/${file}`,
+      `https://asura-wiki.online/assets/img/monsters/${encodeURIComponent(file)}`,
+      contentType,
+      res,
+    );
+  });
+
+  app.get('/api/asura-dress/shadow/:file', async (req, res) => {
+    const file = String(req.params.file || '').trim();
+    if (!/^(player|medium)\.png$/i.test(file)) {
+      res.status(400).json({ error: 'Invalid shadow file' });
+      return;
+    }
+    await serveCachedUpstreamAsset(
+      `shadow/${file}`,
+      `https://asura-wiki.online/assets/img/ui/shadow/${encodeURIComponent(file)}`,
+      'image/png',
+      res,
+    );
+  });
+
+  app.get('/api/asura-dress/effects/:name/:file', async (req, res) => {
+    const name = String(req.params.name || '').trim();
+    const file = String(req.params.file || '').trim();
+    if (!/^[a-z0-9_.-]+$/i.test(name) || !/^[a-z0-9_.-]+\.(json|png)$/i.test(file)) {
+      res.status(400).json({ error: 'Invalid effect file' });
+      return;
+    }
+    const contentType = file.endsWith('.json') ? 'application/json; charset=utf-8' : 'image/png';
+    await serveCachedUpstreamAsset(
+      `fx/${name}/${file}`,
+      `https://asura-wiki.online/assets/img/effects/${encodeURIComponent(name)}/${encodeURIComponent(file)}`,
+      contentType,
+      res,
+    );
   });
 
   const wikiMapCache = new Map<

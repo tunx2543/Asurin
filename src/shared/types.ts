@@ -343,6 +343,7 @@ export interface NpcDef {
   role: 'quest' | 'shop' | 'blacksmith' | 'healer' | 'jobmaster' | 'stylist' | 'teleporter' | 'crafter' | 'rebirth';
   greeting: string;
   color: string;
+  wikiImgUrl?: string;
 }
 
 export interface MapDef {

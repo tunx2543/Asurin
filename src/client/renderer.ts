@@ -1,6 +1,8 @@
 import { CLASSES, MAPS, MONSTERS, NPCS } from '../shared/gameData';
-import { createDefaultFashion, getItemDef } from '../shared/rules';
+import { createDefaultFashion, getGatherItemsForNode, getItemDef } from '../shared/rules';
 import { drawCharacterSprite } from './characterSprite';
+import { getAnimatedGifFrame } from './gifSpriteCache';
+import { drawAsuraItemOnCanvas, getNpcSpriteImage, getShadowSpriteImage } from './itemSpriteCache';
 import type {
   CombatEffectEvent,
   DebiumColorId,
@@ -50,19 +52,6 @@ export class WorldRenderer {
   private walkDistances = new Map<string, number>();
   private lastPositions = new Map<string, { x: number; y: number }>();
   private lastMovedAt = new Map<string, number>();
-  private monsterImgCache = new Map<string, HTMLImageElement>();
-
-  private getMonsterImage(url?: string): HTMLImageElement | null {
-    if (!url || typeof Image === 'undefined') return null;
-    let img = this.monsterImgCache.get(url);
-    if (!img) {
-      img = new Image();
-      img.referrerPolicy = 'no-referrer';
-      img.src = url;
-      this.monsterImgCache.set(url, img);
-    }
-    return img;
-  }
 
   constructor() {
     for (let i = 0; i < PARTICLE_POOL_SIZE; i += 1) {
@@ -760,7 +749,7 @@ export class WorldRenderer {
     if (drop.gold > 0) {
       ctx.fillStyle = '#fbbf24';
       ctx.strokeStyle = '#78350f';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.arc(drop.x, drop.y + bob, 9, 0, Math.PI * 2);
       ctx.fill();
@@ -771,33 +760,46 @@ export class WorldRenderer {
       ctx.fillText('G', drop.x, drop.y + bob + 3.5);
     } else if (drop.itemId) {
       const itemDef = getItemDef(drop.itemId);
-      ctx.fillStyle = itemDef?.color ?? '#38bdf8';
-      ctx.strokeStyle = drop.isMvp ? '#fde047' : '#0f172a';
-      ctx.lineWidth = drop.isMvp ? 2.5 : 2;
-      ctx.beginPath();
-      ctx.roundRect(drop.x - 9, drop.y - 9 + bob, 18, 18, 4);
-      ctx.fill();
-      ctx.stroke();
+      const drewSprite = drawAsuraItemOnCanvas(
+        ctx,
+        drop.itemId,
+        itemDef?.wikiId,
+        drop.x,
+        drop.y - 4 + bob,
+        28,
+      );
+      if (!drewSprite) {
+        ctx.fillStyle = itemDef?.color ?? '#38bdf8';
+        ctx.strokeStyle = drop.isMvp ? '#fde047' : '#0f172a';
+        ctx.lineWidth = drop.isMvp ? 2.5 : 2;
+        ctx.beginPath();
+        ctx.roundRect(drop.x - 9, drop.y - 9 + bob, 18, 18, 4);
+        ctx.fill();
+        ctx.stroke();
+      }
       ctx.font = drop.isMvp ? '700 12px "Noto Sans Thai", sans-serif' : '600 11px "Noto Sans Thai", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = 'rgba(10,12,18,0.92)';
-      ctx.fillText(itemDef?.name ?? 'ไอเทม', drop.x + 1, drop.y - 13 + bob);
+      ctx.fillText(itemDef?.name ?? 'ไอเทม', drop.x + 1, drop.y - 20 + bob);
       ctx.fillStyle = drop.isMvp ? '#fde047' : '#f8fafc';
-      ctx.fillText(itemDef?.name ?? 'ไอเทม', drop.x, drop.y - 14 + bob);
+      ctx.fillText(itemDef?.name ?? 'ไอเทม', drop.x, drop.y - 21 + bob);
     }
     ctx.restore();
   }
 
   private drawGatheringNode(ctx: CanvasRenderingContext2D, node: GatheringNodeEntity, nowPerf: number) {
     const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.004 + node.x * 0.03);
-    const palette: Record<number, { fill: string; stroke: string; glyph: string }> = {
-      9002: { fill: '#15803d', stroke: '#86efac', glyph: 'สมุนไพร' },
-      9003: { fill: '#475569', stroke: '#cbd5e1', glyph: 'แร่' },
-      9005: { fill: '#7e22ce', stroke: '#e9d5ff', glyph: 'อัญมณี' },
-      9006: { fill: '#92400e', stroke: '#fcd34d', glyph: 'ไม้' },
-      9007: { fill: '#ca8a04', stroke: '#fef08a', glyph: 'ผลผลิต' },
+    const palette: Record<number, { fill: string; stroke: string; fallbackWikiId: number }> = {
+      9002: { fill: '#15803d', stroke: '#86efac', fallbackWikiId: 5001 },
+      9003: { fill: '#475569', stroke: '#cbd5e1', fallbackWikiId: 5011 },
+      9005: { fill: '#7e22ce', stroke: '#e9d5ff', fallbackWikiId: 5206 },
+      9006: { fill: '#92400e', stroke: '#fcd34d', fallbackWikiId: 5031 },
+      9007: { fill: '#ca8a04', stroke: '#fef08a', fallbackWikiId: 5051 },
     };
     const st = palette[node.profId] ?? palette[9003];
+    const gatherIds = getGatherItemsForNode(node.profId, node.reqLevel);
+    const sampleWikiId = gatherIds[0] ?? st.fallbackWikiId;
+
     ctx.save();
     ctx.fillStyle = 'rgba(0,0,0,0.34)';
     ctx.beginPath();
@@ -807,33 +809,34 @@ export class WorldRenderer {
     ctx.strokeStyle = `rgba(255,255,255,${0.25 + pulse * 0.35})`;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(node.x, node.y, 20 + pulse * 3, 0, Math.PI * 2);
+    ctx.arc(node.x, node.y, 19 + pulse * 3, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.fillStyle = st.fill;
-    ctx.strokeStyle = st.stroke;
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    if (node.profId === 9003 || node.profId === 9005) {
-      ctx.moveTo(node.x, node.y - 16);
-      ctx.lineTo(node.x + 15, node.y - 2);
-      ctx.lineTo(node.x + 10, node.y + 13);
-      ctx.lineTo(node.x - 10, node.y + 13);
-      ctx.lineTo(node.x - 15, node.y - 2);
-      ctx.closePath();
-    } else {
-      ctx.arc(node.x, node.y - 1, 14, 0, Math.PI * 2);
+    const drewItem = drawAsuraItemOnCanvas(
+      ctx,
+      `wiki_${sampleWikiId}`,
+      sampleWikiId,
+      node.x,
+      node.y - 2,
+      30,
+    );
+    if (!drewItem) {
+      ctx.fillStyle = st.fill;
+      ctx.strokeStyle = st.stroke;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y - 1, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
     }
-    ctx.fill();
-    ctx.stroke();
 
     ctx.textAlign = 'center';
     ctx.font = '700 11px "Noto Sans Thai", sans-serif';
     const label = `[E] ${node.label}`;
     ctx.fillStyle = 'rgba(10,12,18,0.92)';
-    ctx.fillText(label, node.x + 1, node.y - 22);
+    ctx.fillText(label, node.x + 1, node.y - 23);
     ctx.fillStyle = st.stroke;
-    ctx.fillText(label, node.x, node.y - 23);
+    ctx.fillText(label, node.x, node.y - 24);
     ctx.restore();
   }
 
@@ -844,35 +847,33 @@ export class WorldRenderer {
     pet: { petId: number; name: string; imgUrl: string; level: number },
     nowPerf: number,
   ) {
-    const hover = Math.sin(nowPerf * 0.006 + pet.petId) * 4;
+    const frame = getAnimatedGifFrame(pet.imgUrl, nowPerf);
+    const hover = frame?.isAnimated ? 0 : Math.sin(nowPerf * 0.006 + pet.petId) * 3.5;
+
     ctx.save();
     ctx.fillStyle = 'rgba(0,0,0,0.3)';
     ctx.beginPath();
     ctx.ellipse(x, y + 14, 12, 4.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    const img = this.getMonsterImage(pet.imgUrl);
-    if (img && img.complete && img.naturalWidth > 0) {
-      const h = 34;
-      const w = Math.min(44, h * (img.naturalWidth / Math.max(1, img.naturalHeight)));
-      ctx.drawImage(img, x - w / 2, y + 12 - h + hover, w, h);
-    } else {
-      ctx.fillStyle = '#f472b6';
-      ctx.strokeStyle = '#fbcfe8';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(x, y + hover, 11, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+    let labelTop = y - 24;
+    if (frame) {
+      const h = Math.min(46, Math.max(30, frame.height));
+      const w = Math.min(54, h * (frame.width / Math.max(1, frame.height)));
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(frame.drawable, x - w / 2, y + 12 - h + hover, w, h);
+      ctx.restore();
+      labelTop = y + 12 - h - 6 + hover;
     }
 
     ctx.textAlign = 'center';
     ctx.font = '600 10px "Noto Sans Thai", sans-serif';
     const label = `${pet.name} Lv.${pet.level}`;
     ctx.fillStyle = 'rgba(10,12,18,0.9)';
-    ctx.fillText(label, x + 1, y - 24 + hover);
+    ctx.fillText(label, x + 1, labelTop + 1);
     ctx.fillStyle = '#fbcfe8';
-    ctx.fillText(label, x, y - 25 + hover);
+    ctx.fillText(label, x, labelTop);
     ctx.restore();
   }
 
@@ -882,44 +883,34 @@ export class WorldRenderer {
     quests: QuestProgress[],
     nowPerf: number,
   ) {
-    const bob = Math.sin(nowPerf * 0.003 + npc.x) * 1.5;
+    const npcImg = getNpcSpriteImage(npc.wikiImgUrl);
+    const hasSprite = Boolean(npcImg && npcImg.complete && npcImg.naturalWidth > 0);
+    const bob = hasSprite ? 0 : Math.sin(nowPerf * 0.003 + npc.x) * 1.5;
+
     ctx.save();
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.beginPath();
-    ctx.ellipse(npc.x, npc.y + 18, 16, 6, 0, 0, Math.PI * 2);
-    ctx.fill();
+    const shadowImg = getShadowSpriteImage('player');
+    if (shadowImg.complete && shadowImg.naturalWidth > 0) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(shadowImg, npc.x - 16, npc.y + 8);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = 'rgba(0,0,0,0.4)';
+      ctx.beginPath();
+      ctx.ellipse(npc.x, npc.y + 16, 16, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
-    // Robe body
-    ctx.fillStyle = npc.color;
-    ctx.strokeStyle = '#1e1b18';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(npc.x - 13, npc.y - 12 + bob, 26, 28, 7);
-    ctx.fill();
-    ctx.stroke();
-
-    // Head
-    ctx.fillStyle = '#f5cfa0';
-    ctx.beginPath();
-    ctx.arc(npc.x, npc.y - 20 + bob, 11, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Eyes on NPC
-    ctx.fillStyle = '#1e293b';
-    ctx.beginPath();
-    ctx.arc(npc.x - 3.5, npc.y - 19 + bob, 1.5, 0, Math.PI * 2);
-    ctx.arc(npc.x + 3.5, npc.y - 19 + bob, 1.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Hat / Crown accent
-    ctx.fillStyle = '#451a03';
-    ctx.beginPath();
-    ctx.moveTo(npc.x - 13, npc.y - 24 + bob);
-    ctx.lineTo(npc.x, npc.y - 36 + bob);
-    ctx.lineTo(npc.x + 13, npc.y - 24 + bob);
-    ctx.closePath();
-    ctx.fill();
+    let badgeAnchorY = npc.y - 44 + bob;
+    if (hasSprite && npcImg) {
+      const drawH = Math.min(82, Math.max(54, npcImg.naturalHeight * 1.1));
+      const drawW = drawH * (npcImg.naturalWidth / Math.max(1, npcImg.naturalHeight));
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(npcImg, npc.x - drawW / 2, npc.y + 16 - drawH, drawW, drawH);
+      ctx.restore();
+      badgeAnchorY = npc.y + 16 - drawH - 8;
+    }
 
     // Quest indicator or role tag
     let badgeText = '[E] คุย';
@@ -963,15 +954,15 @@ export class WorldRenderer {
     ctx.textAlign = 'center';
     ctx.font = '700 12px "Noto Sans Thai", sans-serif';
     ctx.fillStyle = 'rgba(10,12,18,0.92)';
-    ctx.fillText(badgeText, npc.x + 1, npc.y - 43 + bob);
+    ctx.fillText(badgeText, npc.x + 1, badgeAnchorY + 1);
     ctx.fillStyle = badgeColor;
-    ctx.fillText(badgeText, npc.x, npc.y - 44 + bob);
+    ctx.fillText(badgeText, npc.x, badgeAnchorY);
 
     ctx.font = '600 12px "Noto Sans Thai", sans-serif';
     ctx.fillStyle = 'rgba(10,12,18,0.92)';
-    ctx.fillText(npc.name, npc.x + 1, npc.y + 35);
+    ctx.fillText(npc.name, npc.x + 1, npc.y + 34);
     ctx.fillStyle = '#fef3c7';
-    ctx.fillText(npc.name, npc.x, npc.y + 34);
+    ctx.fillText(npc.name, npc.x, npc.y + 33);
     ctx.restore();
   }
 
@@ -1060,29 +1051,29 @@ export class WorldRenderer {
     ctx.ellipse(0, mDef.radius * 0.65, mDef.radius * 0.9, mDef.radius * 0.38, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    const bounce = Math.sin(nowPerf * 0.006 + mob.homeX) * 2.2;
-    const squashX = 1 + bounce * 0.02;
-    const squashY = 1 - bounce * 0.02;
+    const spriteFrame = getAnimatedGifFrame(mDef.wikiImgUrl, nowPerf);
+    const bounce = spriteFrame?.isAnimated ? 0 : Math.sin(nowPerf * 0.006 + mob.homeX) * 2;
+    const squashX = 1 + bounce * 0.018;
+    const squashY = 1 - bounce * 0.018;
 
-    const spriteImg = this.getMonsterImage(mDef.wikiImgUrl);
-    const hasLoadedSprite = Boolean(spriteImg && spriteImg.complete && spriteImg.naturalWidth > 0);
     let topOffset = -mDef.radius - (mDef.isBoss ? 34 : 18);
 
     ctx.save();
     ctx.scale(squashX, squashY);
 
-    if (hasLoadedSprite && spriteImg) {
+    if (spriteFrame) {
       const targetMaxH = mDef.rank === 'บอส' ? 114 : mDef.isBoss ? 86 : 62;
-      const aspect = spriteImg.naturalWidth / Math.max(1, spriteImg.naturalHeight);
-      const drawH = Math.min(targetMaxH, Math.max(46, spriteImg.naturalHeight * 1.15));
+      const aspect = spriteFrame.width / Math.max(1, spriteFrame.height);
+      const drawH = Math.min(targetMaxH, Math.max(46, spriteFrame.height * 1.15));
       const drawW = Math.min(targetMaxH * 1.45, drawH * aspect);
       const drawY = mDef.radius * 0.62 - drawH;
       topOffset = drawY - 12;
 
+      ctx.imageSmoothingEnabled = false;
       if (isHitFlash) {
         ctx.filter = 'brightness(2.2) saturate(0.4)';
       }
-      ctx.drawImage(spriteImg, -drawW / 2, drawY, drawW, drawH);
+      ctx.drawImage(spriteFrame.drawable, -drawW / 2, drawY, drawW, drawH);
       ctx.filter = 'none';
     } else if (mDef.id === 'slime_green' || mDef.id === 'slime_fire') {
       ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
@@ -1268,7 +1259,7 @@ export class WorldRenderer {
     ctx.translate(p.x, p.y);
     // Nameplate & HP Bar
     const barW = 50;
-    const barTop = p.fashion.mountId ? -56 : -48;
+    const barTop = p.fashion.mountId ? -76 : -58;
     ctx.fillStyle = 'rgba(10, 12, 18, 0.85)';
     ctx.fillRect(-barW / 2 - 1, barTop, barW + 2, 6);
     ctx.fillStyle = p.isSelf ? '#22c55e' : '#38bdf8';
