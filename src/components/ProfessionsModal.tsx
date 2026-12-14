@@ -3,6 +3,7 @@ import { CheckCircle2, ChevronLeft, ChevronRight, Hammer, Search, Sparkles, Wren
 import { ASURA_CRAFT_RECIPES, ASURA_PROFESSIONS, type CraftRecipeDef } from '../shared/professionsData';
 import { getItemDef, professionExpRequired } from '../shared/rules';
 import type { PlayerState } from '../shared/types';
+import { AsuraItemIcon } from './AsuraItemIcon';
 
 interface ProfessionsModalProps {
   self: PlayerState;
@@ -252,12 +253,21 @@ export const ProfessionsModal: React.FC<ProfessionsModalProps> = ({ self, onClos
                             : 'bg-[#0e1119] border-stone-800 hover:border-stone-600'
                         }`}
                       >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-amber-100 truncate">
-                            {outDef?.name ?? `ไอเทม #${r.outputKey}`}
-                          </div>
-                          <div className="text-[11px] text-stone-400 truncate">
-                            {prof?.name ?? 'คราฟต์'} Lv.{r.reqLevel} · ค่าผลิต {r.fee}G
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <AsuraItemIcon
+                            itemId={`wiki_${r.outputKey}`}
+                            wikiId={outDef?.wikiId}
+                            size={30}
+                            alt={outDef?.name}
+                            className="rounded border border-stone-700 bg-[#141824]"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-amber-100 truncate">
+                              {outDef?.name ?? `ไอเทม #${r.outputKey}`}
+                            </div>
+                            <div className="text-[11px] text-stone-400 truncate">
+                              {prof?.name ?? 'คราฟต์'} Lv.{r.reqLevel} · ค่าผลิต {r.fee}G
+                            </div>
                           </div>
                         </div>
                         {craftable ? (
@@ -314,17 +324,26 @@ export const ProfessionsModal: React.FC<ProfessionsModalProps> = ({ self, onClos
 
                 return (
                   <>
-                    <div className="p-3.5 rounded-md bg-[#0e1119] border border-stone-700 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="text-sm font-bold text-amber-200">{outDef?.name ?? outId}</h3>
-                        <span className="text-[11px] font-mono-num text-stone-400">สูตร #{selectedRecipe.id}</span>
-                      </div>
-                      <p className="text-xs text-stone-300">{outDef?.description ?? 'ไอเทมผลิตจากระบบการงานอสุรา'}</p>
-                      <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] font-mono-num">
-                        <span className={levelOk ? 'text-emerald-300' : 'text-rose-400'}>
-                          สายงาน: {prof?.name} (ต้องการ Lv.{selectedRecipe.reqLevel} · มี Lv.{myProfLv})
-                        </span>
-                        <span className="text-amber-300">ค่าผลิต: {selectedRecipe.fee} G</span>
+                    <div className="p-3.5 rounded-md bg-[#0e1119] border border-stone-700 flex items-start gap-3">
+                      <AsuraItemIcon
+                        itemId={outId}
+                        wikiId={outDef?.wikiId}
+                        size={38}
+                        alt={outDef?.name}
+                        className="rounded border border-amber-500/40 bg-[#141824] mt-0.5"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-bold text-amber-200 truncate">{outDef?.name ?? outId}</h3>
+                          <span className="text-[11px] font-mono-num text-stone-400 shrink-0">สูตร #{selectedRecipe.id}</span>
+                        </div>
+                        <p className="text-xs text-stone-300">{outDef?.description ?? 'ไอเทมผลิตจากระบบการงานอสุรา'}</p>
+                        <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] font-mono-num">
+                          <span className={levelOk ? 'text-emerald-300' : 'text-rose-400'}>
+                            สายงาน: {prof?.name} (ต้องการ Lv.{selectedRecipe.reqLevel} · มี Lv.{myProfLv})
+                          </span>
+                          <span className="text-amber-300">ค่าผลิต: {selectedRecipe.fee} G</span>
+                        </div>
                       </div>
                     </div>
 
@@ -342,22 +361,31 @@ export const ProfessionsModal: React.FC<ProfessionsModalProps> = ({ self, onClos
                             key={ing.key}
                             className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
                           >
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold text-stone-100 truncate">
-                                {ingDef?.name ?? `วัตถุดิบ #${ing.key}`}
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <AsuraItemIcon
+                                itemId={ingId}
+                                wikiId={ingDef?.wikiId}
+                                size={28}
+                                alt={ingDef?.name}
+                                className="rounded border border-stone-700 bg-[#141824]"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-stone-100 truncate">
+                                  {ingDef?.name ?? `วัตถุดิบ #${ing.key}`}
+                                </div>
+                                {subRecipe && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setProfFilter(0);
+                                      setSelectedRecipeId(subRecipe.id);
+                                    }}
+                                    className="text-[10px] text-sky-300 hover:underline cursor-pointer"
+                                  >
+                                    ดูสูตรคราฟต์วัตถุดิบนี้ →
+                                  </button>
+                                )}
                               </div>
-                              {subRecipe && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setProfFilter(0);
-                                    setSelectedRecipeId(subRecipe.id);
-                                  }}
-                                  className="text-[10px] text-sky-300 hover:underline cursor-pointer"
-                                >
-                                  ดูสูตรคราฟต์วัตถุดิบนี้ →
-                                </button>
-                              )}
                             </div>
                             <span
                               className={`text-xs font-mono-num font-bold shrink-0 ${

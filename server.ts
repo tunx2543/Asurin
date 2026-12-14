@@ -20,7 +20,7 @@ import {
 import { getFashionItem } from './src/shared/fashionData';
 import { CLASSES, JOBS, MAP_ORDER, MAPS, MONSTERS, QUESTS } from './src/shared/gameData';
 import { getRandomRebirthGearIds, getRandomWikiEquipIdsInRange } from './src/shared/itemResolver';
-import { ASURA_PETS } from './src/shared/petsData';
+import { ASURA_PETS, ASURA_RENTAL_PETS, getPetSkillDef } from './src/shared/petsData';
 import { ASURA_CRAFT_RECIPES, ASURA_PROFESSIONS } from './src/shared/professionsData';
 import {
   ELEMENT_OPTIONS,
@@ -39,17 +39,22 @@ import {
   createDefaultFashion,
   createDefaultProfessions,
   createStarterPlayer,
+  ensurePetSkillsForLevel,
   executeCharacterRebirth,
   expRequiredForLevel,
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
+  getElementMultiplier,
   getGatherItemsForNode,
   getItemDef,
+  getPetBonusSummary,
+  getPetUnlockedSlotCount,
   getPowderForSnackItemId,
   inferSkillElement,
   resolveMapPosition,
   rollFusionOptions,
+  rollRandomDistinctPetSkill,
   upgradeFusionValues,
 } from './src/shared/rules';
 import { buildGatheringNodesForMap } from './src/shared/worldBuilder';
@@ -80,6 +85,7 @@ interface ClientSession {
   ws: WebSocket;
   player: PlayerState | null;
   lastSwingAt: number;
+  lastPetSkillAt: number;
 }
 
 const sessions = new Map<WebSocket, ClientSession>();
@@ -384,14 +390,37 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
   if (killer.activePet) {
     const petExpGain = Math.max(8, Math.round(mDef.expReward * 0.45));
     const petLvl = applyPetExp(killer.activePet, petExpGain);
-    if (petLvl.leveledUp) {
+    if (petLvl.leveledUp || petLvl.newlyLearnedSkills.length > 0) {
       refreshPlayerVitals(killer);
-      addFloatingText(mob.mapId, {
-        x: killer.x - 16,
-        y: killer.y - 44,
-        text: `${killer.activePet.name} Lv.${petLvl.newLevel}!`,
-        tone: 'gold',
-      });
+      if (petLvl.leveledUp) {
+        addFloatingText(mob.mapId, {
+          x: killer.x - 16,
+          y: killer.y - 44,
+          text: `${killer.activePet.name} Lv.${petLvl.newLevel}!`,
+          tone: 'gold',
+        });
+      }
+      if (petLvl.newlyLearnedSkills.length > 0) {
+        const names = petLvl.newlyLearnedSkills
+          .map((sid) => getPetSkillDef(sid)?.name ?? `#${sid}`)
+          .join(', ');
+        addFloatingText(mob.mapId, {
+          x: killer.x,
+          y: killer.y - 62,
+          text: `สกิลคู่หูใหม่: ${names}`,
+          tone: 'gold',
+        });
+        for (const sess of sessions.values()) {
+          if (sess.player?.id === killer.id) {
+            sendTo(sess.ws, {
+              type: 'notice',
+              text: `${killer.activePet.name} Lv.${petLvl.newLevel} สุ่มได้รับทักษะคู่หู: ${names}!`,
+              tone: 'success',
+            });
+            break;
+          }
+        }
+      }
     }
   }
 
@@ -676,16 +705,27 @@ function hydrateSavedPlayer(saved: Partial<PlayerState>, newId: string): PlayerS
   }
   if (saved.activePet && typeof saved.activePet.petId === 'number') {
     const petDef = ASURA_PETS.find((pt) => pt.id === saved.activePet!.petId);
-    if (petDef) {
+    const rentalDef = saved.activePet.rentalId
+      ? ASURA_RENTAL_PETS.find((rt) => rt.id === saved.activePet!.rentalId)
+      : undefined;
+    if (petDef || rentalDef) {
+      const validSkills = Array.isArray(saved.activePet.skills)
+        ? saved.activePet.skills.filter((sid) => Boolean(getPetSkillDef(sid)?.learnable)).slice(0, 3)
+        : [];
       base.activePet = {
-        petId: petDef.id,
-        name: petDef.name,
-        line: petDef.line,
-        imgUrl: petDef.imgUrl,
+        petId: petDef ? petDef.id : saved.activePet.petId,
+        name: petDef ? petDef.name : rentalDef!.name,
+        line: petDef ? petDef.line : rentalDef!.roleSummary,
+        imgUrl: petDef ? petDef.imgUrl : rentalDef!.imgUrl,
         level: Math.max(1, Math.min(99, Math.floor(saved.activePet.level || 1))),
         exp: Math.max(0, Math.floor(saved.activePet.exp || 0)),
         hunger: Math.max(0, Math.min(100, Math.floor(saved.activePet.hunger ?? 100))),
+        skills: validSkills,
+        controlMode: saved.activePet.controlMode === 'passive' ? 'passive' : 'assist',
+        isRental: Boolean(rentalDef || saved.activePet.isRental),
+        rentalId: rentalDef ? rentalDef.id : saved.activePet.rentalId,
       };
+      ensurePetSkillsForLevel(base.activePet);
     }
   }
   if (typeof saved.mountRank === 'number') {
@@ -1298,6 +1338,9 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
           level: 1,
           exp: 0,
           hunger: 100,
+          skills: [],
+          controlMode: 'assist',
+          isRental: false,
         };
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
@@ -2181,10 +2224,55 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         level: 1,
         exp: 0,
         hunger: 100,
+        skills: [],
+        controlMode: 'assist',
+        isRental: false,
       };
       refreshPlayerVitals(player);
       addEffect(player.mapId, { kind: 'buff', x: player.x, y: player.y, radius: 72, color: '#f472b6' });
       sendTo(ws, { type: 'notice', text: `รับเลี้ยงและเรียกคู่หู ${pet.name} สำเร็จ!`, tone: 'success' });
+      break;
+    }
+
+    case 'rent_pet': {
+      const rIdx = ASURA_RENTAL_PETS.findIndex((r) => r.id === msg.rentalId);
+      const rental = rIdx >= 0 ? ASURA_RENTAL_PETS[rIdx] : undefined;
+      if (!rental) return;
+      const tier = rental.tiers.find((t) => t.level === msg.levelTier);
+      if (!tier) return;
+      if (player.gold < tier.goldCost) {
+        sendTo(ws, {
+          type: 'notice',
+          text: `ต้องใช้ ${tier.goldCost.toLocaleString()} G สำหรับเช่า ${rental.name} Lv.${tier.level}`,
+          tone: 'warning',
+        });
+        return;
+      }
+      player.gold -= tier.goldCost;
+      player.activePet = {
+        petId: 90001 + rIdx,
+        name: rental.name,
+        line: rental.roleSummary,
+        imgUrl: rental.imgUrl,
+        level: tier.level,
+        exp: 0,
+        hunger: 100,
+        skills: [],
+        controlMode: 'assist',
+        isRental: true,
+        rentalId: rental.id,
+      };
+      const rolled = ensurePetSkillsForLevel(player.activePet);
+      refreshPlayerVitals(player);
+      addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 80, color: '#f472b6' });
+      const skillNames = rolled.map((sid) => getPetSkillDef(sid)?.name ?? `#${sid}`).join(', ');
+      sendTo(ws, {
+        type: 'notice',
+        text: skillNames
+          ? `เช่า ${rental.name} Lv.${tier.level} สำเร็จ! สุ่มได้ทักษะ: ${skillNames}`
+          : `เช่า ${rental.name} Lv.${tier.level} สำเร็จ!`,
+        tone: 'success',
+      });
       break;
     }
 
@@ -2193,19 +2281,101 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         sendTo(ws, { type: 'notice', text: 'ยังไม่มีคู่หูที่เรียกใช้อยู่', tone: 'warning' });
         return;
       }
-      if (player.gold < 100) {
-        sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 100 G สำหรับซื้ออาหารคู่หู', tone: 'warning' });
-        return;
+      let expGain = 55;
+      let foodLabel = 'อาหารคู่หู (100G)';
+      if (msg.foodItemId) {
+        if (countInventoryItem(player, msg.foodItemId) <= 0) {
+          sendTo(ws, { type: 'notice', text: 'ไม่มีอาหารชิ้นนี้ในกระเป๋า', tone: 'warning' });
+          return;
+        }
+        const fDef = getItemDef(msg.foodItemId);
+        consumeInventoryItem(player, msg.foodItemId, 1);
+        const petDef = ASURA_PETS.find((p) => p.id === player.activePet!.petId);
+        const isFavorite = Boolean(petDef?.foods.some((f) => f.itemId === msg.foodItemId));
+        expGain = isFavorite ? 220 : 95;
+        foodLabel = `${fDef?.name ?? msg.foodItemId}${isFavorite ? ' (อาหารโปรด!)' : ''}`;
+      } else {
+        if (player.gold < 100) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 100 G สำหรับซื้ออาหารคู่หู', tone: 'warning' });
+          return;
+        }
+        player.gold -= 100;
       }
-      player.gold -= 100;
       player.activePet.hunger = 100;
-      const res = applyPetExp(player.activePet, 55);
+      const res = applyPetExp(player.activePet, expGain);
       refreshPlayerVitals(player);
+      const newSkillsText =
+        res.newlyLearnedSkills.length > 0
+          ? ` · ปลดล็อกสกิลใหม่: ${res.newlyLearnedSkills.map((sid) => getPetSkillDef(sid)?.name ?? `#${sid}`).join(', ')}`
+          : '';
       sendTo(ws, {
         type: 'notice',
         text: res.leveledUp
-          ? `ให้อาหาร ${player.activePet.name} สำเร็จ! เลื่อนเป็น Lv.${res.newLevel}!`
-          : `ให้อาหาร ${player.activePet.name} สำเร็จ (+55 Pet EXP, ความอิ่ม 100%)`,
+          ? `ป้อน ${foodLabel} ให้ ${player.activePet.name} (+${expGain} EXP)! เลื่อนเป็น Lv.${res.newLevel}!${newSkillsText}`
+          : `ป้อน ${foodLabel} ให้ ${player.activePet.name} สำเร็จ (+${expGain} Pet EXP, ความอิ่ม 100%)${newSkillsText}`,
+        tone: 'success',
+      });
+      break;
+    }
+
+    case 'toggle_pet_control': {
+      if (!player.activePet) {
+        sendTo(ws, { type: 'notice', text: 'ยังไม่มีคู่หูที่เรียกใช้อยู่', tone: 'warning' });
+        return;
+      }
+      const nextMode = player.activePet.controlMode === 'passive' ? 'assist' : 'passive';
+      player.activePet.controlMode = nextMode;
+      sendTo(ws, {
+        type: 'notice',
+        text:
+          nextMode === 'assist'
+            ? `สั่ง ${player.activePet.name}: โหมดช่วยโจมตี (โจมตีและร่ายสกิลสนับสนุนอัตโนมัติ)`
+            : `สั่ง ${player.activePet.name}: โหมดสนับสนุนอย่างเดียว (หยุดโจมตีศัตรู)`,
+        tone: 'info',
+      });
+      break;
+    }
+
+    case 'reroll_pet_skills': {
+      if (!player.activePet) {
+        sendTo(ws, { type: 'notice', text: 'ยังไม่มีคู่หูที่เรียกใช้อยู่', tone: 'warning' });
+        return;
+      }
+      const unlocked = getPetUnlockedSlotCount(player.activePet.level);
+      if (unlocked <= 0) {
+        sendTo(ws, { type: 'notice', text: 'ต้องเก็บเลเวลคู่หูถึง Lv.21 ก่อนจึงจะสุ่มทักษะได้', tone: 'warning' });
+        return;
+      }
+      if (!Array.isArray(player.activePet.skills)) {
+        player.activePet.skills = [];
+        ensurePetSkillsForLevel(player.activePet);
+      }
+      const targetSlot =
+        typeof msg.slotIndex === 'number' && msg.slotIndex >= 0 && msg.slotIndex < unlocked
+          ? msg.slotIndex
+          : null;
+      const cost = targetSlot != null ? 500 : 500 * unlocked;
+      if (player.gold < cost) {
+        sendTo(ws, { type: 'notice', text: `ต้องใช้ ${cost.toLocaleString()} G สำหรับรีสุ่มทักษะคู่หู`, tone: 'warning' });
+        return;
+      }
+      player.gold -= cost;
+      if (targetSlot != null) {
+        const others = player.activePet.skills.filter((_, idx) => idx !== targetSlot);
+        player.activePet.skills[targetSlot] = rollRandomDistinctPetSkill(others);
+      } else {
+        player.activePet.skills = [];
+        ensurePetSkillsForLevel(player.activePet);
+      }
+      refreshPlayerVitals(player);
+      addEffect(player.mapId, { kind: 'buff', x: player.x, y: player.y, radius: 70, color: '#c084fc' });
+      const rolledNames = player.activePet.skills
+        .slice(0, unlocked)
+        .map((sid) => getPetSkillDef(sid)?.name ?? `#${sid}`)
+        .join(' · ');
+      sendTo(ws, {
+        type: 'notice',
+        text: `สุ่มทักษะคู่หูใหม่สำเร็จ: ${rolledNames}`,
         tone: 'success',
       });
       break;
@@ -2844,6 +3014,144 @@ setInterval(() => {
       }
     }
 
+    // Companion Pet Active Combat Skills (Lv.21/41/61 unlocked skills when assist mode)
+    if (mapPlayers.length > 0) {
+      for (const s of mapPlayers) {
+        const p = s.player;
+        if (!p || p.hp <= 0 || !p.activePet || p.activePet.controlMode === 'passive') continue;
+        if (now - (s.lastPetSkillAt ?? 0) < 3400) continue;
+
+        const unlocked = getPetUnlockedSlotCount(p.activePet.level);
+        const activeSkillIds = (p.activePet.skills ?? [])
+          .slice(0, unlocked)
+          .filter((sid) => {
+            const def = getPetSkillDef(sid);
+            return Boolean(def && def.kind !== 'passive_buff' && def.kind !== 'command');
+          });
+
+        let targetMob: MonsterEntity | null = null;
+        let bestDist = 220;
+        for (const mob of mobs) {
+          if (!mob.alive) continue;
+          const d = Math.hypot(mob.x - p.x, mob.y - p.y);
+          if (d <= bestDist && (mob.targetPlayerId === p.id || now - p.lastAttackAt <= 7500)) {
+            bestDist = d;
+            targetMob = mob;
+          }
+        }
+        if (!targetMob) continue;
+        const tDef = MONSTERS[targetMob.monsterId];
+        if (!tDef) continue;
+
+        s.lastPetSkillAt = now;
+        const effLv = Math.min(p.activePet.level, p.level);
+        const petBonus = getPetBonusSummary(p.activePet, p.level);
+        const skillId =
+          activeSkillIds.length > 0
+            ? activeSkillIds[Math.floor(Math.random() * activeSkillIds.length)]
+            : 0;
+        const skillDef = skillId ? getPetSkillDef(skillId) : undefined;
+
+        if (skillId === 9340) {
+          const drain = 100 + effLv * 10;
+          targetMob.hp = Math.max(0, targetMob.hp - drain);
+          targetMob.lastHitAt = now;
+          targetMob.targetPlayerId = p.id;
+          p.hp = Math.min(p.maxHp, p.hp + drain);
+          addEffect(mapId, { kind: 'heal', x: p.x, y: p.y, radius: 52, color: '#f43f5e' });
+          addFloatingText(mapId, { x: p.x, y: p.y - 34, text: `+${drain} HP (ดูดเลือด)`, tone: 'heal' });
+          addFloatingText(mapId, { x: targetMob.x, y: targetMob.y - 26, text: `-${drain}`, tone: 'normal' });
+          if (targetMob.hp <= 0) handleMonsterDeath(targetMob, p, now);
+        } else if (skillId === 9341) {
+          const mpDrain = 100 + effLv * 5;
+          const dmg = 60 + effLv * 6;
+          targetMob.hp = Math.max(0, targetMob.hp - dmg);
+          targetMob.lastHitAt = now;
+          targetMob.targetPlayerId = p.id;
+          p.mp = Math.min(p.maxMp, p.mp + mpDrain);
+          addEffect(mapId, { kind: 'buff', x: p.x, y: p.y, radius: 50, color: '#38bdf8' });
+          addFloatingText(mapId, { x: p.x, y: p.y - 34, text: `+${mpDrain} MP`, tone: 'heal' });
+          addFloatingText(mapId, { x: targetMob.x, y: targetMob.y - 26, text: `-${dmg}`, tone: 'magic' });
+          if (targetMob.hp <= 0) handleMonsterDeath(targetMob, p, now);
+        } else if (skillId === 9301) {
+          const aoeRadius = 155 + Math.floor(effLv / 20) * 30;
+          const mult = 1.0 + effLv * 0.02;
+          addEffect(mapId, { kind: 'holy_nova', x: targetMob.x, y: targetMob.y, radius: aoeRadius, color: '#f472b6' });
+          let hitCount = 0;
+          for (const mob of mobs) {
+            if (!mob.alive || hitCount >= 4) continue;
+            if (Math.hypot(mob.x - targetMob.x, mob.y - targetMob.y) > aoeRadius) continue;
+            const mDef2 = MONSTERS[mob.monsterId];
+            if (!mDef2) continue;
+            const dmgRes = calculateDamage({
+              atkPower: Math.max(18, petBonus.atk * 1.4),
+              targetDef: mDef2.def,
+              attackerHit: 100 + petBonus.hit,
+              targetFlee: mDef2.flee,
+              critChance: 0.14,
+              critMultiplier: 1.75,
+              skillMultiplier: mult,
+            });
+            hitCount += 1;
+            if (!dmgRes.isMiss) {
+              mob.hp = Math.max(0, mob.hp - dmgRes.damage);
+              mob.lastHitAt = now;
+              mob.targetPlayerId = p.id;
+              addFloatingText(mapId, {
+                x: mob.x,
+                y: mob.y - 24,
+                text: `ตีกวาด -${dmgRes.damage}`,
+                tone: dmgRes.isCrit ? 'crit' : 'normal',
+              });
+              if (mob.hp <= 0) handleMonsterDeath(mob, p, now);
+            }
+          }
+        } else {
+          const isMagic = skillDef?.kind === 'active_magic' || skillDef?.kind === 'active_drain_curse';
+          const mult =
+            skillId === 9300
+              ? 2.0 + effLv * 0.05
+              : skillId === 9320
+                ? 2.5 + effLv * 0.03
+                : skillDef
+                  ? 1.5 + effLv * 0.02
+                  : 0.9;
+          const atkPow = isMagic ? Math.max(20, petBonus.matk * 1.55) : Math.max(18, petBonus.atk * 1.45);
+          const elem = skillDef?.element ?? 'ปกติ';
+          const elemRes = getElementMultiplier(elem, tDef.element);
+          const dmgRes = calculateDamage({
+            atkPower: atkPow,
+            targetDef: tDef.def,
+            attackerHit: 100 + petBonus.hit,
+            targetFlee: tDef.flee,
+            critChance: 0.15,
+            critMultiplier: 1.75,
+            skillMultiplier: mult * elemRes.multiplier,
+            isMagic,
+          });
+          addEffect(mapId, {
+            kind: isMagic ? 'projectile' : 'slash',
+            x: targetMob.x,
+            y: targetMob.y,
+            radius: 42,
+            color: '#f472b6',
+          });
+          if (!dmgRes.isMiss) {
+            targetMob.hp = Math.max(0, targetMob.hp - dmgRes.damage);
+            targetMob.lastHitAt = now;
+            targetMob.targetPlayerId = p.id;
+            addFloatingText(mapId, {
+              x: targetMob.x,
+              y: targetMob.y - 28,
+              text: `${skillDef ? `${skillDef.name} ` : ''}-${dmgRes.damage}`,
+              tone: dmgRes.isCrit ? 'crit' : isMagic ? 'magic' : 'normal',
+            });
+            if (targetMob.hp <= 0) handleMonsterDeath(targetMob, p, now);
+          }
+        }
+      }
+    }
+
     // Broadcast snapshots & effects to players on this map
     if (mapPlayers.length > 0) {
       const publicPlayers = mapPlayers.map(toPublicPlayer);
@@ -2925,7 +3233,7 @@ async function startServer() {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws) => {
-    sessions.set(ws, { ws, player: null, lastSwingAt: 0 });
+    sessions.set(ws, { ws, player: null, lastSwingAt: 0, lastPetSkillAt: 0 });
     ws.on('message', (raw) => {
       try {
         const msg = JSON.parse(raw.toString()) as ClientMessage;
@@ -3158,6 +3466,76 @@ async function startServer() {
       `fx/${name}/${file}`,
       `https://asura-wiki.online/assets/img/effects/${encodeURIComponent(name)}/${encodeURIComponent(file)}`,
       contentType,
+      res,
+    );
+  });
+
+  app.get('/api/asura-dress/map/:file', async (req, res) => {
+    const file = String(req.params.file || '').trim();
+    if (!/^(big|minimap)_[a-z0-9_]+\.png$/i.test(file)) {
+      res.status(400).json({ error: 'Invalid map image file' });
+      return;
+    }
+    await serveCachedUpstreamAsset(
+      `map/${file}`,
+      `https://asura-wiki.online/assets/img/maps/${encodeURIComponent(file)}`,
+      'image/png',
+      res,
+    );
+  });
+
+  app.get('/api/asura-dress/emblem/:file', async (req, res) => {
+    const file = String(req.params.file || '').trim();
+    if (!/^[a-z0-9_.-]+\.png$/i.test(file)) {
+      res.status(400).json({ error: 'Invalid emblem file' });
+      return;
+    }
+    await serveCachedUpstreamAsset(
+      `emblem/${file}`,
+      `https://asura-wiki.online/assets/img/emblems/${encodeURIComponent(file)}`,
+      'image/png',
+      res,
+    );
+  });
+
+  app.get('/api/asura-dress/status/:file', async (req, res) => {
+    const file = String(req.params.file || '').trim();
+    if (!/^[a-z0-9_.-]+\.png$/i.test(file)) {
+      res.status(400).json({ error: 'Invalid status portrait file' });
+      return;
+    }
+    await serveCachedUpstreamAsset(
+      `status/${file}`,
+      `https://asura-wiki.online/assets/img/status/${encodeURIComponent(file)}`,
+      'image/png',
+      res,
+    );
+  });
+
+  app.get('/api/asura-dress/worldmap-icon/:file', async (req, res) => {
+    const file = String(req.params.file || '').trim();
+    if (!/^[a-z0-9_.-]+\.png$/i.test(file)) {
+      res.status(400).json({ error: 'Invalid worldmap icon file' });
+      return;
+    }
+    await serveCachedUpstreamAsset(
+      `worldmap/icons/${file}`,
+      `https://asura-wiki.online/assets/img/worldmap/icons/${encodeURIComponent(file)}`,
+      'image/png',
+      res,
+    );
+  });
+
+  app.get('/api/asura-dress/worldmap-cell/:file', async (req, res) => {
+    const file = String(req.params.file || '').trim();
+    if (!/^[a-z0-9_.-]+\.png$/i.test(file)) {
+      res.status(400).json({ error: 'Invalid worldmap cell file' });
+      return;
+    }
+    await serveCachedUpstreamAsset(
+      `worldmap/cell/${file}`,
+      `https://asura-wiki.online/assets/img/worldmap/cell/${encodeURIComponent(file)}`,
+      'image/png',
       res,
     );
   });

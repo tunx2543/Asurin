@@ -183,6 +183,9 @@ export default function App() {
               prevSnap.self.rebirthBonusPoints !== snap.self.rebirthBonusPoints ||
               prevSnap.self.activePet?.petId !== snap.self.activePet?.petId ||
               prevSnap.self.activePet?.level !== snap.self.activePet?.level ||
+              prevSnap.self.activePet?.exp !== snap.self.activePet?.exp ||
+              prevSnap.self.activePet?.controlMode !== snap.self.activePet?.controlMode ||
+              JSON.stringify(prevSnap.self.activePet?.skills ?? []) !== JSON.stringify(snap.self.activePet?.skills ?? []) ||
               prevSnap.onlineCount !== snap.onlineCount ||
               JSON.stringify(prevSnap.self.fashion) !== JSON.stringify(snap.self.fashion);
 
@@ -1088,7 +1091,12 @@ export default function App() {
             onGemSlot={(payload) => sendMsg({ type: 'gem_slot', ...payload })}
             onEvolveMount={() => sendMsg({ type: 'evolve_mount' })}
             onAdoptPet={(petId: number) => sendMsg({ type: 'adopt_pet', petId })}
-            onFeedPet={() => sendMsg({ type: 'feed_pet' })}
+            onRentPet={(rentalId: string, levelTier: 15 | 40 | 65 | 90) =>
+              sendMsg({ type: 'rent_pet', rentalId, levelTier })
+            }
+            onFeedPet={(foodItemId?: string) => sendMsg({ type: 'feed_pet', foodItemId })}
+            onTogglePetControl={() => sendMsg({ type: 'toggle_pet_control' })}
+            onRerollPetSkills={(slotIndex?: number) => sendMsg({ type: 'reroll_pet_skills', slotIndex })}
             onExchangeItem={(offerId: string) => {
               soundEngine.playPickup();
               sendMsg({ type: 'exchange_item', offerId });

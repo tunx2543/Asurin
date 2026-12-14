@@ -2,6 +2,13 @@ import { getFashionItem } from '../shared/fashionData';
 import { JOBS } from '../shared/gameData';
 import type { DebiumColorId, FashionLoadout, JobId, RaceId } from '../shared/types';
 import { buildCharacterRenderPlan, type DrawLayerItem } from './asuraDressEngine';
+import {
+  ASURA_FX_TICK_MS,
+  drawAsuraEffect,
+  getAsuraEffectAnchors,
+  getLoadedAsuraEffect,
+  parseAuraEffectName,
+} from './asuraAuraEngine';
 import { getShadowSpriteImage } from './itemSpriteCache';
 import {
   getMountGifImage,
@@ -126,25 +133,23 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     ctx.fill();
   }
 
-  // 2. Fashion Aura or Buff Aura
-  if (aura) {
-    const rot = p.nowPerf * 0.0025;
-    ctx.strokeStyle = aura.primaryColor;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.ellipse(0, groundY + 1, 25, 10, 0, 0, Math.PI * 2);
-    ctx.stroke();
+  const auraEffectName = parseAuraEffectName(aura?.id);
+  const loadedAuraEff = getLoadedAsuraEffect(auraEffectName);
+  const fxTick = Math.floor(p.nowPerf / ASURA_FX_TICK_MS);
+  const fxAnchors = getAsuraEffectAnchors(mount ? [0, -14] : null);
 
-    for (let i = 0; i < 4; i += 1) {
-      const a = rot + (i * Math.PI) / 2;
-      const ox = Math.cos(a) * 23;
-      const oy = groundY - 2 + Math.sin(a) * 8.5;
-      ctx.fillStyle = i % 2 === 0 ? aura.secondaryColor : aura.primaryColor;
-      ctx.beginPath();
-      ctx.arc(ox, oy, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else if (p.buffActive) {
+  // 2. Fashion Aura (authentic Asura effect layer behind actor, or subtle ring while loading) or Buff Aura
+  if (loadedAuraEff && loadedAuraEff.layer === 1) {
+    drawAsuraEffect(ctx, loadedAuraEff, fxTick, 0, groundY, fxAnchors);
+  } else if (aura && !loadedAuraEff) {
+    ctx.strokeStyle = aura.primaryColor;
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(0, groundY + 1, 22, 8.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  } else if (p.buffActive && !aura) {
     ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
     ctx.lineWidth = 2.2;
     ctx.beginPath();
@@ -257,6 +262,11 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     if (p.dirX < 0) ctx.scale(-1, 1);
     ctx.drawImage(fallbackMountGif, -drawW / 2, -drawH + 4, drawW, drawH);
     ctx.restore();
+  }
+
+  // Foreground Asura Aura Effect (layer 0 or 2 renders in front of character)
+  if (loadedAuraEff && loadedAuraEff.layer !== 1) {
+    drawAsuraEffect(ctx, loadedAuraEff, fxTick, 0, groundY, fxAnchors);
   }
 
   // 4. Equipped Weapon + Swing + +1..+16 / Debium Color Glow anchored at character weapon hand

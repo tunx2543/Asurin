@@ -18,6 +18,12 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import {
+  toProxiedMapBigUrl,
+  toProxiedMinimapUrl,
+  toProxiedMonsterUrl,
+  toProxiedNpcUrl,
+} from '../shared/asuraAssetsCatalog';
 import { MAPS, WORLD_BRIDGE_LINKS } from '../shared/gameData';
 import type { MapId, PlayerState } from '../shared/types';
 import {
@@ -154,7 +160,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
         const im = new Image();
         im.referrerPolicy = 'no-referrer';
         im.onload = () => setRenderTick((t) => t + 1);
-        im.src = `https://asura-wiki.online/assets/img/worldmap/icons/${key}.png`;
+        im.src = `/api/asura-dress/worldmap-icon/${key}.png`;
         iconImgsRef.current[key] = im;
       }
     }
@@ -171,7 +177,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
       im.onload = () => {
         if (!cancelled) setRenderTick((t) => (t + 1) % 100000);
       };
-      im.src = `https://asura-wiki.online/assets/img/worldmap/${c.file}`;
+      im.src = `/api/asura-dress/worldmap-cell/${c.file.replace(/^cell\//i, '')}`;
       cellImgsRef.current.set(c.id, im);
     }
     return () => {
@@ -857,7 +863,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                           >
                             <div className="w-14 h-14 rounded bg-[#090c12] border border-stone-700 overflow-hidden shrink-0 flex items-center justify-center">
                               <img
-                                src={`https://asura-wiki.online/assets/img/maps/minimap_${m.slug}.png`}
+                                src={toProxiedMinimapUrl(m.slug)}
                                 alt={m.nameTh}
                                 loading="lazy"
                                 referrerPolicy="no-referrer"
@@ -984,8 +990,8 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                     <img
                       src={
                         showFullMapImg
-                          ? `https://asura-wiki.online/assets/img/maps/big_${selectedSlug}.png`
-                          : `https://asura-wiki.online/assets/img/maps/minimap_${selectedSlug}.png`
+                          ? toProxiedMapBigUrl(selectedSlug)
+                          : toProxiedMinimapUrl(selectedSlug)
                       }
                       alt={selectedDir?.nameTh ?? selectedSlug}
                       referrerPolicy="no-referrer"
@@ -1053,7 +1059,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <img
-                              src={n.imgUrl}
+                              src={toProxiedNpcUrl(n.imgUrl) ?? n.imgUrl}
                               alt={n.name}
                               referrerPolicy="no-referrer"
                               onError={(e) => {
@@ -1147,7 +1153,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                           className="flex items-center gap-2.5 p-2 rounded bg-[#0e1119] border border-stone-800 text-xs"
                         >
                           <img
-                            src={m.imgUrl}
+                            src={toProxiedMonsterUrl(m.imgUrl) ?? m.imgUrl}
                             alt={m.name}
                             referrerPolicy="no-referrer"
                             onError={(e) => {

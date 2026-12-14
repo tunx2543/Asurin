@@ -1,4 +1,5 @@
 import type { GatheringNodeEntity, MapDef, MonsterDef, PortalDef, RectObstacle } from './types';
+import { WIKI_MAP_DETAILS } from './wikiMapDetails';
 import {
   WIKI_MAP_DIRECTORY,
   WORLD_MAP_CELLS,
@@ -15,6 +16,114 @@ interface GraphEdge {
   fromSide: EdgeSide;
   toSide: EdgeSide;
   isBridge?: boolean;
+}
+
+export function worldSizeForWikiGrid(g: number): number {
+  if (g <= 96) return 1024;
+  if (g <= 160) return 1280;
+  if (g <= 256) return 1536;
+  return 1920;
+}
+
+export function wikiCellToWorld(cx: number, cy: number, g: number, worldSize: number): { x: number; y: number } {
+  const safeG = Math.max(1, g);
+  return {
+    x: Math.round(((cx + 0.5) / safeG) * worldSize),
+    y: Math.round(((cy + 0.5) / safeG) * worldSize),
+  };
+}
+
+export function voidObstaclesFromDetail(
+  v: Array<[number, number, number, number]>,
+  worldSize: number,
+): RectObstacle[] {
+  const cell = worldSize / 32;
+  return v.map(([gx, gy, gw, gh]) => ({
+    x: Math.round(gx * cell),
+    y: Math.round(gy * cell),
+    w: Math.max(4, Math.round(gw * cell)),
+    h: Math.max(4, Math.round(gh * cell)),
+    kind: 'void' as const,
+  }));
+}
+
+export function isClearPos(
+  x: number,
+  y: number,
+  obstacles: RectObstacle[],
+  width: number,
+  height: number,
+  margin = 44,
+  obsRadius = 24,
+  avoidPts: Array<{ x: number; y: number }> = [],
+  minAvoidDist = 80,
+): boolean {
+  if (x < margin || x > width - margin || y < margin || y > height - margin) return false;
+  for (const obs of obstacles) {
+    const cx = Math.max(obs.x, Math.min(x, obs.x + obs.w));
+    const cy = Math.max(obs.y, Math.min(y, obs.y + obs.h));
+    if (Math.hypot(x - cx, y - cy) < obsRadius) return false;
+  }
+  for (const pt of avoidPts) {
+    if (Math.hypot(x - pt.x, y - pt.y) < minAvoidDist) return false;
+  }
+  return true;
+}
+
+export function snapClearPos(
+  prefX: number,
+  prefY: number,
+  obstacles: RectObstacle[],
+  width: number,
+  height: number,
+  obsRadius = 24,
+  avoidPts: Array<{ x: number; y: number }> = [],
+  minAvoidDist = 80,
+): { x: number; y: number } {
+  const margin = Math.max(42, obsRadius + 20);
+  const clampedX = Math.round(Math.max(margin, Math.min(width - margin, prefX)));
+  const clampedY = Math.round(Math.max(margin, Math.min(height - margin, prefY)));
+
+  if (isClearPos(clampedX, clampedY, obstacles, width, height, margin, obsRadius, avoidPts, minAvoidDist)) {
+    return { x: clampedX, y: clampedY };
+  }
+
+  // Spiral outward around preferred coordinate
+  for (let r = 28; r <= Math.max(width, height); r += 28) {
+    const steps = 16;
+    for (let s = 0; s < steps; s += 1) {
+      const ang = (Math.PI * 2 * s) / steps;
+      const tx = Math.round(clampedX + Math.cos(ang) * r);
+      const ty = Math.round(clampedY + Math.sin(ang) * r);
+      if (isClearPos(tx, ty, obstacles, width, height, margin, obsRadius, avoidPts, minAvoidDist)) {
+        return { x: tx, y: ty };
+      }
+    }
+  }
+
+  // Fallback full-map grid scan picking closest clear cell
+  let best: { x: number; y: number } | null = null;
+  let bestDist = Infinity;
+  const stepX = Math.max(32, Math.floor((width - margin * 2) / 20));
+  const stepY = Math.max(32, Math.floor((height - margin * 2) / 20));
+  for (let gx = margin; gx <= width - margin; gx += stepX) {
+    for (let gy = margin; gy <= height - margin; gy += stepY) {
+      if (isClearPos(gx, gy, obstacles, width, height, margin, obsRadius, avoidPts, minAvoidDist)) {
+        const d = Math.hypot(gx - clampedX, gy - clampedY);
+        if (d < bestDist) {
+          bestDist = d;
+          best = { x: gx, y: gy };
+        }
+      }
+    }
+  }
+  if (best) return best;
+
+  // Last resort ignoring avoidPts distance while still keeping obstacles & bounds clear
+  if (avoidPts.length > 0) {
+    return snapClearPos(clampedX, clampedY, obstacles, width, height, obsRadius, [], 0);
+  }
+  return { x: Math.round(width / 2), y: Math.round(height / 2) };
 }
 
 function getZoneTheme(dir: WikiDirectoryMap): {
@@ -72,7 +181,53 @@ function selectMonsterSpawns(
   monsters: Record<string, MonsterDef>,
   width: number,
   height: number,
+  obstacles: RectObstacle[],
+  wikiMonsterIdToKey?: Record<number, string>,
 ): MapDef['monsterSpawns'] {
+  const detail = WIKI_MAP_DETAILS[dir.slug];
+  if (detail && wikiMonsterIdToKey) {
+    if (detail.m.length === 0) return [];
+    const seen = new Set<string>();
+    const spawns: MapDef['monsterSpawns'] = [];
+    const spots: Array<[number, number]> = [
+      [0.32, 0.35],
+      [0.68, 0.35],
+      [0.32, 0.68],
+      [0.68, 0.68],
+      [0.5, 0.3],
+      [0.5, 0.72],
+      [0.28, 0.52],
+      [0.72, 0.52],
+    ];
+    let slotIdx = 0;
+    for (const [wikiMonId] of detail.m) {
+      const mKey = wikiMonsterIdToKey[wikiMonId];
+      if (!mKey || seen.has(mKey)) continue;
+      const mDef = monsters[mKey];
+      if (!mDef) continue;
+      seen.add(mKey);
+
+      const [rx, ry] = spots[slotIdx % spots.length];
+      slotIdx += 1;
+      const pos = snapClearPos(
+        Math.round(width * rx),
+        Math.round(height * ry),
+        obstacles,
+        width,
+        height,
+        Math.max(26, mDef.radius + 6),
+      );
+      spawns.push({
+        monsterId: mKey,
+        x: pos.x,
+        y: pos.y,
+        count: mDef.isBoss ? 1 : mDef.rank === 'มินิบอส' ? 1 : 4,
+        spread: mDef.isBoss ? 40 : Math.round(width * 0.13),
+      });
+    }
+    return spawns;
+  }
+
   if (dir.saveZone && dir.monsterCount === 0) return [];
   if (dir.saveZone && dir.levelMin == null) return [];
 
@@ -185,32 +340,32 @@ function portalCoordsForSide(
   totalOnSide: number,
   width: number,
   height: number,
-): { x: number; y: number; arriveX: number; arriveY: number } {
+): { x: number; y: number } {
   const offset = (indexOnSide - (totalOnSide - 1) / 2) * 165;
   if (side === 'E') {
     const x = width - 85;
-    const y = Math.max(190, Math.min(height - 190, Math.round(height / 2 + offset)));
-    return { x, y, arriveX: x - 110, arriveY: y };
+    const y = Math.max(170, Math.min(height - 170, Math.round(height / 2 + offset)));
+    return { x, y };
   }
   if (side === 'W') {
     const x = 85;
-    const y = Math.max(190, Math.min(height - 190, Math.round(height / 2 + offset)));
-    return { x, y, arriveX: x + 110, arriveY: y };
+    const y = Math.max(170, Math.min(height - 170, Math.round(height / 2 + offset)));
+    return { x, y };
   }
   if (side === 'S') {
-    const x = Math.max(200, Math.min(width - 200, Math.round(width / 2 + offset)));
+    const x = Math.max(180, Math.min(width - 180, Math.round(width / 2 + offset)));
     const y = height - 80;
-    return { x, y, arriveX: x, arriveY: y - 110 };
+    return { x, y };
   }
-  // 'N'
-  const x = Math.max(200, Math.min(width - 200, Math.round(width / 2 + offset)));
+  const x = Math.max(180, Math.min(width - 180, Math.round(width / 2 + offset)));
   const y = 80;
-  return { x, y, arriveX: x, arriveY: y + 110 };
+  return { x, y };
 }
 
 export function buildAllConnectedMaps(
   coreMaps: Record<string, MapDef>,
   monsters: Record<string, MonsterDef>,
+  wikiMonsterIdToKey?: Record<number, string>,
 ): {
   maps: Record<string, MapDef>;
   bridgeLinks: Array<{ fromCellId: number; toCellId: number }>;
@@ -228,9 +383,19 @@ export function buildAllConnectedMaps(
   const dirBySlug = new Map<string, WikiDirectoryMap>();
   for (const dir of WIKI_MAP_DIRECTORY) {
     dirBySlug.set(dir.slug, dir);
-    const width = dir.saveZone ? 1500 : 1800;
-    const height = dir.saveZone ? 1050 : 1250;
+    const detail = WIKI_MAP_DETAILS[dir.slug];
+    const width = detail ? worldSizeForWikiGrid(detail.g) : dir.saveZone ? 1280 : 1536;
+    const height = width;
     const theme = getZoneTheme(dir);
+    const obstacles = detail
+      ? voidObstaclesFromDetail(detail.v, width)
+      : buildObstaclesForMap(width, height, dir, theme.obstacleKind);
+
+    const rawSpawn = detail
+      ? wikiCellToWorld(detail.s[0], detail.s[1], 32, width)
+      : { x: Math.round(width / 2), y: Math.round(height / 2) };
+    const safeSpawn = snapClearPos(rawSpawn.x, rawSpawn.y, obstacles, width, height, 24);
+
     const levelLabel = dir.saveZone
       ? 'Safe Zone'
       : dir.levelMin != null
@@ -247,11 +412,11 @@ export function buildAllConnectedMaps(
       recommendedLevel: levelLabel,
       groundColor: theme.groundColor,
       groundAccent: theme.groundAccent,
-      spawnX: Math.round(width / 2),
-      spawnY: Math.round(height / 2),
-      obstacles: buildObstaclesForMap(width, height, dir, theme.obstacleKind),
+      spawnX: safeSpawn.x,
+      spawnY: safeSpawn.y,
+      obstacles,
       portals: [],
-      monsterSpawns: selectMonsterSpawns(dir, monsters, width, height),
+      monsterSpawns: selectMonsterSpawns(dir, monsters, width, height, obstacles, wikiMonsterIdToKey),
     };
   }
 
@@ -264,25 +429,70 @@ export function buildAllConnectedMaps(
     cellByXY.set(`${cell.x},${cell.y}`, cell);
   }
 
-  const edgeKeys = new Set<string>();
-  const edges: GraphEdge[] = [];
-  const addBidirectionalEdge = (a: string, b: string, sideA: EdgeSide, sideB: EdgeSide, isBridge = false) => {
-    if (a === b || !maps[a] || !maps[b]) return;
-    const key = a < b ? `${a}|${b}` : `${b}|${a}`;
-    if (edgeKeys.has(key)) return;
-    edgeKeys.add(key);
-    edges.push({ from: a, to: b, fromSide: sideA, toSide: sideB, isBridge });
-  };
+  const allMapIds = Object.keys(maps);
+  const directedEdges = new Set<string>();
+  const undirectedEdgeKeys = new Set<string>();
+  const adj = new Map<string, Set<string>>();
+  for (const id of allMapIds) adj.set(id, new Set());
 
-  // 1. Existing portals between core maps (already in coreMaps.portals, track in edgeKeys)
+  // 1a. Existing portals on core maps
   for (const cm of Object.values(coreMaps)) {
     for (const pt of cm.portals) {
+      directedEdges.add(`${cm.id}->${pt.targetMap}`);
       const key = cm.id < pt.targetMap ? `${cm.id}|${pt.targetMap}` : `${pt.targetMap}|${cm.id}`;
-      edgeKeys.add(key);
+      undirectedEdgeKeys.add(key);
+      adj.get(cm.id)?.add(pt.targetMap);
     }
   }
 
-  // 2. Link the 7 core maps to their matching Wiki hub maps
+  // 1b. Authentic Wiki portals from WIKI_MAP_DETAILS[slug].p
+  for (const dir of WIKI_MAP_DIRECTORY) {
+    const detail = WIKI_MAP_DETAILS[dir.slug];
+    if (!detail) continue;
+    const mDef = maps[dir.slug];
+    let ptIdx = 0;
+    for (const [cx, cy, targetSlug] of detail.p) {
+      if (!targetSlug || targetSlug === dir.slug || !maps[targetSlug]) continue;
+      const target = maps[targetSlug];
+      const rawPt = wikiCellToWorld(cx, cy, detail.g, mDef.width);
+      const safePt = snapClearPos(rawPt.x, rawPt.y, mDef.obstacles, mDef.width, mDef.height, 20, mDef.portals, 80);
+      mDef.portals.push({
+        id: `p_${dir.slug}_to_${targetSlug}_${ptIdx}`,
+        x: safePt.x,
+        y: safePt.y,
+        radius: 44,
+        targetMap: targetSlug,
+        targetX: target.spawnX,
+        targetY: target.spawnY,
+        label: `${target.name}${target.recommendedLevel !== 'Safe Zone' ? ` (${target.recommendedLevel})` : ''}`,
+      });
+      ptIdx += 1;
+      directedEdges.add(`${dir.slug}->${targetSlug}`);
+      const key = dir.slug < targetSlug ? `${dir.slug}|${targetSlug}` : `${targetSlug}|${dir.slug}`;
+      undirectedEdgeKeys.add(key);
+      adj.get(dir.slug)?.add(targetSlug);
+    }
+  }
+
+  // 2. Collect supplemental bridge edges for core hubs, world map grid/routes, and any missing return/disconnected paths
+  const extraEdges: GraphEdge[] = [];
+  const addBridgeEdge = (a: string, b: string, sideA: EdgeSide, sideB: EdgeSide, isBridge = false) => {
+    if (a === b || !maps[a] || !maps[b]) return;
+    if (!directedEdges.has(`${a}->${b}`)) {
+      directedEdges.add(`${a}->${b}`);
+      extraEdges.push({ from: a, to: b, fromSide: sideA, toSide: sideB, isBridge });
+      adj.get(a)?.add(b);
+    }
+    if (!directedEdges.has(`${b}->${a}`)) {
+      directedEdges.add(`${b}->${a}`);
+      extraEdges.push({ from: b, to: a, fromSide: sideB, toSide: sideA, isBridge });
+      adj.get(b)?.add(a);
+    }
+    const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+    undirectedEdgeKeys.add(key);
+  };
+
+  // Link the 7 core maps to their matching Wiki hub maps
   const coreToWikiHubs: Array<[string, string, EdgeSide, EdgeSide]> = [
     ['town', 'southern_fort_center', 'W', 'E'],
     ['meadow', 'southern_shire_field01', 'N', 'S'],
@@ -293,10 +503,10 @@ export function buildAllConnectedMaps(
     ['boss_sanctum', 'dungeon_event_creature_spirit_sanctuary', 'N', 'S'],
   ];
   for (const [coreId, wikiSlug, sA, sB] of coreToWikiHubs) {
-    addBidirectionalEdge(coreId, wikiSlug, sA, sB);
+    addBridgeEdge(coreId, wikiSlug, sA, sB);
   }
 
-  // 3. Connect grid-adjacent cells within the same zone
+  // Connect grid-adjacent cells within the same zone if not already linked by Wiki portals
   for (const cell of WORLD_MAP_CELLS) {
     const dirs: Array<[number, number, EdgeSide, EdgeSide]> = [
       [1, 0, 'E', 'W'],
@@ -305,46 +515,54 @@ export function buildAllConnectedMaps(
     for (const [dx, dy, sA, sB] of dirs) {
       const nb = cellByXY.get(`${cell.x + dx},${cell.y + dy}`);
       if (nb && nb.zone === cell.zone) {
-        addBidirectionalEdge(cell.slug, nb.slug, sA, sB);
+        const key = cell.slug < nb.slug ? `${cell.slug}|${nb.slug}` : `${nb.slug}|${cell.slug}`;
+        if (!undirectedEdgeKeys.has(key)) {
+          addBridgeEdge(cell.slug, nb.slug, sA, sB);
+        }
       }
     }
   }
 
-  // 4. Connect all WORLD_MAP_ROUTES (52 cross-zone routes)
+  // Connect WORLD_MAP_ROUTES if not already connected in either direction
   for (const route of WORLD_MAP_ROUTES) {
     const fromCell = cellById.get(route.from);
     const toCell = cellById.get(route.to);
     if (!fromCell || !toCell) continue;
-    const sA = directionSide(fromCell, toCell);
-    const sB = oppositeSide(sA);
-    addBidirectionalEdge(fromCell.slug, toCell.slug, sA, sB);
+    const key =
+      fromCell.slug < toCell.slug ? `${fromCell.slug}|${toCell.slug}` : `${toCell.slug}|${fromCell.slug}`;
+    if (!undirectedEdgeKeys.has(key)) {
+      const sA = directionSide(fromCell, toCell);
+      addBridgeEdge(fromCell.slug, toCell.slug, sA, oppositeSide(sA));
+    }
   }
 
-  // 5. Connect special event dungeon chains (not on main grid)
+  // Ensure any one-way Wiki portal also has a safe return portal if its target isn't linked back
+  for (const dir of WIKI_MAP_DIRECTORY) {
+    const detail = WIKI_MAP_DETAILS[dir.slug];
+    if (!detail) continue;
+    for (const [, , targetSlug] of detail.p) {
+      if (!targetSlug || targetSlug === dir.slug || !maps[targetSlug]) continue;
+      if (!directedEdges.has(`${targetSlug}->${dir.slug}`)) {
+        const cFrom = cellBySlug.get(dir.slug);
+        const cTo = cellBySlug.get(targetSlug);
+        const sA = directionSide(cFrom, cTo);
+        addBridgeEdge(dir.slug, targetSlug, sA, oppositeSide(sA));
+      }
+    }
+  }
+
+  // Connect special event dungeon chains
   const spiritBranches = ['lava', 'forest', 'sand', 'dust', 'valley', 'basin'];
   for (const b of spiritBranches) {
     const f1 = `dungeon_event_creature_spirit_${b}_01`;
     const f2 = `dungeon_event_creature_spirit_${b}_02`;
-    addBidirectionalEdge('dungeon_event_creature_spirit_sanctuary', f1, 'S', 'N', true);
-    addBidirectionalEdge(f1, f2, 'E', 'W', true);
+    addBridgeEdge('dungeon_event_creature_spirit_sanctuary', f1, 'S', 'N', true);
+    addBridgeEdge(f1, f2, 'E', 'W', true);
   }
-  addBidirectionalEdge('town', 'dungeon_event_secret_catacomb_bronze', 'S', 'N', true);
-  addBidirectionalEdge('dungeon_event_secret_catacomb_bronze', 'dungeon_event_secret_catacomb_silver', 'E', 'W', true);
+  addBridgeEdge('town', 'dungeon_event_secret_catacomb_bronze', 'S', 'N', true);
+  addBridgeEdge('dungeon_event_secret_catacomb_bronze', 'dungeon_event_secret_catacomb_silver', 'E', 'W', true);
 
-  // 6. Connect any remaining isolated components to their nearest reachable map via BFS
-  const adj = new Map<string, Set<string>>();
-  for (const id of Object.keys(maps)) adj.set(id, new Set());
-  for (const cm of Object.values(coreMaps)) {
-    for (const pt of cm.portals) {
-      adj.get(cm.id)?.add(pt.targetMap);
-      adj.get(pt.targetMap)?.add(cm.id);
-    }
-  }
-  for (const e of edges) {
-    adj.get(e.from)?.add(e.to);
-    adj.get(e.to)?.add(e.from);
-  }
-
+  // Directed BFS from town to ensure 100% reachability of all 257 maps
   const getReachableFromTown = () => {
     const visited = new Set<string>(['town']);
     const q = ['town'];
@@ -362,7 +580,6 @@ export function buildAllConnectedMaps(
 
   const bridgeLinks: Array<{ fromCellId: number; toCellId: number }> = [];
   let reachable = getReachableFromTown();
-  const allMapIds = Object.keys(maps);
 
   while (reachable.size < allMapIds.length) {
     const unreached = allMapIds.filter((id) => !reachable.has(id));
@@ -394,10 +611,7 @@ export function buildAllConnectedMaps(
     const cFrom = cellBySlug.get(bestFrom);
     const cTo = cellBySlug.get(bestTo);
     const sA = directionSide(cFrom, cTo, bridgeLinks.length);
-    const sB = oppositeSide(sA);
-    addBidirectionalEdge(bestFrom, bestTo, sA, sB, true);
-    adj.get(bestFrom)?.add(bestTo);
-    adj.get(bestTo)?.add(bestFrom);
+    addBridgeEdge(bestFrom, bestTo, sA, oppositeSide(sA), true);
 
     if (cFrom && cTo) {
       bridgeLinks.push({ fromCellId: cFrom.id, toCellId: cTo.id });
@@ -405,87 +619,40 @@ export function buildAllConnectedMaps(
     reachable = getReachableFromTown();
   }
 
-  // 7. Materialize portals on every map with clean non-overlapping edge coordinates
+  // 3. Materialize supplemental bridge portals without overlapping existing Wiki or Core portals
   const corePortalCoords = (
     mapId: string,
     side: EdgeSide,
     indexOnSide: number,
     totalOnSide: number,
     mDef: MapDef,
-  ): { x: number; y: number; arriveX: number; arriveY: number } => {
+  ): { x: number; y: number } => {
     const offset = (indexOnSide - (totalOnSide - 1) / 2) * 165;
     if (mapId === 'town') {
-      if (side === 'W') {
-        const y = Math.round(540 + offset);
-        return { x: 120, y, arriveX: 235, arriveY: y };
-      }
-      if (side === 'S') {
-        const x = Math.round(500 + offset);
-        return { x, y: 960, arriveX: x, arriveY: 845 };
-      }
-      if (side === 'E') {
-        const y = Math.round(380 + offset);
-        return { x: 1380, y, arriveX: 1265, arriveY: y };
-      }
-      const x = Math.round(740 + offset);
-      return { x, y: 95, arriveX: x, arriveY: 205 };
+      if (side === 'W') return { x: 120, y: Math.round(540 + offset) };
+      if (side === 'S') return { x: Math.round(500 + offset), y: 960 };
+      if (side === 'E') return { x: 1380, y: Math.round(380 + offset) };
+      return { x: Math.round(740 + offset), y: 95 };
     }
     if (mapId === 'meadow' && side === 'N') {
-      const x = Math.round(700 + offset);
-      return { x, y: 90, arriveX: x, arriveY: 205 };
+      return { x: Math.round(700 + offset), y: 90 };
     }
-    if (side === 'N') {
-      const x = Math.round(mDef.width / 2 + offset);
-      return { x, y: 90, arriveX: x, arriveY: 205 };
-    }
-    if (side === 'S') {
-      const x = Math.round(mDef.width / 2 + offset);
-      return { x, y: mDef.height - 90, arriveX: x, arriveY: mDef.height - 205 };
-    }
-    if (side === 'W') {
-      const y = Math.round(mDef.height / 2 + offset);
-      return { x: 90, y, arriveX: 205, arriveY: y };
-    }
-    const y = Math.round(mDef.height / 2 + offset);
-    return { x: mDef.width - 90, y, arriveX: mDef.width - 205, arriveY: y };
+    if (side === 'N') return { x: Math.round(mDef.width / 2 + offset), y: 90 };
+    if (side === 'S') return { x: Math.round(mDef.width / 2 + offset), y: mDef.height - 90 };
+    if (side === 'W') return { x: 90, y: Math.round(mDef.height / 2 + offset) };
+    return { x: mDef.width - 90, y: Math.round(mDef.height / 2 + offset) };
   };
 
-  interface PendingPortal {
-    to: string;
-    side: EdgeSide;
-  }
-
-  const outgoingByMap = new Map<string, PendingPortal[]>();
-  for (const id of allMapIds) outgoingByMap.set(id, []);
-  for (const e of edges) {
-    outgoingByMap.get(e.from)?.push({ to: e.to, side: e.fromSide });
-    outgoingByMap.get(e.to)?.push({ to: e.from, side: e.toSide });
-  }
-
-  const arrivalPos = new Map<string, { x: number; y: number }>();
-
-  for (const mapId of allMapIds) {
-    const mDef = maps[mapId];
-    const list = outgoingByMap.get(mapId) ?? [];
-    const bySide: Record<EdgeSide, PendingPortal[]> = { N: [], S: [], E: [], W: [] };
-    for (const item of list) bySide[item.side].push(item);
-
-    for (const side of ['N', 'S', 'E', 'W'] as EdgeSide[]) {
-      const sideItems = bySide[side];
-      sideItems.sort((a, b) => a.to.localeCompare(b.to));
-      for (let i = 0; i < sideItems.length; i += 1) {
-        const coords = coreMaps[mapId]
-          ? corePortalCoords(mapId, side, i, sideItems.length, mDef)
-          : portalCoordsForSide(side, i, sideItems.length, mDef.width, mDef.height);
-        arrivalPos.set(`${sideItems[i].to}->${mapId}`, { x: coords.arriveX, y: coords.arriveY });
-      }
-    }
+  const extraByMap = new Map<string, Array<{ to: string; side: EdgeSide }>>();
+  for (const id of allMapIds) extraByMap.set(id, []);
+  for (const e of extraEdges) {
+    extraByMap.get(e.from)?.push({ to: e.to, side: e.fromSide });
   }
 
   for (const mapId of allMapIds) {
     const mDef = maps[mapId];
-    const list = outgoingByMap.get(mapId) ?? [];
-    const bySide: Record<EdgeSide, PendingPortal[]> = { N: [], S: [], E: [], W: [] };
+    const list = extraByMap.get(mapId) ?? [];
+    const bySide: Record<EdgeSide, Array<{ to: string; side: EdgeSide }>> = { N: [], S: [], E: [], W: [] };
     for (const item of list) bySide[item.side].push(item);
 
     for (const side of ['N', 'S', 'E', 'W'] as EdgeSide[]) {
@@ -494,23 +661,55 @@ export function buildAllConnectedMaps(
       for (let i = 0; i < sideItems.length; i += 1) {
         const targetId = sideItems[i].to;
         const target = maps[targetId];
-        const coords = coreMaps[mapId]
+        const rawPt = coreMaps[mapId]
           ? corePortalCoords(mapId, side, i, sideItems.length, mDef)
           : portalCoordsForSide(side, i, sideItems.length, mDef.width, mDef.height);
-        const arrive = arrivalPos.get(`${mapId}->${targetId}`) ?? { x: target.spawnX, y: target.spawnY };
+        const safePt = snapClearPos(rawPt.x, rawPt.y, mDef.obstacles, mDef.width, mDef.height, 20, mDef.portals, 80);
         mDef.portals.push({
           id: `p_${mapId}_to_${targetId}`,
-          x: coords.x,
-          y: coords.y,
-          radius: coreMaps[mapId] ? 48 : 46,
+          x: safePt.x,
+          y: safePt.y,
+          radius: coreMaps[mapId] ? 48 : 44,
           targetMap: targetId,
-          targetX: arrive.x,
-          targetY: arrive.y,
+          targetX: target.spawnX,
+          targetY: target.spawnY,
           label: coreMaps[mapId]
             ? `ไป ${target.name}`
             : `${target.name}${target.recommendedLevel !== 'Safe Zone' ? ` (${target.recommendedLevel})` : ''}`,
         });
       }
+    }
+  }
+
+  // 4. Final pass: guarantee every portal's arrival targetX/targetY is clear of obstacles, bounds, and destination portals
+  for (const mapId of allMapIds) {
+    const mDef = maps[mapId];
+    for (const pt of mDef.portals) {
+      const target = maps[pt.targetMap];
+      if (!target) continue;
+
+      if (
+        coreMaps[mapId] &&
+        coreMaps[pt.targetMap] &&
+        isClearPos(pt.targetX, pt.targetY, target.obstacles, target.width, target.height, 36, 20, target.portals, 75)
+      ) {
+        continue;
+      }
+
+      const reciprocal = target.portals.find((tp) => tp.targetMap === mapId);
+      let prefX = target.spawnX;
+      let prefY = target.spawnY;
+      if (reciprocal) {
+        const dx = target.width / 2 - reciprocal.x;
+        const dy = target.height / 2 - reciprocal.y;
+        const len = Math.hypot(dx, dy) || 1;
+        prefX = Math.round(reciprocal.x + (dx / len) * 105);
+        prefY = Math.round(reciprocal.y + (dy / len) * 105);
+      }
+
+      const safeArrive = snapClearPos(prefX, prefY, target.obstacles, target.width, target.height, 24, target.portals, 82);
+      pt.targetX = safeArrive.x;
+      pt.targetY = safeArrive.y;
     }
   }
 
@@ -537,17 +736,9 @@ export function buildGatheringNodesForMap(mapDef: MapDef): GatheringNodeEntity[]
     const tierLevel = Math.max(1, Math.min(5, maxTier + sp.tierOffset));
     const jitterX = ((hash + idx * 97) % 110) - 55;
     const jitterY = ((hash + idx * 53) % 90) - 45;
-    let x = Math.round(mapDef.width * sp.rx + jitterX);
-    let y = Math.round(mapDef.height * sp.ry + jitterY);
-    x = Math.max(160, Math.min(mapDef.width - 160, x));
-    y = Math.max(160, Math.min(mapDef.height - 160, y));
-
-    // Push slightly out if inside an obstacle
-    for (const obs of mapDef.obstacles) {
-      if (x >= obs.x - 28 && x <= obs.x + obs.w + 28 && y >= obs.y - 28 && y <= obs.y + obs.h + 28) {
-        y = obs.y > mapDef.height / 2 ? obs.y - 45 : obs.y + obs.h + 45;
-      }
-    }
+    const rawX = Math.round(mapDef.width * sp.rx + jitterX);
+    const rawY = Math.round(mapDef.height * sp.ry + jitterY);
+    const pos = snapClearPos(rawX, rawY, mapDef.obstacles, mapDef.width, mapDef.height, 26, mapDef.portals, 65);
 
     return {
       uid: `node_${mapDef.id}_${idx}`,
@@ -555,10 +746,11 @@ export function buildGatheringNodesForMap(mapDef: MapDef): GatheringNodeEntity[]
       profId: sp.profId,
       tierLevel,
       label: `${sp.label} Lv.${tierLevel}`,
-      x,
-      y,
+      x: pos.x,
+      y: pos.y,
       alive: true,
       respawnAt: 0,
     };
   });
 }
+

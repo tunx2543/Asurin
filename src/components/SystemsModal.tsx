@@ -35,7 +35,13 @@ import {
   REBIRTH_TABLET_RULES,
   SOUL_GEM_OPTIONS,
 } from '../shared/asuraSystemsData';
-import { ASURA_PETS } from '../shared/petsData';
+import {
+  ASURA_PETS,
+  ASURA_PET_SKILLS,
+  ASURA_RENTAL_PETS,
+  PET_SKILL_UNLOCK_LEVELS,
+  getPetSkillDef,
+} from '../shared/petsData';
 import {
   getCharacterRebirthCheck,
   getDebiumAmberCount,
@@ -47,8 +53,10 @@ import {
   getUpgradeSuccessRate,
   petExpRequired,
 } from '../shared/rules';
+import { toProxiedMonsterUrl } from '../shared/asuraAssetsCatalog';
 import { getFashionItem } from '../shared/fashionData';
 import type { EquipSlot, GemSlotType, MapId, PlayerState } from '../shared/types';
+import { AsuraItemIcon, AsuraSkillIcon } from './AsuraItemIcon';
 import type { HudModalId } from './GameHUD';
 import { MountSpriteThumb } from './MountSpriteThumb';
 
@@ -97,7 +105,10 @@ interface SystemsModalProps {
   }) => void;
   onEvolveMount: () => void;
   onAdoptPet: (petId: number) => void;
-  onFeedPet: () => void;
+  onRentPet?: (rentalId: string, tierLevel: 15 | 40 | 65 | 90) => void;
+  onFeedPet: (foodItemId?: string) => void;
+  onTogglePetControl?: () => void;
+  onRerollPetSkills?: (slotIndex?: number) => void;
   onExchangeItem: (offerId: string) => void;
 }
 
@@ -123,7 +134,10 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
   onGemSlot,
   onEvolveMount,
   onAdoptPet,
+  onRentPet,
   onFeedPet,
+  onTogglePetControl,
+  onRerollPetSkills,
   onExchangeItem,
 }) => {
   const [tab, setTab] = useState<SystemsTab>(initialTab);
@@ -218,14 +232,25 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                 </span>
               )}
             </div>
-            <div className="text-xs font-bold text-amber-200 truncate mt-0.5">
-              {def ? `${def.name}${eq && eq.plusLevel > 0 ? ` +${eq.plusLevel}` : ''}` : 'ยังไม่ได้สวมใส่'}
-            </div>
-            {eq && (
-              <div className="text-[10px] font-mono-num text-stone-400 mt-0.5">
-                ระดับ {eq.enhanceTier ?? 0}.{eq.enhanceStep ?? 0} · จุติ ★{eq.rebirthLevel ?? 0}
+            <div className="flex items-center gap-2 mt-1 min-w-0">
+              <AsuraItemIcon
+                itemId={eq?.itemId}
+                wikiId={def?.wikiId}
+                size={28}
+                alt={def?.name ?? SLOT_LABELS[slot]}
+                className="rounded border border-stone-700 bg-[#141824]"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-amber-200 truncate">
+                  {def ? `${def.name}${eq && eq.plusLevel > 0 ? ` +${eq.plusLevel}` : ''}` : 'ยังไม่ได้สวมใส่'}
+                </div>
+                {eq && (
+                  <div className="text-[10px] font-mono-num text-stone-400">
+                    ระดับ {eq.enhanceTier ?? 0}.{eq.enhanceStep ?? 0} · จุติ ★{eq.rebirthLevel ?? 0}
+                  </div>
+                )}
               </div>
-            )}
+            </div>
           </button>
         );
       })}
@@ -322,19 +347,28 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                 return (
                   <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="text-sm font-bold text-amber-200">
-                          {activeEquipDef.name}{' '}
-                          <span className="text-orange-300">
-                            +{plus} ({currentRank})
-                          </span>
-                        </div>
-                        <div className="text-xs text-stone-300">
-                          {isMax
-                            ? 'ตีบวกครบ +16 เทพแล้ว — สามารถย้อมสีออร่าอาวุธใหม่ได้ด้วยดีเบียม ×1 + 100 G'
-                            : `อัปเกรดสู่ +${plus + 1} (${cost.rank}) · อัตราสำเร็จพื้นฐาน ${baseRate}%${
-                                chanceDef ? ` + โบนัส ${chanceDef.bonusPct}% = ${totalRate}%` : ''
-                              }`}
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <AsuraItemIcon
+                          itemId={activeEquip.itemId}
+                          wikiId={activeEquipDef.wikiId}
+                          size={34}
+                          alt={activeEquipDef.name}
+                          className="rounded border border-amber-500/40 bg-[#141824]"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-amber-200 truncate">
+                            {activeEquipDef.name}{' '}
+                            <span className="text-orange-300">
+                              +{plus} ({currentRank})
+                            </span>
+                          </div>
+                          <div className="text-xs text-stone-300">
+                            {isMax
+                              ? 'ตีบวกครบ +16 เทพแล้ว — สามารถย้อมสีออร่าอาวุธใหม่ได้ด้วยดีเบียม ×1 + 100 G'
+                              : `อัปเกรดสู่ +${plus + 1} (${cost.rank}) · อัตราสำเร็จพื้นฐาน ${baseRate}%${
+                                  chanceDef ? ` + โบนัส ${chanceDef.bonusPct}% = ${totalRate}%` : ''
+                                }`}
+                          </div>
                         </div>
                       </div>
                       <span className="font-mono-num text-xs font-bold text-emerald-300">
@@ -359,14 +393,12 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                               }`}
                             >
                               <div className="flex items-center gap-1.5 font-bold text-stone-100 truncate">
-                                <span
-                                  className="w-3 h-3 rounded-full shrink-0 border border-white/40"
-                                  style={{
-                                    background:
-                                      stone.colorId === 'rainbow'
-                                        ? 'linear-gradient(135deg,#ef4444,#eab308,#22c55e,#38bdf8,#a855f7)'
-                                        : stone.hex,
-                                  }}
+                                <AsuraItemIcon
+                                  itemId={stone.itemId}
+                                  wikiId={stone.altWikiId}
+                                  size={22}
+                                  colorHint={stone.hex}
+                                  alt={stone.name}
                                 />
                                 <span className="truncate">{stone.name.replace('ดีเบียม', '')}</span>
                               </div>
@@ -407,8 +439,11 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                                       : 'bg-[#0e1119] border-stone-800 text-stone-300'
                                   }`}
                                 >
-                                  <span>{sc.name} (+{sc.bonusPct}%)</span>
-                                  <span className={`font-mono-num ${owned > 0 ? 'text-emerald-300' : 'text-stone-500'}`}>×{owned}</span>
+                                  <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                                    <AsuraItemIcon itemId={sc.itemId} size={20} alt={sc.name} />
+                                    <span className="truncate">{sc.name} (+{sc.bonusPct}%)</span>
+                                  </span>
+                                  <span className={`font-mono-num shrink-0 ${owned > 0 ? 'text-emerald-300' : 'text-stone-500'}`}>×{owned}</span>
                                 </button>
                               );
                             })}
@@ -442,8 +477,11 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                                       : 'bg-[#0e1119] border-stone-800 text-stone-300'
                                   }`}
                                 >
-                                  <span>{pr.name} ({pr.saveRatePct}%)</span>
-                                  <span className={`font-mono-num ${owned >= need ? 'text-emerald-300' : 'text-rose-400'}`}>
+                                  <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                                    <AsuraItemIcon itemId={pr.itemId} size={20} alt={pr.name} />
+                                    <span className="truncate">{pr.name} ({pr.saveRatePct}%)</span>
+                                  </span>
+                                  <span className={`font-mono-num shrink-0 ${owned >= need ? 'text-emerald-300' : 'text-rose-400'}`}>
                                     {owned}/{need}
                                   </span>
                                 </button>
@@ -523,18 +561,28 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                 return (
                   <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="text-sm font-bold text-amber-200">{activeEquipDef.name}</div>
-                        <div className="text-xs text-stone-300">
-                          {rule.label} · ขั้น {step}/9 (เพิ่ม +{tier * 30 + step * 3} พลัง)
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <AsuraItemIcon
+                          itemId={activeEquip.itemId}
+                          wikiId={activeEquipDef.wikiId}
+                          size={34}
+                          alt={activeEquipDef.name}
+                          className="rounded border border-amber-500/40 bg-[#141824]"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-amber-200 truncate">{activeEquipDef.name}</div>
+                          <div className="text-xs text-stone-300">
+                            {rule.label} · ขั้น {step}/9 (เพิ่ม +{tier * 30 + step * 3} พลัง)
+                          </div>
                         </div>
                       </div>
                       <span className="font-mono-num text-xs font-bold text-emerald-300">
                         อัตราสำเร็จ {rate}%
                       </span>
                     </div>
-                    <div className="text-xs font-mono-num text-stone-300 flex flex-wrap gap-4">
-                      <span>
+                    <div className="text-xs font-mono-num text-stone-300 flex flex-wrap items-center gap-4">
+                      <span className="inline-flex items-center gap-1.5">
+                        <AsuraItemIcon itemId={matId} size={22} alt={matName} />
                         วัตถุดิบ: <strong className={owned >= matQty ? 'text-emerald-300' : 'text-rose-400'}>{matName} ({owned}/{matQty})</strong>
                       </span>
                       <span>ค่าบริการ: <strong className="text-amber-300">{fee} G</strong></span>
@@ -589,12 +637,21 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                 return (
                   <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-sm font-bold text-amber-200">{activeEquipDef.name} — ระบบฟิวชันเต็มรูปแบบ</div>
-                      <div className="text-[11px] font-mono-num text-sky-300 flex flex-wrap gap-3">
-                        <span>อีเทอร์: {etherOnly}</span>
-                        <span>วิญญาณฟิวชัน: {fusionSpirit}</span>
-                        <span>ดีเบียมทองคำขาว: {platCount}</span>
-                        <span>คงรูป/อำพัน: {keepCount}</span>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <AsuraItemIcon
+                          itemId={activeEquip.itemId}
+                          wikiId={activeEquipDef.wikiId}
+                          size={34}
+                          alt={activeEquipDef.name}
+                          className="rounded border border-amber-500/40 bg-[#141824]"
+                        />
+                        <div className="text-sm font-bold text-amber-200 truncate">{activeEquipDef.name} — ระบบฟิวชันเต็มรูปแบบ</div>
+                      </div>
+                      <div className="text-[11px] font-mono-num text-sky-300 flex flex-wrap items-center gap-3">
+                        <span className="inline-flex items-center gap-1"><AsuraItemIcon itemId="wiki_2456" size={18} />อีเทอร์: {etherOnly}</span>
+                        <span className="inline-flex items-center gap-1"><AsuraItemIcon itemId="wiki_10996" size={18} />วิญญาณฟิวชัน: {fusionSpirit}</span>
+                        <span className="inline-flex items-center gap-1"><AsuraItemIcon itemId="wiki_10940" size={18} />ดีเบียมทองคำขาว: {platCount}</span>
+                        <span className="inline-flex items-center gap-1"><AsuraItemIcon itemId="wiki_10991" size={18} />คงรูป/อำพัน: {keepCount}</span>
                       </div>
                     </div>
 
@@ -730,14 +787,23 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
 
                 return (
                   <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="text-sm font-bold text-amber-200">{activeEquipDef.name}</div>
-                        <div className="text-xs text-stone-300">
-                          ระดับจุติปัจจุบัน: <strong className="text-yellow-300">★ {rb}/6</strong> (+{rb * 15}% พลังพื้นฐานอุปกรณ์)
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <AsuraItemIcon
+                          itemId={activeEquip.itemId}
+                          wikiId={activeEquipDef.wikiId}
+                          size={34}
+                          alt={activeEquipDef.name}
+                          className="rounded border border-amber-500/40 bg-[#141824]"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-amber-200 truncate">{activeEquipDef.name}</div>
+                          <div className="text-xs text-stone-300">
+                            ระดับจุติปัจจุบัน: <strong className="text-yellow-300">★ {rb}/6</strong> (+{rb * 15}% พลังพื้นฐานอุปกรณ์)
+                          </div>
                         </div>
                       </div>
-                      <span className="text-xs font-mono-num text-emerald-300">โอกาสสำเร็จ: {ratePct}%</span>
+                      <span className="text-xs font-mono-num text-emerald-300 shrink-0">โอกาสสำเร็จ: {ratePct}%</span>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -749,15 +815,18 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                             key={tabRule.itemId}
                             type="button"
                             onClick={() => setSelectedTabletId(tabRule.itemId)}
-                            className={`text-left p-2.5 rounded border text-xs cursor-pointer ${
+                            className={`text-left p-2.5 rounded border text-xs cursor-pointer flex items-center gap-2.5 ${
                               selectedTabletId === tabRule.itemId
                                 ? 'bg-yellow-950/40 border-yellow-400'
                                 : 'bg-[#141926] border-stone-800 hover:border-stone-600'
                             }`}
                           >
-                            <div className="font-bold text-amber-100 truncate">{tabRule.name}</div>
-                            <div className="font-mono-num text-[11px] text-stone-300 mt-0.5">
-                              มี {owned} ชิ้น · โอกาส {r}%
+                            <AsuraItemIcon itemId={tabRule.itemId} size={28} alt={tabRule.name} />
+                            <div className="min-w-0">
+                              <div className="font-bold text-amber-100 truncate">{tabRule.name}</div>
+                              <div className="font-mono-num text-[11px] text-stone-300 mt-0.5">
+                                มี {owned} ชิ้น · โอกาส {r}%
+                              </div>
                             </div>
                           </button>
                         );
@@ -939,28 +1008,31 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                             const owned = countOf(req.itemId);
                             const ok = owned >= 1;
                             return (
-                              <div
-                                key={req.itemId}
-                                className={`p-2 rounded border text-xs flex items-center justify-between gap-2 ${
-                                  ok ? 'bg-emerald-950/25 border-emerald-700/60' : 'bg-[#141926] border-stone-800'
-                                }`}
-                              >
-                                <div className="min-w-0">
-                                  <div className={`font-semibold truncate ${ok ? 'text-emerald-200' : 'text-stone-200'}`}>
-                                    {req.label}
-                                  </div>
-                                  <div className="text-[10px] text-stone-400 truncate" title={req.hint}>
-                                    {req.hint}
-                                  </div>
-                                </div>
-                                <span
-                                  className={`font-mono-num text-[11px] font-bold shrink-0 ${
-                                    ok ? 'text-emerald-300' : 'text-rose-400'
+                                <div
+                                  key={req.itemId}
+                                  className={`p-2 rounded border text-xs flex items-center justify-between gap-2 ${
+                                    ok ? 'bg-emerald-950/25 border-emerald-700/60' : 'bg-[#141926] border-stone-800'
                                   }`}
                                 >
-                                  {owned}/1
-                                </span>
-                              </div>
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <AsuraItemIcon itemId={req.itemId} size={26} alt={req.label} />
+                                    <div className="min-w-0">
+                                      <div className={`font-semibold truncate ${ok ? 'text-emerald-200' : 'text-stone-200'}`}>
+                                        {req.label}
+                                      </div>
+                                      <div className="text-[10px] text-stone-400 truncate" title={req.hint}>
+                                        {req.hint}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <span
+                                    className={`font-mono-num text-[11px] font-bold shrink-0 ${
+                                      ok ? 'text-emerald-300' : 'text-rose-400'
+                                    }`}
+                                  >
+                                    {owned}/1
+                                  </span>
+                                </div>
                             );
                           })}
                         </div>
@@ -1160,25 +1232,37 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                 return (
                   <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="text-sm font-bold text-amber-200">{activeEquipDef.name}</div>
-                        <div className="text-xs text-stone-300">
-                          สถานะช่องมณี:{' '}
-                          {slotType ? (
-                            <strong className="text-violet-300">
-                              สาย {slotType} (ระดับ R{slotLv})
-                            </strong>
-                          ) : (
-                            <span className="text-stone-400">ยังไม่เจาะช่อง</span>
-                          )}
-                          {activeEquip.socketedGem && (
-                            <span className="ml-2 text-emerald-300">
-                              · ฝังอยู่: +{activeEquip.socketedGem.value} {activeEquip.socketedGem.label} (R{activeEquip.socketedGem.rank})
-                            </span>
-                          )}
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <AsuraItemIcon
+                          itemId={activeEquip.itemId}
+                          wikiId={activeEquipDef.wikiId}
+                          size={34}
+                          alt={activeEquipDef.name}
+                          className="rounded border border-amber-500/40 bg-[#141824]"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-amber-200 truncate">{activeEquipDef.name}</div>
+                          <div className="text-xs text-stone-300">
+                            สถานะช่องมณี:{' '}
+                            {slotType ? (
+                              <strong className="text-violet-300">
+                                สาย {slotType} (ระดับ R{slotLv})
+                              </strong>
+                            ) : (
+                              <span className="text-stone-400">ยังไม่เจาะช่อง</span>
+                            )}
+                            {activeEquip.socketedGem && (
+                              <span className="ml-2 text-emerald-300">
+                                · ฝังอยู่: +{activeEquip.socketedGem.value} {activeEquip.socketedGem.label} (R{activeEquip.socketedGem.rank})
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
-                      <span className="text-xs font-mono-num text-violet-300">มณีวิญญาณ (เจาะ/อัปเกรด): {soulGemCount}</span>
+                      <span className="text-xs font-mono-num text-violet-300 inline-flex items-center gap-1.5">
+                        <AsuraItemIcon itemId="wiki_10987" size={20} alt="มณีวิญญาณ" />
+                        มณีวิญญาณ (เจาะ/อัปเกรด): {soulGemCount}
+                      </span>
                     </div>
 
                     {/* Step 1: Drill / Upgrade Slot */}
@@ -1235,15 +1319,18 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                               key={opt.name}
                               type="button"
                               onClick={() => setGemStatIdx(i)}
-                              className={`text-left p-2.5 rounded border text-xs cursor-pointer ${
+                              className={`text-left p-2.5 rounded border text-xs cursor-pointer flex items-center gap-2 ${
                                 gemStatIdx === i
                                   ? 'bg-violet-950/40 border-violet-400'
                                   : 'bg-[#0e1119] border-stone-800'
                               }`}
                             >
-                              <div className="font-bold text-violet-200">{opt.name}</div>
-                              <div className="font-mono-num text-[11px] text-emerald-300">
-                                +{opt.valuesByRank[(slotLv || 1) - 1]} {opt.label} (R{slotLv || 1})
+                              <AsuraItemIcon itemId={opt.gemItemId} size={26} alt={opt.name} />
+                              <div className="min-w-0">
+                                <div className="font-bold text-violet-200 truncate">{opt.name}</div>
+                                <div className="font-mono-num text-[11px] text-emerald-300">
+                                  +{opt.valuesByRank[(slotLv || 1) - 1]} {opt.label} (R{slotLv || 1})
+                                </div>
                               </div>
                             </button>
                           ))}
@@ -1369,9 +1456,18 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
               {slotSelector}
               {activeEquip && activeEquipDef ? (
                 <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="text-sm font-bold text-amber-200">ลบล้างคุณสมบัติ: {activeEquipDef.name}</div>
-                    <span className="text-xs font-mono-num text-amber-300">ค่าบริการ 300 G / รายการ</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <AsuraItemIcon
+                        itemId={activeEquip.itemId}
+                        wikiId={activeEquipDef.wikiId}
+                        size={32}
+                        alt={activeEquipDef.name}
+                        className="rounded border border-amber-500/40 bg-[#141824]"
+                      />
+                      <div className="text-sm font-bold text-amber-200 truncate">ลบล้างคุณสมบัติ: {activeEquipDef.name}</div>
+                    </div>
+                    <span className="text-xs font-mono-num text-amber-300 shrink-0">ค่าบริการ 300 G / รายการ</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div className="p-3 rounded bg-[#141926] border border-stone-800 space-y-2">
@@ -1443,84 +1539,315 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
             <div className="space-y-4">
               {self.activePet ? (() => {
                 const pet = self.activePet;
-                const bonus = getPetBonusSummary(pet);
+                const petDef = ASURA_PETS.find((p) => p.id === pet.petId);
+                const bonus = getPetBonusSummary(pet, self.level);
                 const expNeed = petExpRequired(pet.level);
                 const expPct = Math.min(100, Math.round((pet.exp / expNeed) * 100));
+                const petSkills = pet.skills ?? [];
+                const effLv = Math.min(pet.level, self.level);
+                const isPassive = pet.controlMode === 'passive';
                 return (
-                  <div className="p-4 rounded-md bg-[#121827] border border-pink-500/60 flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-14 h-14 rounded-md bg-[#0b0e15] border border-pink-400/50 flex items-center justify-center overflow-hidden shrink-0">
-                        <img
-                          src={pet.imgUrl}
-                          alt={pet.name}
-                          referrerPolicy="no-referrer"
-                          className="max-w-full max-h-full object-contain"
-                        />
+                  <div className="p-4 rounded-md bg-[#121827] border border-pink-500/60 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-16 h-16 rounded-md bg-[#0b0e15] border border-pink-400/50 flex items-center justify-center overflow-hidden shrink-0">
+                          <img
+                            src={toProxiedMonsterUrl(pet.imgUrl) ?? pet.imgUrl}
+                            alt={pet.name}
+                            referrerPolicy="no-referrer"
+                            className="max-w-full max-h-full object-contain"
+                          />
+                        </div>
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold text-pink-200">
+                              {pet.name} <span className="font-mono-num text-amber-300">Lv.{pet.level}</span>
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-pink-950/70 border border-pink-500/40 text-[10px] text-pink-200">
+                              {pet.line}
+                            </span>
+                            {pet.isRental && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-500/40 text-[10px] text-amber-300">
+                                ผอบเช่า
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-mono-num text-stone-300">
+                            EXP {pet.exp}/{expNeed} ({expPct}%) · ความอิ่ม {pet.hunger}% · ทักษะ {bonus.unlockedSkills}/3 (Lv.21/41/61)
+                            {pet.level > self.level ? ` · ระดับแสดงผลถูกจำกัดที่ Lv.${effLv} (เท่าเจ้าของ)` : ''}
+                          </div>
+                          <div className="w-full max-w-sm h-1.5 bg-stone-950 rounded-full overflow-hidden border border-stone-700/70">
+                            <div className="h-full bg-gradient-to-r from-pink-500 to-amber-400" style={{ width: `${expPct}%` }} />
+                          </div>
+                          <div className="text-[11px] font-mono-num text-emerald-300 flex flex-wrap gap-x-2">
+                            <span>+{bonus.maxHp} HP</span>
+                            <span>+{bonus.atk} ATK</span>
+                            <span>+{bonus.matk} MATK</span>
+                            <span>+{bonus.def} DEF</span>
+                            <span>+{bonus.hit} HIT</span>
+                            <span>+{bonus.flee} FLEE</span>
+                            {bonus.hpRegen > 0 && <span className="text-sky-300">+{bonus.hpRegen} HP/MP Regen</span>}
+                            {bonus.critPct > 0 && <span className="text-amber-300">+{bonus.critPct}% โป๊ะเชะ</span>}
+                            {bonus.dropRatePct > 0 && <span className="text-purple-300">+{bonus.dropRatePct}% ดรอป</span>}
+                          </div>
+                        </div>
                       </div>
-                      <div className="space-y-1">
-                        <div className="text-sm font-bold text-pink-200">
-                          {pet.name} <span className="font-mono-num text-amber-300">Lv.{pet.level}</span> · {pet.line}
-                        </div>
-                        <div className="text-[11px] font-mono-num text-stone-300">
-                          EXP {pet.exp}/{expNeed} ({expPct}%) · ความอิ่ม {pet.hunger}% · ทักษะปลดล็อก {bonus.unlockedSkills}/3 (Lv.21/41/61)
-                        </div>
-                        <div className="text-[11px] font-mono-num text-emerald-300">
-                          โบนัส: +{bonus.maxHp} HP · +{bonus.atk} ATK · +{bonus.matk} MATK · +{bonus.def} DEF · +{bonus.hit} HIT · +{bonus.flee} FLEE
-                        </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {onTogglePetControl && (
+                          <button
+                            type="button"
+                            onClick={onTogglePetControl}
+                            title="คำสั่ง #30103 ควบคุมคู่หู"
+                            className={`flex items-center gap-1.5 px-3 py-2 rounded-md border font-bold text-xs cursor-pointer ${
+                              isPassive
+                                ? 'bg-stone-900 border-stone-600 text-stone-300 hover:border-stone-400'
+                                : 'bg-emerald-950/70 border-emerald-500/70 text-emerald-200 hover:bg-emerald-900/70'
+                            }`}
+                          >
+                            <AsuraSkillIcon skillId="30103" size={18} />
+                            <span>{isPassive ? 'โหมดสนับสนุนอย่างเดียว' : 'โหมดช่วยโจมตี'}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={self.gold < 100}
+                          onClick={() => onFeedPet()}
+                          className="px-4 py-2 rounded-md bg-pink-500 hover:bg-pink-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                        >
+                          ให้อาหาร (+55 EXP · 100G)
+                        </button>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={self.gold < 100}
-                      onClick={onFeedPet}
-                      className="px-4 py-2 rounded-md bg-pink-500 hover:bg-pink-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer shrink-0"
-                    >
-                      ให้อาหาร (+55 EXP · 100G)
-                    </button>
+
+                    {petDef && petDef.foods.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-stone-800/80">
+                        <span className="text-[11px] text-stone-400">อาหารโปรด (+220 EXP):</span>
+                        {petDef.foods.map((food) => {
+                          const ownedFood = countOf(food.itemId);
+                          return (
+                            <button
+                              key={food.itemId}
+                              type="button"
+                              disabled={ownedFood <= 0}
+                              onClick={() => onFeedPet(food.itemId)}
+                              className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#0b0e15] border border-stone-700 hover:border-pink-400 disabled:opacity-50 text-[11px] text-stone-200 cursor-pointer disabled:cursor-default"
+                            >
+                              <AsuraItemIcon itemId={food.itemId} wikiId={food.wikiId} size={18} />
+                              <span>{food.name}</span>
+                              <span className="font-mono-num text-amber-300">×{ownedFood}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* 3 Pet Skill Slots (Lv.21 / Lv.41 / Lv.61) */}
+                    <div className="pt-2 border-t border-stone-800/80 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs font-bold text-amber-200">
+                          ช่องสุ่มทักษะคู่หู 3 ช่อง (ปลดล็อกอัตโนมัติที่ Lv.21 / Lv.41 / Lv.61)
+                        </div>
+                        {onRerollPetSkills && bonus.unlockedSkills > 0 && (
+                          <button
+                            type="button"
+                            disabled={self.gold < 500 * bonus.unlockedSkills}
+                            onClick={() => onRerollPetSkills()}
+                            className="px-2.5 py-1 rounded bg-purple-600/80 hover:bg-purple-500 disabled:bg-stone-800 disabled:text-stone-500 text-white font-semibold text-[11px] cursor-pointer"
+                          >
+                            รีสุ่มทั้งหมด ({(500 * bonus.unlockedSkills).toLocaleString()}G)
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                        {PET_SKILL_UNLOCK_LEVELS.map((reqLv, idx) => {
+                          const unlocked = pet.level >= reqLv;
+                          const sid = petSkills[idx];
+                          const sDef = sid ? getPetSkillDef(sid) : undefined;
+                          return (
+                            <div
+                              key={reqLv}
+                              className={`p-2.5 rounded-md border flex flex-col justify-between gap-2 ${
+                                unlocked && sDef
+                                  ? 'bg-[#0d1322] border-amber-500/50'
+                                  : 'bg-[#0b0e15] border-stone-800/80 opacity-75'
+                              }`}
+                            >
+                              <div className="flex items-start gap-2.5">
+                                {unlocked && sDef ? (
+                                  <AsuraSkillIcon
+                                    skillId={String(sDef.id)}
+                                    size={32}
+                                    alt={sDef.name}
+                                    className="rounded border border-amber-400/50 bg-[#141824] shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-8 h-8 rounded border border-stone-700 bg-stone-900 flex items-center justify-center text-[10px] font-mono-num text-stone-500 shrink-0">
+                                    Lv.{reqLv}
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="text-xs font-bold text-amber-200 truncate">
+                                      {unlocked && sDef ? sDef.name : `ช่องที่ ${idx + 1} (ล็อก)`}
+                                    </span>
+                                    <span className="text-[10px] font-mono-num text-stone-400 shrink-0">Lv.{reqLv}</span>
+                                  </div>
+                                  <div className="text-[10px] text-sky-300 truncate">
+                                    {unlocked && sDef ? sDef.category : `เก็บเลเวลคู่หูถึง Lv.${reqLv} เพื่อสุ่ม 1 สกิล`}
+                                  </div>
+                                  {unlocked && sDef && (
+                                    <p className="text-[10px] text-stone-300 mt-1 leading-relaxed">{sDef.description}</p>
+                                  )}
+                                </div>
+                              </div>
+                              {unlocked && onRerollPetSkills && (
+                                <button
+                                  type="button"
+                                  disabled={self.gold < 500}
+                                  onClick={() => onRerollPetSkills(idx)}
+                                  className="self-end px-2 py-0.5 rounded bg-stone-800 hover:bg-purple-700/80 border border-stone-600 text-[10px] text-stone-200 cursor-pointer disabled:opacity-40"
+                                >
+                                  สุ่มช่องนี้ใหม่ (500G)
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 );
               })() : (
                 <div className="p-3 rounded-md bg-[#0e1119] border border-stone-800 text-xs text-stone-300">
-                  ยังไม่มีคู่หู (ผอบ) ที่เรียกใช้อยู่ · รับเลี้ยง <strong>ผอบวุ้นองครักษ์</strong> ได้ทันทีด้านล่าง (1,500 G) หรือแลกผอบจากเหรียญมอนสเตอร์ที่แท็บแลกของ
+                  ยังไม่มีคู่หู (ผอบ) ที่เรียกใช้อยู่ · รับเลี้ยง <strong>ผอบวุ้นองครักษ์</strong> ได้ทันทีด้านล่าง (1,500 G), เช่าผอบสายโซลพร้อมสกิลทันที, หรือแลกผอบจากเหรียญมอนสเตอร์ที่แท็บแลกของ
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {ASURA_PETS.map((pet) => {
-                  const owned = countOf(`wiki_${pet.id}`);
-                  const isActive = self.activePet?.petId === pet.id;
-                  const canAdopt = owned > 0 || (pet.id === 40023 && self.gold >= 1500);
-                  return (
-                    <div key={pet.id} className="p-3 rounded-md bg-[#0e1119] border border-stone-800 flex items-center gap-3">
-                      <div className="w-12 h-12 rounded bg-[#141824] border border-stone-700 flex items-center justify-center shrink-0 overflow-hidden">
-                        <img
-                          src={pet.imgUrl}
-                          alt={pet.name}
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                          className="max-w-full max-h-full object-contain"
-                        />
+              {/* Soul Money Rental Pets */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-amber-200">
+                  ผอบเช่า (ร้านโซลมันนี่ · เช่า Lv.15 / 40 / 65 / 90 พร้อมสุ่มสกิลทันที)
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {ASURA_RENTAL_PETS.map((rental) => (
+                    <div key={rental.id} className="p-3 rounded-md bg-[#0e1119] border border-amber-500/35 space-y-2">
+                      <div className="flex items-start gap-2.5">
+                        <div className="w-12 h-12 rounded bg-[#141824] border border-amber-500/40 flex items-center justify-center shrink-0 overflow-hidden">
+                          <img
+                            src={toProxiedMonsterUrl(rental.imgUrl) ?? rental.imgUrl}
+                            alt={rental.name}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="max-w-full max-h-full object-contain"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-amber-200 truncate">{rental.name}</div>
+                          <div className="text-[10px] text-pink-300">{rental.roleSummary}</div>
+                          <div className="text-[10px] text-stone-400 line-clamp-2">{rental.feature}</div>
+                        </div>
                       </div>
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="text-xs font-bold text-pink-100 truncate">{pet.name}</div>
-                        <div className="text-[10px] text-amber-300">
-                          {pet.line} {owned > 0 ? `· มีในกระเป๋า ${owned}` : ''}
+                      {onRentPet && (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {rental.tiers.map((tier) => (
+                            <button
+                              key={tier.level}
+                              type="button"
+                              disabled={self.gold < tier.goldCost}
+                              onClick={() => onRentPet(rental.id, tier.level)}
+                              className="px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/40 disabled:opacity-40 text-[10px] text-amber-200 font-semibold cursor-pointer text-left"
+                            >
+                              Lv.{tier.level} · {tier.goldCost.toLocaleString()}G
+                            </button>
+                          ))}
                         </div>
-                        <div className="text-[10px] text-stone-400 truncate" title={pet.source}>
-                          {pet.source}
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* All 21 Collectible Pets */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-pink-200">ทำเนียบผอบสะสมทั้งหมด 21 ตัว (Asura Wiki)</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {ASURA_PETS.map((pet) => {
+                    const owned = countOf(`wiki_${pet.id}`);
+                    const isActive = self.activePet?.petId === pet.id;
+                    const canAdopt = owned > 0 || (pet.id === 40023 && self.gold >= 1500);
+                    return (
+                      <div key={pet.id} className="p-3 rounded-md bg-[#0e1119] border border-stone-800 space-y-2">
+                        <div className="flex items-start gap-3">
+                          <div className="w-12 h-12 rounded bg-[#141824] border border-stone-700 flex items-center justify-center shrink-0 overflow-hidden">
+                            <img
+                              src={toProxiedMonsterUrl(pet.imgUrl) ?? pet.imgUrl}
+                              alt={pet.name}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              className="max-w-full max-h-full object-contain"
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="text-xs font-bold text-pink-100 truncate">{pet.name}</div>
+                            <div className="text-[10px] text-amber-300">
+                              {pet.line} {owned > 0 ? `· มีในกระเป๋า ${owned}` : ''}
+                            </div>
+                            <div className="text-[10px] text-stone-400 truncate" title={pet.source}>
+                              {pet.source}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isActive || !canAdopt}
+                              onClick={() => onAdoptPet(pet.id)}
+                              className="px-2.5 py-1 rounded bg-pink-500 hover:bg-pink-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-[10px] cursor-pointer"
+                            >
+                              {isActive ? 'กำลังเรียกใช้' : owned > 0 ? 'เรียกคู่หู' : pet.id === 40023 ? 'รับเลี้ยง 1,500G' : 'ต้องมีผอบ'}
+                            </button>
+                          </div>
                         </div>
-                        <button
-                          type="button"
-                          disabled={isActive || !canAdopt}
-                          onClick={() => onAdoptPet(pet.id)}
-                          className="px-2.5 py-1 rounded bg-pink-500 hover:bg-pink-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-[10px] cursor-pointer"
-                        >
-                          {isActive ? 'กำลังเรียกใช้' : owned > 0 ? 'เรียกคู่หู' : pet.id === 40023 ? 'รับเลี้ยง 1,500G' : 'ต้องมีผอบ'}
-                        </button>
+                        <div className="flex flex-wrap gap-1 pt-1 border-t border-stone-800/70">
+                          {pet.foods.map((f) => (
+                            <span
+                              key={f.itemId}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#141824] border border-stone-700/80 text-[10px] text-stone-300"
+                              title={f.name}
+                            >
+                              <AsuraItemIcon itemId={f.itemId} wikiId={f.wikiId} size={14} />
+                              <span className="truncate max-w-[95px]">{f.name}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 21 Pet Skill Compendium */}
+              <div className="space-y-2 pt-2 border-t border-stone-800">
+                <div className="text-xs font-bold text-sky-200">
+                  ทำเนียบทักษะคู่หูทั้ง 21 ทักษะ (สุ่ม 1 สกิลที่ Lv.21 / สกิล 2 ที่ Lv.41 / สกิล 3 ที่ Lv.61)
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {ASURA_PET_SKILLS.map((sk) => (
+                    <div key={sk.id} className="p-2.5 rounded-md bg-[#0b0e15] border border-stone-800 flex items-start gap-2.5">
+                      <AsuraSkillIcon
+                        skillId={String(sk.id)}
+                        size={28}
+                        alt={sk.name}
+                        className="rounded border border-stone-700 bg-[#141824] shrink-0 mt-0.5"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-bold text-amber-200 truncate">{sk.name}</span>
+                          <span className="text-[10px] font-mono-num text-stone-500 shrink-0">#{sk.id}</span>
+                        </div>
+                        <div className="text-[10px] text-sky-300/90">{sk.category}</div>
+                        <p className="text-[10px] text-stone-400 mt-0.5 leading-snug">{sk.description}</p>
                       </div>
                     </div>
-                  );
-                })}
+                  ))}
+                </div>
               </div>
             </div>
           )}
@@ -1657,12 +1984,15 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                             key={inv.uid}
                             className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded bg-[#141926] border border-stone-800"
                           >
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-stone-100 truncate">
-                                {def?.name ?? inv.itemId} <span className="font-mono-num text-amber-300">(×{inv.quantity})</span>
-                              </div>
-                              <div className="text-[11px] font-mono-num text-pink-300">
-                                ย่อยได้: ผงตะโก้เกรด {conv!.grade} ×{conv!.qty} ต่อชิ้น
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <AsuraItemIcon itemId={inv.itemId} wikiId={def?.wikiId} size={30} alt={def?.name ?? inv.itemId} />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-stone-100 truncate">
+                                  {def?.name ?? inv.itemId} <span className="font-mono-num text-amber-300">(×{inv.quantity})</span>
+                                </div>
+                                <div className="text-[11px] font-mono-num text-pink-300">
+                                  ย่อยได้: ผงตะโก้เกรด {conv!.grade} ×{conv!.qty} ต่อชิ้น
+                                </div>
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -1724,18 +2054,32 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {ASURA_EXCHANGE_OFFERS.filter((o) => exchangeCat === 'all' || o.category === exchangeCat).map((offer) => {
                   const owned = countOf(offer.costItemId);
-                  const costName = getItemDef(offer.costItemId)?.name ?? offer.costItemId;
+                  const costDef = getItemDef(offer.costItemId);
+                  const rewardDef = getItemDef(offer.rewardItemId);
+                  const costName = costDef?.name ?? offer.costItemId;
                   const canEx = owned >= offer.costQty;
                   return (
                     <div
                       key={offer.id}
                       className="p-3 rounded-md bg-[#0e1119] border border-stone-800 flex items-center justify-between gap-3"
                     >
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-amber-100 truncate">{offer.title}</div>
-                        <div className="text-[11px] text-stone-400">{offer.desc}</div>
-                        <div className="text-[11px] font-mono-num mt-1">
-                          ต้องใช้: <strong className={canEx ? 'text-emerald-300' : 'text-rose-400'}>{costName} ({owned}/{offer.costQty})</strong>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <AsuraItemIcon
+                          itemId={offer.rewardItemId}
+                          wikiId={rewardDef?.wikiId}
+                          size={34}
+                          alt={offer.title}
+                          className="rounded border border-stone-700 bg-[#141824]"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-amber-100 truncate">{offer.title}</div>
+                          <div className="text-[11px] text-stone-400">{offer.desc}</div>
+                          <div className="text-[11px] font-mono-num mt-1 inline-flex items-center gap-1 flex-wrap">
+                            <AsuraItemIcon itemId={offer.costItemId} wikiId={costDef?.wikiId} size={16} alt={costName} />
+                            <span>
+                              ต้องใช้: <strong className={canEx ? 'text-emerald-300' : 'text-rose-400'}>{costName} ({owned}/{offer.costQty})</strong>
+                            </span>
+                          </div>
                         </div>
                       </div>
                       <button

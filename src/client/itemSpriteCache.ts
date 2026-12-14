@@ -1,8 +1,14 @@
-import { resolveItemSpriteRect, resolveSkillSpriteRect } from '../shared/asuraAssetsCatalog';
+import {
+  resolveItemSpriteRect,
+  resolveSkillSpriteRect,
+  toProxiedMapBigUrl,
+  toProxiedNpcUrl,
+} from '../shared/asuraAssetsCatalog';
 
 const itemSheets = new Map<number, HTMLImageElement>();
 let buffSheet: HTMLImageElement | null = null;
 const npcImages = new Map<string, HTMLImageElement>();
+const mapImages = new Map<string, HTMLImageElement>();
 const shadowImages = new Map<'player' | 'medium', HTMLImageElement>();
 
 export function getItemAtlasImage(atlasIdx = 0): HTMLImageElement {
@@ -35,13 +41,24 @@ export function getShadowSpriteImage(kind: 'player' | 'medium'): HTMLImageElemen
 }
 
 export function getNpcSpriteImage(url?: string): HTMLImageElement | null {
-  if (!url) return null;
-  const existing = npcImages.get(url);
+  const proxied = toProxiedNpcUrl(url);
+  if (!proxied) return null;
+  const existing = npcImages.get(proxied);
   if (existing) return existing;
   const img = new Image();
   img.decoding = 'async';
-  img.src = url;
-  npcImages.set(url, img);
+  img.src = proxied;
+  npcImages.set(proxied, img);
+  return img;
+}
+
+export function getMapBigSpriteImage(mapId: string): HTMLImageElement {
+  const existing = mapImages.get(mapId);
+  if (existing) return existing;
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = toProxiedMapBigUrl(mapId);
+  mapImages.set(mapId, img);
   return img;
 }
 

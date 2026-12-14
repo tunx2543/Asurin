@@ -27,6 +27,8 @@ import type {
   PublicPlayer,
   WeaponElement,
 } from '../shared/types';
+import { toProxiedMinimapUrl, toProxiedMonsterUrl } from '../shared/asuraAssetsCatalog';
+import { AsuraItemIcon, AsuraSkillIcon } from './AsuraItemIcon';
 import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
 
 export type HudModalId =
@@ -301,12 +303,33 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               )}
             </div>
             {self.activePet && (
-              <div className="flex items-center justify-between gap-1 text-[10px] text-pink-200 border-t border-stone-800/80 pt-0.5">
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleModal('systems');
+                }}
+                className="w-full flex items-center justify-between gap-1 text-[10px] text-pink-200 border-t border-stone-800/80 pt-1 hover:text-pink-100 cursor-pointer text-left"
+                title="คลิกเพื่อจัดการผอบและสกิล (Lv.21/41/61)"
+              >
                 <span className="truncate">
                   คู่หู: {self.activePet.name} Lv.{self.activePet.level}
                 </span>
-                <span className="font-mono-num text-pink-300/85 shrink-0">{self.activePet.line}</span>
-              </div>
+                <span className="flex items-center gap-1 shrink-0">
+                  {(self.activePet.skills ?? []).slice(0, 3).map((sid) => (
+                    <AsuraSkillIcon
+                      key={sid}
+                      skillId={String(sid)}
+                      size={14}
+                      className="rounded border border-pink-400/50 bg-[#0b0e15]"
+                    />
+                  ))}
+                  <span className="font-mono-num text-pink-300/85">
+                    {self.activePet.controlMode === 'passive' ? 'นิ่ง' : self.activePet.line}
+                  </span>
+                </span>
+              </button>
             )}
           </div>
         </div>
@@ -332,7 +355,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   }`}
                 >
                   <img
-                    src={mDef.wikiImgUrl}
+                    src={toProxiedMonsterUrl(mDef.wikiImgUrl) ?? mDef.wikiImgUrl}
                     alt={mDef.name}
                     referrerPolicy="no-referrer"
                     className="max-w-full max-h-full object-contain"
@@ -404,18 +427,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               className="relative bg-[#0b0e15] border border-stone-700 rounded overflow-hidden"
               style={{ width: mmW, height: mmH }}
             >
-              {mapDef.obstacles.map((obs, i) => (
-                <div
-                  key={i}
-                  className="absolute bg-stone-700/70"
-                  style={{
-                    left: toMiniX(obs.x),
-                    top: toMiniY(obs.y),
-                    width: Math.max(2, toMiniX(obs.w)),
-                    height: Math.max(2, toMiniY(obs.h)),
-                  }}
-                />
-              ))}
+              <img
+                src={toProxiedMinimapUrl(self.mapId)}
+                alt={mapDef.name}
+                className="absolute inset-0 w-full h-full object-cover opacity-85 pointer-events-none"
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none';
+                }}
+              />
+              {mapDef.obstacles.map((obs, i) =>
+                obs.kind === 'void' ? null : (
+                  <div
+                    key={i}
+                    className="absolute bg-black/25 border border-white/10"
+                    style={{
+                      left: toMiniX(obs.x),
+                      top: toMiniY(obs.y),
+                      width: Math.max(2, toMiniX(obs.w)),
+                      height: Math.max(2, toMiniY(obs.h)),
+                    }}
+                  />
+                ),
+              )}
               {mapDef.portals.map((pt) => (
                 <div
                   key={pt.id}
@@ -823,14 +856,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                         : 'bg-stone-900 hover:bg-stone-800 border-amber-700/80'
                   }`}
                 >
-                  <span
-                    className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-sm mb-0.5"
-                    style={{ backgroundColor: skill.color }}
-                  />
-                  <span className="text-[8px] sm:text-[9px] font-semibold text-stone-100 truncate max-w-[32px] sm:max-w-[40px] leading-tight">
+                  <AsuraSkillIcon skillId={skill.id} size={20} className="rounded-sm" alt={skill.name} />
+                  <span className="text-[8px] sm:text-[9px] font-semibold text-stone-100 truncate max-w-[34px] sm:max-w-[42px] leading-tight">
                     {skill.name}
                   </span>
-                  <span className="text-[7px] sm:text-[8px] font-mono-num text-sky-300">
+                  <span className="text-[7px] sm:text-[8px] font-mono-num text-sky-300 leading-none">
                     {skill.mpCost}
                   </span>
                   <span className="absolute top-0.5 left-0.5 text-[8px] sm:text-[9px] font-mono-num font-bold text-amber-300">
@@ -857,10 +887,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 e.currentTarget.blur();
                 onUseQuickItem('pot_hp');
               }}
-              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-red-800/70 flex flex-col items-center justify-center cursor-pointer shrink-0"
+              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-red-800/70 flex flex-col items-center justify-center gap-0.5 cursor-pointer shrink-0"
             >
-              <span className="text-[8px] sm:text-[10px] font-bold text-red-300">HP</span>
-              <span className="text-[10px] sm:text-[11px] font-mono-num font-bold text-stone-100">x{hpPotCount}</span>
+              <AsuraItemIcon itemId="pot_hp_small" size={20} alt="น้ำยา HP" />
+              <span className="text-[9px] sm:text-[10px] font-mono-num font-bold text-stone-100 leading-none">x{hpPotCount}</span>
               <span className="absolute top-0.5 left-0.5 text-[8px] sm:text-[9px] font-mono-num font-bold text-amber-300">6</span>
             </button>
 
@@ -873,10 +903,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 e.currentTarget.blur();
                 onUseQuickItem('pot_mp');
               }}
-              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-blue-800/70 flex flex-col items-center justify-center cursor-pointer shrink-0"
+              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-blue-800/70 flex flex-col items-center justify-center gap-0.5 cursor-pointer shrink-0"
             >
-              <span className="text-[8px] sm:text-[10px] font-bold text-sky-300">MP</span>
-              <span className="text-[10px] sm:text-[11px] font-mono-num font-bold text-stone-100">x{mpPotCount}</span>
+              <AsuraItemIcon itemId="pot_mp_small" size={20} alt="น้ำยา MP" />
+              <span className="text-[9px] sm:text-[10px] font-mono-num font-bold text-stone-100 leading-none">x{mpPotCount}</span>
               <span className="absolute top-0.5 left-0.5 text-[8px] sm:text-[9px] font-mono-num font-bold text-amber-300">7</span>
             </button>
 
@@ -889,10 +919,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 e.currentTarget.blur();
                 onUseQuickItem('scroll_town');
               }}
-              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-sky-700/70 flex flex-col items-center justify-center cursor-pointer shrink-0"
+              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-sky-700/70 flex flex-col items-center justify-center gap-0.5 cursor-pointer shrink-0"
             >
-              <span className="text-[8px] sm:text-[9px] font-bold text-cyan-200 leading-none mt-1">วาร์ป</span>
-              <span className="text-[10px] sm:text-[11px] font-mono-num font-bold text-stone-100">x{scrollCount}</span>
+              <AsuraItemIcon itemId="scroll_town" size={20} alt="หินวาร์ปกลับเมือง" />
+              <span className="text-[9px] sm:text-[10px] font-mono-num font-bold text-stone-100 leading-none">x{scrollCount}</span>
               <span className="absolute top-0.5 left-0.5 text-[8px] sm:text-[9px] font-mono-num font-bold text-amber-300">8</span>
             </button>
           </div>

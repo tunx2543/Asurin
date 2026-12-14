@@ -11,6 +11,7 @@ import {
 } from './asuraSystemsData';
 import { CLASSES, ITEMS, JOBS, MAPS } from './gameData';
 import { resolveWikiItemDef } from './itemResolver';
+import { LEARNABLE_PET_SKILLS, PET_SKILL_UNLOCK_LEVELS } from './petsData';
 import { ASURA_GATHER_TABLE, ASURA_PROFESSIONS } from './professionsData';
 import { DEBIUM_UPGRADE_TABLE } from './wikiCatalog';
 import type {
@@ -308,29 +309,86 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
   return { atk, matk, def, bonusStats, extraDerived };
 }
 
-export function getPetBonusSummary(pet?: ActivePetState | null): {
+export function getPetUnlockedSlotCount(level: number): number {
+  const lv = Math.max(1, Math.floor(level || 1));
+  return PET_SKILL_UNLOCK_LEVELS.filter((reqLv) => lv >= reqLv).length;
+}
+
+export function rollRandomDistinctPetSkill(
+  existingSkills: number[],
+  rng: () => number = Math.random,
+): number {
+  const used = new Set(existingSkills);
+  const available = LEARNABLE_PET_SKILLS.filter((s) => !used.has(s.id));
+  const pool = available.length > 0 ? available : LEARNABLE_PET_SKILLS;
+  const r = Math.max(0, Math.min(0.999999, rng()));
+  return pool[Math.floor(r * pool.length)].id;
+}
+
+export function ensurePetSkillsForLevel(
+  pet: ActivePetState,
+  rng: () => number = Math.random,
+): number[] {
+  if (!Array.isArray(pet.skills)) {
+    pet.skills = [];
+  }
+  const targetSlots = getPetUnlockedSlotCount(pet.level || 1);
+  const newlyLearned: number[] = [];
+  while (pet.skills.length < targetSlots) {
+    const picked = rollRandomDistinctPetSkill(pet.skills, rng);
+    pet.skills.push(picked);
+    newlyLearned.push(picked);
+  }
+  return newlyLearned;
+}
+
+export function getPetBonusSummary(
+  pet?: ActivePetState | null,
+  ownerLevel?: number,
+): {
   atk: number;
   matk: number;
   def: number;
   maxHp: number;
   hit: number;
   flee: number;
+  hpRegen: number;
+  mpRegen: number;
+  critPct: number;
+  critDmgPct: number;
+  dropRatePct: number;
+  maxWeight: number;
   unlockedSkills: number;
 } {
   if (!pet) {
-    return { atk: 0, matk: 0, def: 0, maxHp: 0, hit: 0, flee: 0, unlockedSkills: 0 };
+    return {
+      atk: 0,
+      matk: 0,
+      def: 0,
+      maxHp: 0,
+      hit: 0,
+      flee: 0,
+      hpRegen: 0,
+      mpRegen: 0,
+      critPct: 0,
+      critDmgPct: 0,
+      dropRatePct: 0,
+      maxWeight: 0,
+      unlockedSkills: 0,
+    };
   }
   const lv = Math.max(1, Math.min(99, pet.level || 1));
-  const unlockedSkills = (lv >= 21 ? 1 : 0) + (lv >= 41 ? 1 : 0) + (lv >= 61 ? 1 : 0);
+  const effLv = ownerLevel != null ? Math.min(lv, Math.max(1, Math.floor(ownerLevel))) : lv;
+  const unlockedSkills = getPetUnlockedSlotCount(lv);
   const skillScale = 1 + unlockedSkills * 0.25;
   const line = pet.line || 'สายสมดุล';
 
-  let atk = Math.round((6 + lv * 1.1) * skillScale);
-  let matk = Math.round((6 + lv * 1.1) * skillScale);
-  let def = Math.round((4 + lv * 0.6) * skillScale);
-  let maxHp = Math.round((60 + lv * 12) * skillScale);
-  let hit = Math.round((4 + lv * 0.4) * skillScale);
-  let flee = Math.round((3 + lv * 0.35) * skillScale);
+  let atk = Math.round((6 + effLv * 1.1) * skillScale);
+  let matk = Math.round((6 + effLv * 1.1) * skillScale);
+  let def = Math.round((4 + effLv * 0.6) * skillScale);
+  let maxHp = Math.round((60 + effLv * 12) * skillScale);
+  let hit = Math.round((4 + effLv * 0.4) * skillScale);
+  let flee = Math.round((3 + effLv * 0.35) * skillScale);
 
   if (line.includes('กำลัง')) {
     atk = Math.round(atk * 1.45);
@@ -346,7 +404,61 @@ export function getPetBonusSummary(pet?: ActivePetState | null): {
     maxHp = Math.round(maxHp * 1.25);
   }
 
-  return { atk, matk, def, maxHp, hit, flee, unlockedSkills };
+  let hpRegen = 0;
+  let mpRegen = 0;
+  let critPct = 0;
+  let critDmgPct = 0;
+  let dropRatePct = 0;
+  let maxWeight = 0;
+
+  const activeSkills = (pet.skills ?? []).slice(0, unlockedSkills);
+  for (const sid of activeSkills) {
+    if (sid === 9400) {
+      atk += 5 * effLv;
+      matk += 5 * effLv;
+    } else if (sid === 9401) {
+      hpRegen += effLv;
+      mpRegen += effLv;
+    } else if (sid === 9402) {
+      critPct += 0.1 * effLv;
+      critDmgPct += effLv;
+    } else if (sid === 9403) {
+      maxWeight += 250;
+      dropRatePct += 0.1 * effLv;
+    } else if (sid === 9500) {
+      hpRegen += effLv;
+      mpRegen += effLv;
+      critPct += 0.1 * effLv;
+      critDmgPct += effLv;
+    } else if (sid === 9501) {
+      atk += 5 * effLv;
+      matk += 5 * effLv;
+      maxWeight += 250;
+      dropRatePct += 0.1 * effLv;
+    } else if (sid === 9502) {
+      atk += 3 * effLv;
+      matk += 3 * effLv;
+      def += 3 * effLv;
+      critPct += 0.08 * effLv;
+      dropRatePct += 0.08 * effLv;
+    }
+  }
+
+  return {
+    atk,
+    matk,
+    def,
+    maxHp,
+    hit,
+    flee,
+    hpRegen: Math.round(hpRegen),
+    mpRegen: Math.round(mpRegen),
+    critPct: Number(critPct.toFixed(2)),
+    critDmgPct: Math.round(critDmgPct),
+    dropRatePct: Number(dropRatePct.toFixed(2)),
+    maxWeight,
+    unlockedSkills,
+  };
 }
 
 export function calculateDerivedStats(
@@ -365,7 +477,7 @@ export function calculateDerivedStats(
   const race = raceOverride ?? job.race;
   const eq = getEquipmentStatTotals(equipped);
   const spirit = calculateSpiritBonuses(collectedSpirits, race);
-  const petBonus = getPetBonusSummary(activePet);
+  const petBonus = getPetBonusSummary(activePet, level);
   const mountTier = fashion?.mountId
     ? MOUNT_EVOLUTION_TIERS.find((t) => t.toRank === mountRank)
     : undefined;
@@ -411,9 +523,9 @@ export function calculateDerivedStats(
       dex * 0.006 +
       agi * 0.004 +
       Math.max(0, luk - 5) * 0.004 +
-      (spirit.critPct + eq.extraDerived.critPct) / 100,
+      (spirit.critPct + eq.extraDerived.critPct + petBonus.critPct) / 100,
   );
-  const critMultiplier = 1.65 + Math.max(0, luk - 5) * 0.005 + spirit.critDmgPct / 100;
+  const critMultiplier = 1.65 + Math.max(0, luk - 5) * 0.005 + (spirit.critDmgPct + petBonus.critDmgPct) / 100;
   const attackCooldownMs = Math.max(360, Math.round(920 - agi * 12 - dex * 5));
   const mountBonus = fashion?.mountId ? 44 + (mountTier?.speedBonus ?? 0) : 0;
   const moveSpeed = Math.min(410, Math.round(192 + agi * 1.9 + mountBonus));
@@ -431,10 +543,10 @@ export function calculateDerivedStats(
     critMultiplier,
     attackCooldownMs,
     moveSpeed,
-    hpRegenBonus: eq.extraDerived.hpRegen,
-    mpRegenBonus: eq.extraDerived.mpRegen,
+    hpRegenBonus: eq.extraDerived.hpRegen + petBonus.hpRegen,
+    mpRegenBonus: eq.extraDerived.mpRegen + petBonus.mpRegen,
     expRatePct: eq.extraDerived.expRate,
-    dropRatePct: eq.extraDerived.dropRate,
+    dropRatePct: eq.extraDerived.dropRate + petBonus.dropRatePct,
   };
 }
 
@@ -641,7 +753,11 @@ export function petExpRequired(level: number): number {
   return Math.round(60 * lv * lv + 80 * lv);
 }
 
-export function applyPetExp(pet: ActivePetState, gainedExp: number): { leveledUp: boolean; newLevel: number } {
+export function applyPetExp(
+  pet: ActivePetState,
+  gainedExp: number,
+  rng: () => number = Math.random,
+): { leveledUp: boolean; newLevel: number; newlyLearnedSkills: number[] } {
   let leveledUp = false;
   pet.exp += Math.max(0, Math.floor(gainedExp));
   while (pet.level < 99) {
@@ -651,7 +767,8 @@ export function applyPetExp(pet: ActivePetState, gainedExp: number): { leveledUp
     pet.level += 1;
     leveledUp = true;
   }
-  return { leveledUp, newLevel: pet.level };
+  const newlyLearnedSkills = ensurePetSkillsForLevel(pet, rng);
+  return { leveledUp, newLevel: pet.level, newlyLearnedSkills };
 }
 
 export function attemptGearEnhance(

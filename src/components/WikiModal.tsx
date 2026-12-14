@@ -14,10 +14,12 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { toProxiedMinimapUrl, toProxiedMonsterUrl } from '../shared/asuraAssetsCatalog';
 import { getFashionItem } from '../shared/fashionData';
-import { ASURA_PETS } from '../shared/petsData';
+import { ASURA_PETS, ASURA_PET_SKILLS, ASURA_RENTAL_PETS } from '../shared/petsData';
 import { ASURA_CRAFT_RECIPES, ASURA_PROFESSIONS } from '../shared/professionsData';
 import { getItemDef } from '../shared/rules';
+import { AsuraItemIcon, AsuraSkillIcon } from './AsuraItemIcon';
 import { MountSpriteThumb } from './MountSpriteThumb';
 import {
   DEBIUM_UPGRADE_TABLE,
@@ -372,7 +374,7 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
                 >
                   <div className="w-12 h-12 rounded bg-[#141824] border border-stone-700 flex items-center justify-center shrink-0 overflow-hidden">
                     <img
-                      src={m.imgUrl}
+                      src={toProxiedMonsterUrl(m.imgUrl) ?? m.imgUrl}
                       alt={m.name}
                       loading="lazy"
                       referrerPolicy="no-referrer"
@@ -443,7 +445,7 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
                   >
                     <div className="w-12 h-12 rounded bg-[#141824] border border-stone-700 shrink-0 overflow-hidden">
                       <img
-                        src={`https://asura-wiki.online/assets/img/maps/minimap_${mp.slug}.png`}
+                        src={toProxiedMinimapUrl(mp.slug)}
                         alt={mp.nameTh}
                         loading="lazy"
                         referrerPolicy="no-referrer"
@@ -480,7 +482,16 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
                     key={`${it.category}_${it.id}`}
                     className="p-2.5 rounded-md bg-[#0e1119] border border-stone-800 flex items-center gap-2.5"
                   >
-                    {mountDef && <MountSpriteThumb mount={mountDef} size={40} />}
+                    {mountDef ? (
+                      <MountSpriteThumb mount={mountDef} size={40} />
+                    ) : (
+                      <AsuraItemIcon
+                        wikiId={Number(it.id)}
+                        size={36}
+                        alt={it.name}
+                        className="rounded border border-stone-700 bg-[#141824]"
+                      />
+                    )}
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-amber-100 truncate">{it.name}</span>
@@ -543,8 +554,17 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
                       className="p-2.5 rounded-md bg-[#0e1119] border border-stone-800 space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-amber-200 truncate">
-                          {outDef?.name ?? `ไอเทม #${r.outputKey}`}
+                        <span className="flex items-center gap-2 min-w-0">
+                          <AsuraItemIcon
+                            itemId={`wiki_${r.outputKey}`}
+                            wikiId={outDef?.wikiId}
+                            size={28}
+                            alt={outDef?.name}
+                            className="rounded border border-stone-700 bg-[#141824]"
+                          />
+                          <span className="text-xs font-bold text-amber-200 truncate">
+                            {outDef?.name ?? `ไอเทม #${r.outputKey}`}
+                          </span>
                         </span>
                         <span className="text-[10px] font-mono-num text-stone-400 shrink-0">
                           #{r.id} · {prof?.name ?? r.profId} Lv.{r.reqLevel}
@@ -575,39 +595,102 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
           )}
 
           {tab === 'pets' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {filteredPets.slice(startIdx, endIdx).map((pet) => (
-                <div
-                  key={pet.id}
-                  className="flex items-start gap-3 p-2.5 rounded-md bg-[#0e1119] border border-stone-800 hover:border-pink-500/60"
-                >
-                  <div className="w-12 h-12 rounded bg-[#141824] border border-stone-700 flex items-center justify-center shrink-0 overflow-hidden">
-                    <img
-                      src={pet.imgUrl}
-                      alt={pet.name}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
-                      className="max-w-full max-h-full object-contain"
-                    />
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {filteredPets.slice(startIdx, endIdx).map((pet) => (
+                  <div
+                    key={pet.id}
+                    className="p-2.5 rounded-md bg-[#0e1119] border border-stone-800 hover:border-pink-500/60 space-y-2"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="w-12 h-12 rounded bg-[#141824] border border-stone-700 flex items-center justify-center shrink-0 overflow-hidden">
+                        <img
+                          src={toProxiedMonsterUrl(pet.imgUrl) ?? pet.imgUrl}
+                          alt={pet.name}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                          className="max-w-full max-h-full object-contain"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-bold text-pink-200 truncate">{pet.name}</span>
+                          <span className="text-[10px] font-mono-num text-stone-500 shrink-0">#{pet.id}</span>
+                        </div>
+                        <div className="text-[11px] font-semibold text-amber-300">{pet.line}</div>
+                        <div className="text-[10px] text-sky-300/90 line-clamp-2" title={pet.source}>
+                          ที่มา: {pet.source}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1 pt-1 border-t border-stone-800/70">
+                      {pet.foods.map((f) => (
+                        <span
+                          key={f.itemId}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#141824] border border-stone-700/80 text-[10px] text-stone-300"
+                        >
+                          <AsuraItemIcon itemId={f.itemId} wikiId={f.wikiId} size={14} />
+                          <span>{f.name}</span>
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-bold text-pink-200 truncate">{pet.name}</span>
-                      <span className="text-[10px] font-mono-num text-stone-500 shrink-0">#{pet.id}</span>
-                    </div>
-                    <div className="text-[11px] font-semibold text-amber-300">{pet.line}</div>
-                    <div className="text-[10px] text-sky-300/90 line-clamp-2" title={pet.source}>
-                      ที่มา: {pet.source}
-                    </div>
-                    <div className="text-[10px] text-stone-400 truncate" title={pet.food}>
-                      อาหาร: {pet.food}
-                    </div>
-                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-stone-800">
+                <div className="text-xs font-bold text-amber-200">
+                  ผอบเช่า (ร้านโซลมันนี่ — Lv.15 / 40 / 65 / 90)
                 </div>
-              ))}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                  {ASURA_RENTAL_PETS.map((r) => (
+                    <div key={r.id} className="p-2.5 rounded-md bg-[#0e1119] border border-amber-500/35 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <img
+                          src={toProxiedMonsterUrl(r.imgUrl) ?? r.imgUrl}
+                          alt={r.name}
+                          referrerPolicy="no-referrer"
+                          className="w-9 h-9 object-contain shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold text-amber-200 truncate">{r.name}</div>
+                          <div className="text-[10px] text-pink-300">{r.roleSummary}</div>
+                        </div>
+                      </div>
+                      <p className="text-[10px] text-stone-400 leading-snug">{r.feature}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-stone-800">
+                <div className="text-xs font-bold text-sky-200">
+                  ทักษะคู่หูทั้งหมด 21 ทักษะ (สุ่มสกิลช่อง 1 ที่ Lv.21 · ช่อง 2 ที่ Lv.41 · ช่อง 3 ที่ Lv.61)
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {ASURA_PET_SKILLS.map((sk) => (
+                    <div key={sk.id} className="p-2 rounded-md bg-[#0e1119] border border-stone-800 flex items-start gap-2">
+                      <AsuraSkillIcon
+                        skillId={String(sk.id)}
+                        size={26}
+                        alt={sk.name}
+                        className="rounded border border-stone-700 bg-[#141824] shrink-0 mt-0.5"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-bold text-amber-200 truncate">{sk.name}</span>
+                          <span className="text-[9px] font-mono-num text-stone-500 shrink-0">#{sk.id}</span>
+                        </div>
+                        <div className="text-[10px] text-sky-300">{sk.category}</div>
+                        <div className="text-[10px] text-stone-400 leading-snug">{sk.description}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
 
@@ -616,13 +699,21 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
               {filteredBuffs.slice(startIdx, endIdx).map((bf) => (
                 <div
                   key={bf.id}
-                  className="p-2.5 rounded-md bg-[#0e1119] border border-stone-800 space-y-1"
+                  className="p-2.5 rounded-md bg-[#0e1119] border border-stone-800 flex items-start gap-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-violet-200">{bf.name}</span>
-                    <span className="text-[10px] font-mono-num text-stone-500">#{bf.id}</span>
+                  <AsuraSkillIcon
+                    skillId={bf.id}
+                    size={28}
+                    alt={bf.name}
+                    className="rounded border border-stone-700 bg-[#141824] mt-0.5"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-violet-200 truncate">{bf.name}</span>
+                      <span className="text-[10px] font-mono-num text-stone-500 shrink-0">#{bf.id}</span>
+                    </div>
+                    <p className="text-[11px] text-stone-300 leading-relaxed">{bf.description}</p>
                   </div>
-                  <p className="text-[11px] text-stone-300 leading-relaxed">{bf.description}</p>
                 </div>
               ))}
             </div>
@@ -638,17 +729,23 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
                 {[
-                  { name: 'ดีเบียมสีแดง (#10214)', hex: '#ef4444', note: 'ศาสตราเวท (ออร่าแดง)' },
-                  { name: 'ดีเบียมสีม่วง (#10215)', hex: '#a855f7', note: 'กาลเวลา (ออร่าม่วง)' },
-                  { name: 'ดีเบียมสีฟ้า (#10216)', hex: '#38bdf8', note: 'ความว่างเปล่า (ออร่าฟ้า)' },
-                  { name: 'ดีเบียมสีเขียว (#10217)', hex: '#22c55e', note: 'ความสมบูรณ์ (ออร่าเขียว)' },
-                  { name: 'ดีเบียมสีเหลือง (#10218)', hex: '#facc15', note: 'ความลวง (ออร่าเหลือง)' },
-                  { name: 'ดีเบียมสีส้ม (#10219)', hex: '#f97316', note: 'มหาโชค (ออร่าส้ม)' },
-                  { name: 'ดีเบียมสีรุ้ง (#10939)', hex: '#f472b6', note: 'แห่งแฟชั่น (ประกายสายรุ้ง 7 สี)' },
-                  { name: 'ดีเบียมทองคำขาว (#10940)', hex: '#e2e8f0', note: 'เสริมค่าพลังฟิวชัน 50%' },
+                  { wikiId: 10214, name: 'ดีเบียมสีแดง (#10214)', hex: '#ef4444', note: 'ศาสตราเวท (ออร่าแดง)' },
+                  { wikiId: 10215, name: 'ดีเบียมสีม่วง (#10215)', hex: '#a855f7', note: 'กาลเวลา (ออร่าม่วง)' },
+                  { wikiId: 10216, name: 'ดีเบียมสีฟ้า (#10216)', hex: '#38bdf8', note: 'ความว่างเปล่า (ออร่าฟ้า)' },
+                  { wikiId: 10217, name: 'ดีเบียมสีเขียว (#10217)', hex: '#22c55e', note: 'ความสมบูรณ์ (ออร่าเขียว)' },
+                  { wikiId: 10218, name: 'ดีเบียมสีเหลือง (#10218)', hex: '#facc15', note: 'ความลวง (ออร่าเหลือง)' },
+                  { wikiId: 10219, name: 'ดีเบียมสีส้ม (#10219)', hex: '#f97316', note: 'มหาโชค (ออร่าส้ม)' },
+                  { wikiId: 10939, name: 'ดีเบียมสีรุ้ง (#10939)', hex: '#f472b6', note: 'แห่งแฟชั่น (ประกายสายรุ้ง 7 สี)' },
+                  { wikiId: 10940, name: 'ดีเบียมทองคำขาว (#10940)', hex: '#e2e8f0', note: 'เสริมค่าพลังฟิวชัน 50%' },
                 ].map((c) => (
                   <div key={c.name} className="p-2.5 rounded bg-[#0e1119] border border-stone-800 flex items-center gap-2.5">
-                    <span className="w-3.5 h-3.5 rounded-full shrink-0 border border-white/30" style={{ backgroundColor: c.hex }} />
+                    <AsuraItemIcon
+                      wikiId={c.wikiId}
+                      size={28}
+                      colorHint={c.hex}
+                      alt={c.name}
+                      className="rounded border border-white/15 bg-[#141824]"
+                    />
                     <div className="min-w-0">
                       <div className="font-bold text-stone-100 truncate">{c.name}</div>
                       <div className="text-[10px] text-stone-400 truncate">{c.note}</div>

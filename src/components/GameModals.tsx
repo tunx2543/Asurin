@@ -23,6 +23,8 @@ import type {
   PlayerState,
   StatKey,
 } from '../shared/types';
+import { toProxiedEmblemUrl, toProxiedNpcUrl } from '../shared/asuraAssetsCatalog';
+import { AsuraItemIcon } from './AsuraItemIcon';
 import { BossModal } from './BossModal';
 import { DressroomModal } from './DressroomModal';
 import type { HudModalId } from './GameHUD';
@@ -72,7 +74,10 @@ interface GameModalsProps {
   }) => void;
   onEvolveMount: () => void;
   onAdoptPet: (petId: number) => void;
-  onFeedPet: () => void;
+  onRentPet?: (rentalId: string, tierLevel: 15 | 40 | 65 | 90) => void;
+  onFeedPet: (foodItemId?: string) => void;
+  onTogglePetControl?: () => void;
+  onRerollPetSkills?: (slotIndex?: number) => void;
   onExchangeItem: (offerId: string) => void;
   onCharacterRebirth: (mode: 'quest' | 'billa', quizPassed: boolean) => void;
   onAcceptQuest: (questId: string) => void;
@@ -121,7 +126,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onGemSlot,
   onEvolveMount,
   onAdoptPet,
+  onRentPet,
   onFeedPet,
+  onTogglePetControl,
+  onRerollPetSkills,
   onExchangeItem,
   onCharacterRebirth,
   onAcceptQuest,
@@ -335,11 +343,17 @@ export const GameModals: React.FC<GameModalsProps> = ({
     );
   }
 
-  if (activeModal === 'systems' || activeNpc?.role === 'rebirth') {
+  if (activeModal === 'systems' || activeNpc?.role === 'rebirth' || activeNpc?.role === 'exchange') {
     return (
       <SystemsModal
         self={self}
-        initialTab={activeNpc?.role === 'rebirth' ? 'char_rebirth' : 'enhance'}
+        initialTab={
+          activeNpc?.role === 'rebirth'
+            ? 'char_rebirth'
+            : activeNpc?.role === 'exchange'
+              ? 'exchange'
+              : 'enhance'
+        }
         onClose={onCloseModal}
         onOpenModal={onOpenModal}
         onWarpMap={onWarpMap}
@@ -353,7 +367,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
         onGemSlot={onGemSlot}
         onEvolveMount={onEvolveMount}
         onAdoptPet={onAdoptPet}
+        onRentPet={onRentPet}
         onFeedPet={onFeedPet}
+        onTogglePetControl={onTogglePetControl}
+        onRerollPetSkills={onRerollPetSkills}
         onExchangeItem={onExchangeItem}
       />
     );
@@ -378,12 +395,27 @@ export const GameModals: React.FC<GameModalsProps> = ({
           aria-label={activeNpc.name}
           className="w-full max-w-2xl max-h-[85vh] flex flex-col bg-[#151924] border border-[#a17c42] rounded-lg shadow-2xl overflow-hidden"
         >
-          <div className="flex items-center justify-between px-5 py-3.5 bg-[#1d212f] border-b border-stone-700">
-            <div>
-              <h2 className="text-base font-bold text-amber-200">
-                {activeNpc.name} · <span className="text-xs font-normal text-stone-300">{activeNpc.title}</span>
-              </h2>
-              <p className="text-xs text-stone-300 mt-0.5">{activeNpc.greeting}</p>
+          <div className="flex items-center justify-between px-5 py-3.5 bg-[#1d212f] border-b border-stone-700 gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              {activeNpc.wikiImgUrl && (
+                <div className="w-11 h-11 rounded-md bg-[#0e1119] border border-amber-500/50 flex items-center justify-center overflow-hidden shrink-0">
+                  <img
+                    src={toProxiedNpcUrl(activeNpc.wikiImgUrl) ?? activeNpc.wikiImgUrl}
+                    alt={activeNpc.name}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                    className="max-w-full max-h-full object-contain"
+                  />
+                </div>
+              )}
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-amber-200 truncate">
+                  {activeNpc.name} · <span className="text-xs font-normal text-stone-300">{activeNpc.title}</span>
+                </h2>
+                <p className="text-xs text-stone-300 mt-0.5 truncate">{activeNpc.greeting}</p>
+              </div>
             </div>
             <button
               type="button"
@@ -427,9 +459,14 @@ export const GameModals: React.FC<GameModalsProps> = ({
                           {q.title} <span className="text-xs font-normal text-stone-400">(แนะนำ Lv.{q.minLevel}+)</span>
                         </div>
                         <p className="text-xs text-stone-300">{q.description}</p>
-                        <div className="text-xs font-mono-num text-amber-300/90">
-                          รางวัล: {q.rewardExp} EXP · {q.rewardGold} G
-                          {rewardDef ? ` · ${rewardDef.name}` : ''}
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono-num text-amber-300/90">
+                          <span>รางวัล: {q.rewardExp} EXP · {q.rewardGold} G</span>
+                          {rewardDef && (
+                            <span className="inline-flex items-center gap-1 text-amber-200">
+                              <AsuraItemIcon itemId={rewardDef.id} wikiId={rewardDef.wikiId} size={18} alt={rewardDef.name} />
+                              {rewardDef.name}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="shrink-0">
@@ -480,9 +517,18 @@ export const GameModals: React.FC<GameModalsProps> = ({
                           key={id}
                           className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
                         >
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-stone-100 truncate">{item.name}</div>
-                            <div className="text-[11px] text-stone-400 truncate">{item.description}</div>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <AsuraItemIcon
+                              itemId={item.id}
+                              wikiId={item.wikiId}
+                              size={32}
+                              alt={item.name}
+                              className="rounded border border-stone-700 bg-[#141824]"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-stone-100 truncate">{item.name}</div>
+                              <div className="text-[11px] text-stone-400 truncate">{item.description}</div>
+                            </div>
                           </div>
                           <button
                             type="button"
@@ -512,10 +558,19 @@ export const GameModals: React.FC<GameModalsProps> = ({
                             key={inv.uid}
                             className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
                           >
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold text-stone-100 truncate">
-                                {def.name}
-                                {inv.plusLevel > 0 ? ` +${inv.plusLevel}` : ''} (x{inv.quantity})
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <AsuraItemIcon
+                                itemId={inv.itemId}
+                                wikiId={def.wikiId}
+                                size={32}
+                                alt={def.name}
+                                className="rounded border border-stone-700 bg-[#141824]"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-stone-100 truncate">
+                                  {def.name}
+                                  {inv.plusLevel > 0 ? ` +${inv.plusLevel}` : ''} (x{inv.quantity})
+                                </div>
                               </div>
                             </div>
                             <button
@@ -537,9 +592,16 @@ export const GameModals: React.FC<GameModalsProps> = ({
             {activeNpc.role === 'blacksmith' && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-[#0e1119] border border-stone-800 rounded p-3">
-                  <span className="text-stone-200">
-                    ดีเบียมสีแดง: <strong className="font-mono-num text-amber-300">{upgradeStoneCount} ก้อน</strong> · อำพันลึกลับ:{' '}
-                    <strong className="font-mono-num text-yellow-300">{amberCount} ชิ้น</strong>
+                  <span className="text-stone-200 flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1">
+                      <AsuraItemIcon itemId="stone_upgrade" size={18} alt="ดีเบียมสีแดง" />
+                      ดีเบียมสีแดง: <strong className="font-mono-num text-amber-300">{upgradeStoneCount} ก้อน</strong>
+                    </span>
+                    <span>·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <AsuraItemIcon itemId="amber_insurance" size={18} alt="อำพันลึกลับ" />
+                      อำพันลึกลับ: <strong className="font-mono-num text-yellow-300">{amberCount} ชิ้น</strong>
+                    </span>
                   </span>
                   <div className="flex items-center gap-2">
                     <span className="font-mono-num text-amber-300">ทอง: {self.gold.toLocaleString()} G</span>
@@ -585,28 +647,37 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       key={slot}
                       className="flex items-center justify-between gap-3 p-3.5 rounded-md bg-[#0e1119] border border-stone-700"
                     >
-                      <div>
-                        <div className="text-xs text-stone-400">{slotLabel}</div>
-                        {def && eq ? (
-                          <>
-                            <div className="text-sm font-bold text-amber-200">
-                              {def.name}{' '}
-                              <span className="text-amber-400">
-                                +{plus}
-                                {currentRank ? ` (${currentRank})` : ''}
-                              </span>
-                            </div>
-                            <div className="text-xs text-stone-300 font-mono-num">
-                              {plus >= 16
-                                ? 'ตีบวกถึงระดับสูงสุดแล้ว (+16 เทพ)'
-                                : `สู่ +${plus + 1} (${cost.rank}) · โอกาสสำเร็จ ${rate}% · ดีเบียม ${cost.stones} + ${cost.gold}G${
-                                    amberCost > 0 ? ` · ประกัน ${amberCost} อำพัน` : ''
-                                  }`}
-                            </div>
-                          </>
-                        ) : (
-                          <div className="text-xs text-stone-500">ยังไม่ได้สวมใส่</div>
-                        )}
+                      <div className="flex items-center gap-3 min-w-0">
+                        <AsuraItemIcon
+                          itemId={eq?.itemId}
+                          wikiId={def?.wikiId}
+                          size={36}
+                          alt={def?.name ?? slotLabel}
+                          className="rounded border border-stone-700 bg-[#141824]"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs text-stone-400">{slotLabel}</div>
+                          {def && eq ? (
+                            <>
+                              <div className="text-sm font-bold text-amber-200 truncate">
+                                {def.name}{' '}
+                                <span className="text-amber-400">
+                                  +{plus}
+                                  {currentRank ? ` (${currentRank})` : ''}
+                                </span>
+                              </div>
+                              <div className="text-xs text-stone-300 font-mono-num">
+                                {plus >= 16
+                                  ? 'ตีบวกถึงระดับสูงสุดแล้ว (+16 เทพ)'
+                                  : `สู่ +${plus + 1} (${cost.rank}) · โอกาสสำเร็จ ${rate}% · ดีเบียม ${cost.stones} + ${cost.gold}G${
+                                      amberCost > 0 ? ` · ประกัน ${amberCost} อำพัน` : ''
+                                    }`}
+                              </div>
+                            </>
+                          ) : (
+                            <div className="text-xs text-stone-500">ยังไม่ได้สวมใส่</div>
+                          )}
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -714,14 +785,26 @@ export const GameModals: React.FC<GameModalsProps> = ({
           {activeModal === 'status' && (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0e1119] border border-stone-800 rounded-md px-4 py-2.5 text-xs">
-                <span className="text-stone-200">
-                  {self.name} · Lv.{self.level} <strong className="text-amber-300">{cls.name}</strong>{' '}
-                  <span className="text-stone-400">
-                    ({self.race === 'human' ? 'มนุษย์' : 'อสุรา'} · {cls.tier})
+                <span className="text-stone-200 flex items-center gap-2 flex-wrap">
+                  {cls.emblemUrl && (
+                    <img
+                      src={toProxiedEmblemUrl(cls.emblemUrl) ?? cls.emblemUrl}
+                      alt={cls.name}
+                      className="w-6 h-6 object-contain shrink-0"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                    />
+                  )}
+                  <span>
+                    {self.name} · Lv.{self.level} <strong className="text-amber-300">{cls.name}</strong>{' '}
+                    <span className="text-stone-400">
+                      ({self.race === 'human' ? 'มนุษย์' : 'อสุรา'} · {cls.tier})
+                    </span>
                   </span>
                   {(self.rebirthCount ?? 0) > 0 && (
                     <span
-                      className={`ml-2 px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                      className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
                         (self.rebirthCount ?? 0) >= 6
                           ? 'bg-red-950 text-red-300 border border-red-500/60'
                           : 'bg-sky-950 text-sky-300 border border-sky-500/60'
@@ -817,15 +900,24 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   const label = slot === 'weapon' ? 'อาวุธ' : slot === 'armor' ? 'ชุดเกราะ' : 'ประดับ';
                   const hasEnhance = Boolean(eq && ((eq.enhanceTier ?? 0) > 0 || (eq.enhanceStep ?? 0) > 0));
                   return (
-                    <div key={slot} className="p-2.5 rounded bg-[#0e1119] border border-stone-700 space-y-1">
+                    <div key={slot} className="p-2.5 rounded bg-[#0e1119] border border-stone-700 space-y-1.5">
                       <div className="flex items-center justify-between text-[11px] text-stone-400">
                         <span>{label}</span>
                         {eq?.rebirthLevel ? (
                           <span className="text-amber-300 font-bold">★{eq.rebirthLevel}</span>
                         ) : null}
                       </div>
-                      <div className="text-xs font-bold text-amber-200 truncate">
-                        {def ? `${def.name}${eq && eq.plusLevel > 0 ? ` +${eq.plusLevel}` : ''}` : 'ว่าง'}
+                      <div className="flex items-center gap-2 min-w-0">
+                        <AsuraItemIcon
+                          itemId={eq?.itemId}
+                          wikiId={def?.wikiId}
+                          size={30}
+                          alt={def?.name ?? label}
+                          className="rounded border border-stone-700 bg-[#141824]"
+                        />
+                        <div className="text-xs font-bold text-amber-200 truncate">
+                          {def ? `${def.name}${eq && eq.plusLevel > 0 ? ` +${eq.plusLevel}` : ''}` : 'ว่าง'}
+                        </div>
                       </div>
                       {eq && (hasEnhance || eq.fusionOptions?.length || eq.socketedGem) && (
                         <div className="flex flex-wrap gap-1 text-[10px]">
@@ -870,13 +962,22 @@ export const GameModals: React.FC<GameModalsProps> = ({
                         key={inv.uid}
                         className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
                       >
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-stone-100">
-                            {def.name}
-                            {inv.plusLevel > 0 ? ` +${inv.plusLevel}` : ''}
-                            {inv.quantity > 1 ? ` (x${inv.quantity})` : ''}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <AsuraItemIcon
+                            itemId={inv.itemId}
+                            wikiId={def.wikiId}
+                            size={32}
+                            alt={def.name}
+                            className="rounded border border-stone-700 bg-[#141824]"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-stone-100">
+                              {def.name}
+                              {inv.plusLevel > 0 ? ` +${inv.plusLevel}` : ''}
+                              {inv.quantity > 1 ? ` (x${inv.quantity})` : ''}
+                            </div>
+                            <div className="text-[11px] text-stone-400 truncate">{def.description}</div>
                           </div>
-                          <div className="text-[11px] text-stone-400 truncate">{def.description}</div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           {(def.category === 'consumable' || def.category === 'scroll') && (

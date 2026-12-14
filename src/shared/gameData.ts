@@ -1,6 +1,14 @@
 import { ASURA_WIKI_MONSTERS_DATA } from './asuraBossesData';
 import { JOBS, JOB_ORDER } from './jobsData';
-import { buildAllConnectedMaps } from './worldBuilder';
+import { WIKI_MONSTERS } from './wikiCatalog';
+import { WIKI_MAP_DETAILS } from './wikiMapDetails';
+import {
+  buildAllConnectedMaps,
+  snapClearPos,
+  voidObstaclesFromDetail,
+  wikiCellToWorld,
+  worldSizeForWikiGrid,
+} from './worldBuilder';
 import type {
   ItemDef,
   JobDef,
@@ -165,7 +173,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_shadow_dagger: {
     id: 'wp_shadow_dagger',
-    wikiId: 44004,
+    wikiId: 60530,
     name: 'มีดสั้นเงาแอสแซสซิน',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -179,7 +187,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_oak_staff: {
     id: 'wp_oak_staff',
-    wikiId: 45001,
+    wikiId: 50618,
     name: 'ไม้เท้าแห่งแคสเตอร์',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -193,7 +201,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_flame_staff: {
     id: 'wp_flame_staff',
-    wikiId: 45012,
+    wikiId: 60507,
     name: 'คทาเพลิงอาทรัม',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -207,7 +215,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_hunter_bow: {
     id: 'wp_hunter_bow',
-    wikiId: 46001,
+    wikiId: 50505,
     name: 'ธนูสั้นแห่งเรนเจอร์',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -221,7 +229,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_gale_bow: {
     id: 'wp_gale_bow',
-    wikiId: 46010,
+    wikiId: 60528,
     name: 'ธนูวายุชาร์ปชูตเตอร์',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -235,7 +243,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_imperial_rifle: {
     id: 'wp_imperial_rifle',
-    wikiId: 47008,
+    wikiId: 60504,
     name: 'ปืนไรเฟิลแห่งเซนจูเรี่ยน',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -249,7 +257,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_lotus_mace: {
     id: 'wp_lotus_mace',
-    wikiId: 48001,
+    wikiId: 42100,
     name: 'คทาแสงแห่งลูซิส',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -264,7 +272,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_celestial_rod: {
     id: 'wp_celestial_rod',
-    wikiId: 48010,
+    wikiId: 60509,
     name: 'ลูกแก้วเทพพยากรณ์',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -280,7 +288,7 @@ export const ITEMS: Record<string, ItemDef> = {
   // Armor & Accessories
   arm_traveler: {
     id: 'arm_traveler',
-    wikiId: 12001,
+    wikiId: 43813,
     name: 'เกราะหนังเซาท์เทิร์นไชร์',
     category: 'armor',
     equipSlot: 'armor',
@@ -293,7 +301,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   arm_asura_plate: {
     id: 'arm_asura_plate',
-    wikiId: 12020,
+    wikiId: 43825,
     name: 'เกราะราชันย์อสุรา',
     category: 'armor',
     equipSlot: 'armor',
@@ -320,7 +328,7 @@ export const ITEMS: Record<string, ItemDef> = {
   // MVP Boss Drops from Asura Wiki
   wp_kaiser_flame: {
     id: 'wp_kaiser_flame',
-    wikiId: 42050,
+    wikiId: 60523,
     name: 'ดาบราชันย์เขี้ยวอัคคี',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -334,7 +342,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_dragon_blade: {
     id: 'wp_dragon_blade',
-    wikiId: 42055,
+    wikiId: 60522,
     name: 'กระบี่มังกรคลั่ง',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -348,7 +356,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_glacier_spear: {
     id: 'wp_glacier_spear',
-    wikiId: 42060,
+    wikiId: 60533,
     name: 'หอกทลายสวรรค์',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -363,7 +371,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_dullahan_bow: {
     id: 'wp_dullahan_bow',
-    wikiId: 46050,
+    wikiId: 60502,
     name: 'คันศรผู้พิชิต',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -377,7 +385,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_jack_rifle: {
     id: 'wp_jack_rifle',
-    wikiId: 47050,
+    wikiId: 60501,
     name: 'ปืนพกทลายมิติ',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -391,7 +399,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_icy_staff: {
     id: 'wp_icy_staff',
-    wikiId: 45050,
+    wikiId: 60506,
     name: 'คฑาสุดขั้วจอมเวทมนตร์',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -405,7 +413,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   arm_diamond_plate: {
     id: 'arm_diamond_plate',
-    wikiId: 12050,
+    wikiId: 60544,
     name: 'เกราะเพชรเจ็ดสี',
     category: 'armor',
     equipSlot: 'armor',
@@ -418,7 +426,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   arm_shadow_garb: {
     id: 'arm_shadow_garb',
-    wikiId: 12055,
+    wikiId: 43826,
     name: 'ชุดนักฆ่าไร้เงา',
     category: 'armor',
     equipSlot: 'armor',
@@ -431,7 +439,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   acc_dragon_crown: {
     id: 'acc_dragon_crown',
-    wikiId: 1190,
+    wikiId: 1963,
     name: 'มงกุฎพลังน้ำแข็ง',
     category: 'accessory',
     equipSlot: 'accessory',
@@ -723,9 +731,109 @@ const BASE_MONSTERS: Record<string, MonsterDef> = {
   },
 };
 
-export const MONSTERS: Record<string, MonsterDef> = {
+const BASE_AND_CURATED_MONSTERS: Record<string, MonsterDef> = {
   ...BASE_MONSTERS,
   ...ASURA_WIKI_MONSTERS_DATA,
+};
+
+export const WIKI_MONSTER_ID_TO_KEY: Record<number, string> = {};
+for (const [key, m] of Object.entries(BASE_AND_CURATED_MONSTERS)) {
+  const numId = Number(m.wikiId);
+  if (Number.isFinite(numId) && numId > 0 && !WIKI_MONSTER_ID_TO_KEY[numId]) {
+    WIKI_MONSTER_ID_TO_KEY[numId] = key;
+  }
+}
+
+const WIKI_HP_BY_MON_ID: Record<number, number> = {};
+for (const detail of Object.values(WIKI_MAP_DETAILS)) {
+  for (const [wmId, hp] of detail.m) {
+    if (hp > 10 && (!WIKI_HP_BY_MON_ID[wmId] || hp > WIKI_HP_BY_MON_ID[wmId])) {
+      WIKI_HP_BY_MON_ID[wmId] = hp;
+    }
+  }
+}
+
+function elementColorPair(element: string): { color: string; accentColor: string } {
+  if (element.includes('ไฟ')) return { color: '#dc2626', accentColor: '#fbbf24' };
+  if (element.includes('น้ำ')) return { color: '#0284c7', accentColor: '#67e8f9' };
+  if (element.includes('ดิน')) return { color: '#78350f', accentColor: '#d97706' };
+  if (element.includes('ลม')) return { color: '#15803d', accentColor: '#86efac' };
+  if (element.includes('มืด')) return { color: '#4c1d95', accentColor: '#c084fc' };
+  if (element.includes('แสง')) return { color: '#ca8a04', accentColor: '#fef08a' };
+  return { color: '#475569', accentColor: '#cbd5e1' };
+}
+
+const SYNTHESIZED_WIKI_MONSTERS: Record<string, MonsterDef> = {};
+for (const wm of WIKI_MONSTERS) {
+  const numId = Number(wm.id);
+  if (!Number.isFinite(numId) || numId <= 0) continue;
+  if (WIKI_MONSTER_ID_TO_KEY[numId]) continue;
+
+  const isBossRank = wm.rank === 'บอส';
+  const isMiniBoss = wm.rank === 'มินิบอส';
+  const isBoss = isBossRank || isMiniBoss;
+  const effLv = wm.level > 150 ? (isBossRank ? 95 : 85) : Math.max(1, wm.level || 1);
+  const formulaHp = isBossRank
+    ? Math.round(3500 + effLv * 180)
+    : isMiniBoss
+      ? Math.round(1400 + effLv * 85)
+      : Math.round(65 + effLv * 38 + Math.pow(effLv, 1.35) * 4);
+  const wikiHp = WIKI_HP_BY_MON_ID[numId] ?? 0;
+  const maxHp = wikiHp > 10 ? Math.min(240000, Math.max(formulaHp, wikiHp)) : formulaHp;
+  const atk = Math.round((isBossRank ? 70 : isMiniBoss ? 42 : 10) + effLv * (isBossRank ? 3.2 : isMiniBoss ? 2.4 : 1.9));
+  const def = Math.round((isBossRank ? 22 : isMiniBoss ? 14 : 2) + effLv * (isBoss ? 0.9 : 0.55));
+  const flee = Math.round(6 + effLv * 0.75);
+  const expReward = Math.round((isBossRank ? 1200 : isMiniBoss ? 450 : 35) + effLv * (isBossRank ? 120 : isMiniBoss ? 55 : 22));
+  const goldMin = Math.round(12 + effLv * (isBoss ? 14 : 3.2));
+  const goldMax = Math.round(goldMin * 1.6);
+  const { color, accentColor } = elementColorPair(wm.element);
+
+  const drops: MonsterDef['drops'] = [
+    { itemId: effLv >= 20 ? 'pot_hp_med' : 'pot_hp_small', chance: 0.28 },
+    { itemId: 'stone_upgrade', chance: isBoss ? 0.85 : 0.16 },
+  ];
+  if (effLv < 15) drops.push({ itemId: 'mat_jelly', chance: 0.4 });
+  else if (effLv < 35) drops.push({ itemId: 'mat_tusk', chance: 0.38 });
+  else drops.push({ itemId: 'mat_crystal', chance: 0.35 });
+  if (isBoss) drops.push({ itemId: 'amber_insurance', chance: isBossRank ? 0.35 : 0.14 });
+
+  const key = `wiki_mon_${wm.id}`;
+  WIKI_MONSTER_ID_TO_KEY[numId] = key;
+  SYNTHESIZED_WIKI_MONSTERS[key] = {
+    id: key,
+    wikiId: wm.id,
+    wikiImgUrl: wm.imgUrl,
+    element: wm.element || 'ปกติ',
+    rank: wm.rank || 'ทั่วไป',
+    race: wm.race,
+    spawnMapLabel: wm.spawnMaps,
+    mvpDrops: wm.mvpDrops,
+    name: wm.name,
+    level: effLv,
+    maxHp,
+    atk,
+    def,
+    flee,
+    expReward,
+    goldMin,
+    goldMax,
+    moveSpeed: isBoss ? 92 : 76 + Math.min(35, Math.floor(effLv / 3)),
+    aggroRange: isBoss ? 340 : 220,
+    attackRange: isBoss ? 150 : 54,
+    attackCooldownMs: isBoss ? 1850 : 1450,
+    behavior: isBoss ? 'boss' : numId % 4 === 0 ? 'kiter' : numId % 3 === 0 ? 'flanker' : 'patrol',
+    radius: isBossRank ? 42 : isMiniBoss ? 32 : 22,
+    color,
+    accentColor,
+    isBoss: isBossRank,
+    respawnMs: isBossRank ? 22000 : isMiniBoss ? 12000 : 6500,
+    drops,
+  };
+}
+
+export const MONSTERS: Record<string, MonsterDef> = {
+  ...BASE_AND_CURATED_MONSTERS,
+  ...SYNTHESIZED_WIKI_MONSTERS,
 };
 
 export const QUESTS: QuestDef[] = [
@@ -848,7 +956,7 @@ export const QUESTS: QuestDef[] = [
   },
 ];
 
-export const NPCS: NpcDef[] = [
+const CORE_NPCS: NpcDef[] = [
   {
     id: 'npc_elder',
     name: 'ผู้บังคับการเซาท์เทิร์นฟอร์ท',
@@ -970,6 +1078,85 @@ export const NPCS: NpcDef[] = [
     wikiImgUrl: '/api/asura-dress/npc/general_podium.png',
   },
 ];
+
+function inferWikiNpcRole(rawRole: string, name: string): NpcDef['role'] {
+  const r = rawRole.trim();
+  if (r.includes('แลก') || name.includes('แลก')) return 'exchange';
+  if (r.includes('ร้านค้า') || r.includes('พ่อค้า')) return 'shop';
+  if (r.includes('อาชีพ')) return 'jobmaster';
+  if (r.includes('สร้าง') || r.includes('คราฟต์') || name.includes('ช่างตัดเย็บ')) return 'crafter';
+  if (r.includes('วาร์ป') || r.includes('เมือง') || name.includes('กัปตัน') || name.includes('รถไฟ')) return 'teleporter';
+  if (r.includes('ตีบวก') || name.includes('ช่างตีเหล็ก') || name.includes('ช่างเหล็ก')) return 'blacksmith';
+  if (name.includes('หมอ') || name.includes('นักบวช')) return 'healer';
+  return 'quest';
+}
+
+function npcColorForRole(role: NpcDef['role']): string {
+  if (role === 'shop') return '#34d399';
+  if (role === 'exchange') return '#f472b6';
+  if (role === 'jobmaster') return '#a855f7';
+  if (role === 'crafter') return '#84cc16';
+  if (role === 'teleporter') return '#38bdf8';
+  if (role === 'blacksmith') return '#f97316';
+  if (role === 'healer') return '#60a5fa';
+  return '#fbbf24';
+}
+
+const WIKI_MAP_NPCS: NpcDef[] = [];
+for (const [slug, detail] of Object.entries(WIKI_MAP_DETAILS)) {
+  if (!detail.n || detail.n.length === 0) continue;
+  const size = worldSizeForWikiGrid(detail.g);
+  const obs = voidObstaclesFromDetail(detail.v, size);
+  const seenNames = new Set<string>();
+  let idx = 0;
+  for (const [cx, cy, name, rawRole, imgFile] of detail.n) {
+    if (!name || !imgFile || imgFile === 'none.png') continue;
+    if (
+      !rawRole &&
+      (name.startsWith('ป้าย') ||
+        name.startsWith('แผนที่') ||
+        name.startsWith('บ้าน') ||
+        name.startsWith('แท่นหิน') ||
+        name.startsWith('เปิดจดหมาย') ||
+        name.startsWith('บ่อน้ำ') ||
+        name.startsWith('กล่องเสบียง'))
+    ) {
+      continue;
+    }
+    if (seenNames.has(name)) continue;
+    seenNames.add(name);
+
+    const role = inferWikiNpcRole(rawRole, name);
+    const rawPos = wikiCellToWorld(cx, cy, detail.g, size);
+    const pos = snapClearPos(rawPos.x, rawPos.y, obs, size, size, 22);
+    idx += 1;
+    WIKI_MAP_NPCS.push({
+      id: `npc_wiki_${slug}_${idx}`,
+      name,
+      title: rawRole || 'NPC ประจำแผนที่',
+      mapId: slug,
+      x: pos.x,
+      y: pos.y,
+      role,
+      greeting:
+        role === 'shop'
+          ? `ยินดีต้อนรับสู่ร้านของ ${name}! เลือกซื้อเสบียงหรืออุปกรณ์ได้ที่นี่เลย`
+          : role === 'exchange'
+            ? `สวัสดีนักผจญภัย! ข้า ${name} รับแลกเปลี่ยนไอเทม ผอบ และของรางวัลพิเศษ`
+            : role === 'teleporter'
+              ? `ข้า ${name} พร้อมส่งเจ้าเดินทางข้ามเขตแดนอสุราได้ทันที!`
+              : role === 'jobmaster'
+                ? `ข้า ${name} ผู้ฝึกสอนสายอาชีพและดวงจิตแห่งอสุรา`
+                : role === 'crafter'
+                  ? `ข้า ${name} ยินดีช่วยคราฟต์และแปรรูปวัตถุดิบให้เจ้า`
+                  : `สวัสดีนักผจญภัย ข้าคือ ${name} มีสิ่งใดให้ช่วยหรือรับภารกิจหรือไม่?`,
+      color: npcColorForRole(role),
+      wikiImgUrl: `/api/asura-dress/npc/${imgFile}`,
+    });
+  }
+}
+
+export const NPCS: NpcDef[] = [...CORE_NPCS, ...WIKI_MAP_NPCS];
 
 const CORE_MAPS: Record<string, MapDef> = {
   town: {
@@ -1337,7 +1524,7 @@ const CORE_MAPS: Record<string, MapDef> = {
   },
 };
 
-const BUILT_WORLD = buildAllConnectedMaps(CORE_MAPS, MONSTERS);
+const BUILT_WORLD = buildAllConnectedMaps(CORE_MAPS, MONSTERS, WIKI_MONSTER_ID_TO_KEY);
 export const MAPS: Record<MapId, MapDef> = BUILT_WORLD.maps;
 export const WORLD_BRIDGE_LINKS = BUILT_WORLD.bridgeLinks;
 

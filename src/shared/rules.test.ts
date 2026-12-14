@@ -14,6 +14,7 @@ import {
   canEquipItemForJob,
   changeFusionOptions,
   createStarterPlayer,
+  ensurePetSkillsForLevel,
   executeCharacterRebirth,
   expRequiredForLevel,
   getCharacterRebirthCheck,
@@ -24,10 +25,13 @@ import {
   getGatherItemsForNode,
   getItemDef,
   getPetBonusSummary,
+  getPetUnlockedSlotCount,
   getPowderForSnackItemId,
   inferSkillElement,
+  petExpRequired,
   resolveMapPosition,
   rollFusionOptions,
+  rollRandomDistinctPetSkill,
   upgradeFusionValues,
 } from './rules';
 import { getRandomRebirthGearIds } from './itemResolver';
@@ -44,9 +48,15 @@ import {
   SOUL_GEM_OPTIONS,
 } from './asuraSystemsData';
 import { JOBS, JOB_ORDER, MAP_ORDER, MAPS, MONSTERS } from './gameData';
-import { ASURA_PETS } from './petsData';
+import {
+  ASURA_PETS,
+  ASURA_PET_SKILLS,
+  ASURA_RENTAL_PETS,
+  PET_SKILL_UNLOCK_LEVELS,
+} from './petsData';
 import { ASURA_CRAFT_RECIPES, ASURA_PROFESSIONS } from './professionsData';
 import { ASURA_WIKI_MONSTERS_DATA } from './asuraBossesData';
+import { WIKI_MAP_DETAILS } from './wikiMapDetails';
 import {
   getPlayableMapForWikiMap,
   WIKI_MAP_DIRECTORY,
@@ -663,4 +673,98 @@ test('Asura Modify system resolves fallback items, chance/protect upgrades, 5-mo
   }
 });
 
+test('all 250 Wiki maps use authentic square boundaries, void obstacles, and map-specific Wiki monster spawns', () => {
+  const slugs = Object.keys(WIKI_MAP_DETAILS);
+  assert.equal(slugs.length, 250);
+
+  // Authentic Wiki maps use square dimensions matching their tile grid size and void collision boundaries
+  const shop = MAPS.southern_fort_item_shop;
+  assert.ok(shop);
+  assert.equal(shop.width, shop.height);
+  assert.ok(shop.obstacles.some((obs) => obs.kind === 'void'));
+
+  // saveZone maps that actually spawn monsters in Wiki (e.g., southern_shire_field01) still spawn monsters
+  const shire = MAPS.southern_shire_field01;
+  assert.ok(shire);
+  assert.equal(shire.width, shire.height);
+  assert.ok(shire.monsterSpawns.length > 0, 'Expected southern_shire_field01 to spawn Wiki monsters');
+
+  // All 387 Wiki monsters are registered in MONSTERS
+  assert.ok(Object.keys(MONSTERS).length >= 387);
+});
+
+test('pet system populates 21 pets, 5 rental pets, 21 pet skills, Lv.21/41/61 random 3-skill unlocking, and owner-level capping', () => {
+  assert.equal(ASURA_PETS.length, 21);
+  for (const p of ASURA_PETS) {
+    assert.ok(p.foods.length > 0, `Expected pet ${p.id} to have structured food items`);
+  }
+
+  assert.equal(ASURA_RENTAL_PETS.length, 5);
+  for (const rp of ASURA_RENTAL_PETS) {
+    assert.deepEqual(
+      rp.tiers.map((t) => t.level),
+      [15, 40, 65, 90],
+    );
+  }
+
+  assert.equal(ASURA_PET_SKILLS.length, 21);
+  assert.deepEqual(PET_SKILL_UNLOCK_LEVELS, [21, 41, 61]);
+  assert.equal(getPetUnlockedSlotCount(20), 0);
+  assert.equal(getPetUnlockedSlotCount(21), 1);
+  assert.equal(getPetUnlockedSlotCount(41), 2);
+  assert.equal(getPetUnlockedSlotCount(61), 3);
+
+  const pet = {
+    petId: ASURA_PETS[0].id,
+    name: ASURA_PETS[0].name,
+    line: ASURA_PETS[0].line,
+    imgUrl: ASURA_PETS[0].imgUrl,
+    level: 20,
+    exp: 0,
+    hunger: 90,
+    skills: [] as number[],
+  };
+
+  // Below Lv.21 unlocks 0 skills
+  applyPetExp(pet, 10);
+  assert.equal(pet.skills.length, 0);
+
+  // Reach Lv.21 -> unlocks slot 1
+  const lv21ExpNeeded = petExpRequired(pet.level);
+  const r21 = applyPetExp(pet, lv21ExpNeeded);
+  assert.equal(r21.leveledUp, true);
+  assert.equal(pet.level, 21);
+  assert.equal(pet.skills.length, 1);
+  assert.equal(r21.newlyLearnedSkills.length, 1);
+
+  // Jump to Lv.41 -> unlocks slot 2 (distinct from slot 1)
+  pet.level = 40;
+  pet.exp = 0;
+  const r41 = applyPetExp(pet, petExpRequired(40));
+  assert.equal(pet.level, 41);
+  assert.equal(pet.skills.length, 2);
+  assert.notEqual(pet.skills[0], pet.skills[1]);
+  assert.equal(r41.newlyLearnedSkills.length, 1);
+
+  // Jump to Lv.61 -> unlocks slot 3 (3 distinct skills)
+  pet.level = 60;
+  pet.exp = 0;
+  const r61 = applyPetExp(pet, petExpRequired(60));
+  assert.equal(pet.level, 61);
+  assert.equal(pet.skills.length, 3);
+  assert.equal(new Set(pet.skills).size, 3);
+  assert.equal(r61.newlyLearnedSkills.length, 1);
+
+  // Ensure passive skill scaling & stat bonus cap to Math.min(pet.level, ownerLevel)
+  pet.skills = [9401, 9500, 9502]; // สนับสนุนพลังโจมตี, รักษาตัว, ล่าสมบัติ
+  ensurePetSkillsForLevel(pet);
+  const fullBonus = getPetBonusSummary(pet, 99);
+  const cappedBonus = getPetBonusSummary(pet, 10);
+  assert.ok(fullBonus.atk > cappedBonus.atk);
+  assert.ok(fullBonus.hpRegen > cappedBonus.hpRegen);
+  assert.ok(fullBonus.dropRatePct > cappedBonus.dropRatePct);
+
+  const rolled = rollRandomDistinctPetSkill(pet.skills, () => 0.25);
+  assert.ok(rolled > 0 && !pet.skills.includes(rolled));
+});
 

@@ -511,8 +511,10 @@ export function buildCharacterRenderPlan(input: BuildCharacterPlanInput): Charac
   const AT = core.meta.anchor_types ?? ['hair', 'helmet', 'mask', 'weapon', 'wing'];
   const tieMap = input.mountRideName ? TIE_RIDE : TIE_STAND;
 
-  let x = -2 - bodyRec.refx;
-  let y = -bodyRec.refy;
+  const bodyRefX = bodyRec.refx ?? 0;
+  const bodyRefY = bodyRec.refy ?? 0;
+  let x = -2 - bodyRefX;
+  let y = -bodyRefY;
   let rsx = 0;
   let sxr = x;
   let syr = y;
@@ -548,15 +550,18 @@ export function buildCharacterRenderPlan(input: BuildCharacterPlanInput): Charac
       mountedOk = true;
       const seat = mr.seat ?? [0, 0];
       const seat0 = f0.seat ?? [0, 0];
-      const feetX = (mountMirror ? f0.cw - f0.refx : f0.refx) - f0.refx - seat0[0];
-      x = -2 - feetX - bodyRec.refx;
-      y = -1 + seat0[1] - bodyRec.refy;
-      mountOx = x + bodyRec.refx - mr.refx - seat0[0];
-      mountOy = y + bodyRec.refy - mr.refy - seat0[1];
+      const f0RefX = f0.refx ?? 0;
+      const mrRefX = mr.refx ?? 0;
+      const mrRefY = mr.refy ?? 0;
+      const feetX = (mountMirror ? f0.cw - f0RefX : f0RefX) - f0RefX - seat0[0];
+      x = -2 - feetX - bodyRefX;
+      y = -1 + seat0[1] - bodyRefY;
+      mountOx = x + bodyRefX - mrRefX - seat0[0];
+      mountOy = y + bodyRefY - mrRefY - seat0[1];
       sxr = x + seat[0] - seat0[0];
       syr = y + seat[1] - seat0[1];
       if (mountMirror) {
-        rsx = -2 * seat[0] + (2 * bodyRec.refx - bodyRec.cw) + (mr.cw - 2 * mr.refx);
+        rsx = -2 * seat[0] + (2 * bodyRefX - bodyRec.cw) + (mr.cw - 2 * mrRefX);
       }
       rawDraws.push({
         kind: 'ride',
@@ -611,8 +616,8 @@ export function buildCharacterRenderPlan(input: BuildCharacterPlanInput): Charac
       rawDraws.push({
         kind,
         rec: br,
-        sx: ax - br.refx,
-        sy: ay - br.refy,
+        sx: ax - (br.refx ?? 0),
+        sy: ay - (br.refy ?? 0),
         mirror: false,
         layer: layer - 1,
         tie: tieMap[kind] ?? 2,
@@ -622,8 +627,8 @@ export function buildCharacterRenderPlan(input: BuildCharacterPlanInput): Charac
     rawDraws.push({
       kind,
       rec: pr,
-      sx: ax - pr.refx,
-      sy: ay - pr.refy,
+      sx: ax - (pr.refx ?? 0),
+      sy: ay - (pr.refy ?? 0),
       mirror: false,
       layer,
       tie: tieMap[kind] ?? 2,

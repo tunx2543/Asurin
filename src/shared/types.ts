@@ -318,7 +318,7 @@ export interface RectObstacle {
   y: number;
   w: number;
   h: number;
-  kind: 'wall' | 'pillar' | 'water' | 'tree' | 'rock' | 'shrine';
+  kind: 'wall' | 'pillar' | 'water' | 'tree' | 'rock' | 'shrine' | 'void';
   label?: string;
 }
 
@@ -340,7 +340,7 @@ export interface NpcDef {
   mapId: MapId;
   x: number;
   y: number;
-  role: 'quest' | 'shop' | 'blacksmith' | 'healer' | 'jobmaster' | 'stylist' | 'teleporter' | 'crafter' | 'rebirth';
+  role: 'quest' | 'shop' | 'blacksmith' | 'healer' | 'jobmaster' | 'stylist' | 'teleporter' | 'crafter' | 'rebirth' | 'exchange';
   greeting: string;
   color: string;
   wikiImgUrl?: string;
@@ -376,6 +376,10 @@ export interface ActivePetState {
   level: number;
   exp: number;
   hunger: number; // 0..100
+  skills?: number[]; // Rolled at Lv.21, Lv.41, Lv.61 (max 3 slots)
+  controlMode?: 'assist' | 'passive';
+  isRental?: boolean;
+  rentalId?: string;
 }
 
 export interface PlayerState {
@@ -611,7 +615,10 @@ export type ClientMessage =
     }
   | { type: 'evolve_mount' }
   | { type: 'adopt_pet'; petId: number }
-  | { type: 'feed_pet' }
+  | { type: 'rent_pet'; rentalId: string; levelTier: 15 | 40 | 65 | 90 }
+  | { type: 'feed_pet'; foodItemId?: string }
+  | { type: 'toggle_pet_control' }
+  | { type: 'reroll_pet_skills'; slotIndex?: number }
   | { type: 'exchange_item'; offerId: string }
   | { type: 'character_rebirth'; mode: 'quest' | 'billa'; quizPassed?: boolean }
   | { type: 'quest_accept'; questId: string }

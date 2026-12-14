@@ -1,8 +1,14 @@
+import { toProxiedMonsterUrl } from '../shared/asuraAssetsCatalog';
 import { CLASSES, MAPS, MONSTERS, NPCS } from '../shared/gameData';
 import { createDefaultFashion, getGatherItemsForNode, getItemDef } from '../shared/rules';
 import { drawCharacterSprite } from './characterSprite';
 import { getAnimatedGifFrame } from './gifSpriteCache';
-import { drawAsuraItemOnCanvas, getNpcSpriteImage, getShadowSpriteImage } from './itemSpriteCache';
+import {
+  drawAsuraItemOnCanvas,
+  getMapBigSpriteImage,
+  getNpcSpriteImage,
+  getShadowSpriteImage,
+} from './itemSpriteCache';
 import type {
   CombatEffectEvent,
   DebiumColorId,
@@ -399,276 +405,160 @@ export class WorldRenderer {
     ctx.fillStyle = mapDef.groundColor;
     ctx.fillRect(0, 0, mapDef.width, mapDef.height);
 
-    // Subtle cobblestone or terrain tile grid
-    const tileSize = 64;
-    ctx.strokeStyle = mapDef.id === 'town' ? 'rgba(255, 240, 200, 0.06)' : 'rgba(255, 255, 255, 0.03)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = 0; x <= mapDef.width; x += tileSize) {
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, mapDef.height);
+    const mapImg = getMapBigSpriteImage(mapDef.id);
+    if (mapImg.complete && mapImg.naturalWidth > 0) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(mapImg, 0, 0, mapDef.width, mapDef.height);
+      // Slight atmospheric darkening so characters, monsters, loot, and UI labels read clearly
+      ctx.fillStyle = mapDef.isSafeZone ? 'rgba(10, 14, 22, 0.16)' : 'rgba(8, 11, 18, 0.24)';
+      ctx.fillRect(0, 0, mapDef.width, mapDef.height);
+      ctx.restore();
+    } else {
+      // Subtle grid while real Asura map texture finishes downloading
+      const tileSize = 64;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = 0; x <= mapDef.width; x += tileSize) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, mapDef.height);
+      }
+      for (let y = 0; y <= mapDef.height; y += tileSize) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(mapDef.width, y);
+      }
+      ctx.stroke();
     }
-    for (let y = 0; y <= mapDef.height; y += tileSize) {
-      ctx.moveTo(0, y);
-      ctx.lineTo(mapDef.width, y);
-    }
-    ctx.stroke();
 
-    // Dirt/stone main road connecting portals
+    // Subtle Boss Altar / Sanctuary Rune Circle overlays where relevant
     ctx.save();
-    if (mapDef.id === 'town') {
-      ctx.fillStyle = '#3f382e';
-      ctx.fillRect(280, 480, 1100, 120);
-      ctx.fillRect(680, 290, 120, 440);
-      // Flagstone border curb
-      ctx.strokeStyle = 'rgba(217, 160, 72, 0.25)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(280, 480, 1100, 120);
-      // Plaza medallion
-      ctx.strokeStyle = 'rgba(217, 160, 72, 0.42)';
+    if (mapDef.id === 'forest' || mapDef.id === 'ruins' || mapDef.id === 'snowfield' || mapDef.id === 'volcano') {
+      const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.003);
+      const altarPos: Record<string, [number, number, number, string]> = {
+        forest: [1620, 750, 175, `rgba(220, 38, 38, ${0.26 + pulse * 0.2})`],
+        ruins: [1650, 750, 185, `rgba(244, 63, 94, ${0.26 + pulse * 0.22})`],
+        snowfield: [1720, 780, 175, `rgba(56, 189, 248, ${0.26 + pulse * 0.2})`],
+        volcano: [1720, 780, 185, `rgba(239, 68, 68, ${0.28 + pulse * 0.22})`],
+      };
+      const [ax, ay, ar, col] = altarPos[mapDef.id];
+      ctx.strokeStyle = col;
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(740, 540, 130, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(740, 540, 96, 0, Math.PI * 2);
-      ctx.stroke();
-      // Warm glowing paper lanterns along main town avenue
-      const lanternSpots = [
-        [360, 470],
-        [560, 470],
-        [920, 470],
-        [1140, 470],
-        [360, 610],
-        [560, 610],
-        [920, 610],
-        [1140, 610],
-      ];
-      for (const [lx, ly] of lanternSpots) {
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
-        ctx.beginPath();
-        ctx.arc(lx, ly, 24, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#78350f';
-        ctx.fillRect(lx - 2, ly - 10, 4, 14);
-        ctx.fillStyle = '#fbbf24';
-        ctx.beginPath();
-        ctx.arc(lx, ly - 12, 5.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else if (mapDef.id === 'meadow') {
-      ctx.fillStyle = '#384b32';
-      ctx.fillRect(80, 595, 1740, 90);
-      // Grass tufts & wildflowers
-      for (let i = 0; i < 64; i += 1) {
-        const fx = ((i * 293) % (mapDef.width - 120)) + 60;
-        const fy = ((i * 179) % (mapDef.height - 120)) + 60;
-        ctx.fillStyle = i % 3 === 0 ? 'rgba(250, 204, 21, 0.42)' : 'rgba(74, 222, 128, 0.25)';
-        ctx.beginPath();
-        ctx.arc(fx, fy, i % 3 === 0 ? 3.2 : 4.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else if (mapDef.id === 'forest') {
-      ctx.fillStyle = '#26253b';
-      ctx.fillRect(80, 710, 1540, 100);
-      // Boss Altar Rune Circle
-      const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.003);
-      ctx.strokeStyle = `rgba(220, 38, 38, ${0.32 + pulse * 0.25})`;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(1620, 750, 180, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(1620, 750, 120, 0, Math.PI * 2);
-      ctx.stroke();
-    } else if (mapDef.id === 'ruins') {
-      ctx.fillStyle = '#332030';
-      ctx.fillRect(80, 700, 1560, 100);
-      const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.0035);
-      ctx.strokeStyle = `rgba(244, 63, 94, ${0.35 + pulse * 0.28})`;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(1650, 750, 190, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(1650, 750, 125, 0, Math.PI * 2);
-      ctx.stroke();
-    } else if (mapDef.id === 'snowfield') {
-      ctx.fillStyle = '#243d58';
-      ctx.fillRect(80, 750, 2020, 100);
-      for (let i = 0; i < 80; i += 1) {
-        const fx = ((i * 313) % (mapDef.width - 120)) + 60;
-        const fy = ((i * 197) % (mapDef.height - 120)) + 60;
-        ctx.fillStyle = i % 2 === 0 ? 'rgba(224, 242, 254, 0.32)' : 'rgba(125, 211, 252, 0.22)';
-        ctx.beginPath();
-        ctx.arc(fx, fy, i % 3 === 0 ? 4 : 2.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.003);
-      ctx.strokeStyle = `rgba(56, 189, 248, ${0.35 + pulse * 0.25})`;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(1720, 780, 175, 0, Math.PI * 2);
-      ctx.stroke();
-    } else if (mapDef.id === 'volcano') {
-      ctx.fillStyle = '#3d1e1e';
-      ctx.fillRect(80, 750, 2020, 100);
-      for (let i = 0; i < 42; i += 1) {
-        const lx = ((i * 347) % (mapDef.width - 160)) + 80;
-        const ly = ((i * 229) % (mapDef.height - 160)) + 80;
-        ctx.fillStyle = 'rgba(249, 115, 22, 0.22)';
-        ctx.beginPath();
-        ctx.ellipse(lx, ly, 24, 8, 0.3, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.004);
-      ctx.strokeStyle = `rgba(239, 68, 68, ${0.4 + pulse * 0.3})`;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(1720, 780, 185, 0, Math.PI * 2);
+      ctx.arc(ax, ay, ar, 0, Math.PI * 2);
       ctx.stroke();
     } else if (mapDef.id === 'boss_sanctum') {
-      ctx.fillStyle = '#2d2045';
-      ctx.fillRect(90, 845, 2220, 110);
-      ctx.fillRect(1145, 140, 110, 1520);
       const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.0035);
-      ctx.strokeStyle = `rgba(251, 191, 36, ${0.36 + pulse * 0.28})`;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(1200, 900, 320, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(1200, 900, 210, 0, Math.PI * 2);
-      ctx.stroke();
-    } else {
-      // Procedural roads radiating from center toward every connected portal
-      ctx.strokeStyle = mapDef.groundAccent;
-      ctx.lineWidth = 44;
-      ctx.lineCap = 'round';
-      for (const pt of mapDef.portals) {
-        ctx.beginPath();
-        ctx.moveTo(mapDef.spawnX, mapDef.spawnY);
-        ctx.lineTo(pt.x, pt.y);
-        ctx.stroke();
-      }
-      // Subtle ambient terrain accents
-      for (let i = 0; i < 40; i += 1) {
-        const fx = ((i * 293 + mapDef.width) % (mapDef.width - 140)) + 70;
-        const fy = ((i * 197 + mapDef.height) % (mapDef.height - 140)) + 70;
-        ctx.fillStyle = mapDef.isSafeZone
-          ? 'rgba(251, 191, 36, 0.14)'
-          : 'rgba(255, 255, 255, 0.05)';
-        ctx.beginPath();
-        ctx.arc(fx, fy, i % 3 === 0 ? 4 : 2.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      // Center medallion
-      ctx.strokeStyle = mapDef.isSafeZone ? 'rgba(251, 191, 36, 0.36)' : 'rgba(148, 163, 184, 0.18)';
+      ctx.strokeStyle = `rgba(251, 191, 36, ${0.28 + pulse * 0.22})`;
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(mapDef.spawnX, mapDef.spawnY, 88, 0, Math.PI * 2);
+      ctx.arc(1200, 900, 310, 0, Math.PI * 2);
       ctx.stroke();
     }
     ctx.restore();
 
     // Outer map border frame
-    ctx.strokeStyle = '#926c35';
+    ctx.strokeStyle = 'rgba(146, 108, 53, 0.72)';
     ctx.lineWidth = 6;
     ctx.strokeRect(8, 8, mapDef.width - 16, mapDef.height - 16);
   }
 
   private drawObstacles(ctx: CanvasRenderingContext2D, mapDef: (typeof MAPS)[MapId], nowPerf: number) {
     for (const obs of mapDef.obstacles) {
+      if (obs.kind === 'void') continue;
       ctx.save();
       if (obs.kind === 'water') {
-        ctx.fillStyle = '#1d4ed8';
+        const g = ctx.createRadialGradient(
+          obs.x + obs.w / 2,
+          obs.y + obs.h / 2,
+          10,
+          obs.x + obs.w / 2,
+          obs.y + obs.h / 2,
+          Math.max(obs.w, obs.h) * 0.65,
+        );
+        g.addColorStop(0, 'rgba(30, 64, 175, 0.62)');
+        g.addColorStop(1, 'rgba(15, 23, 42, 0.78)');
+        ctx.fillStyle = g;
         ctx.beginPath();
         ctx.roundRect(obs.x, obs.y, obs.w, obs.h, 28);
         ctx.fill();
-        ctx.strokeStyle = 'rgba(147, 197, 253, 0.45)';
-        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(147, 197, 253, 0.35)';
+        ctx.lineWidth = 2;
         ctx.stroke();
         const wave = Math.sin(nowPerf * 0.003 + obs.x) * 4;
-        ctx.strokeStyle = 'rgba(219, 234, 254, 0.35)';
+        ctx.strokeStyle = 'rgba(219, 234, 254, 0.25)';
         ctx.beginPath();
         ctx.moveTo(obs.x + 24, obs.y + obs.h * 0.45 + wave);
         ctx.lineTo(obs.x + obs.w - 24, obs.y + obs.h * 0.45 - wave);
         ctx.stroke();
       } else if (obs.kind === 'shrine') {
-        // Shadow
-        ctx.fillStyle = 'rgba(0,0,0,0.38)';
-        ctx.fillRect(obs.x + 8, obs.y + 12, obs.w, obs.h);
-        // Stone plinth & timber wall base
-        ctx.fillStyle = '#383129';
-        ctx.fillRect(obs.x, obs.y + 24, obs.w, obs.h - 24);
-        ctx.strokeStyle = '#785a32';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(obs.x, obs.y + 24, obs.w, obs.h - 24);
-        // Wooden pillars & warm doorway
-        ctx.fillStyle = '#5c3a21';
-        ctx.fillRect(obs.x + 14, obs.y + 30, 10, obs.h - 32);
-        ctx.fillRect(obs.x + obs.w - 24, obs.y + 30, 10, obs.h - 32);
-        ctx.fillStyle = '#d97706';
-        ctx.fillRect(obs.x + obs.w / 2 - 16, obs.y + obs.h - 38, 32, 36);
-        ctx.fillStyle = '#451a03';
-        ctx.fillRect(obs.x + obs.w / 2 - 12, obs.y + obs.h - 34, 24, 32);
-        // Thai tiered roof with golden gable trim & spire
-        ctx.fillStyle = '#7c2d12';
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
         ctx.beginPath();
-        ctx.moveTo(obs.x - 16, obs.y + 28);
-        ctx.lineTo(obs.x + obs.w / 2, obs.y - 24);
-        ctx.lineTo(obs.x + obs.w + 16, obs.y + 28);
+        ctx.roundRect(obs.x + 6, obs.y + 8, obs.w, obs.h, 8);
+        ctx.fill();
+        const wallGrad = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.h);
+        wallGrad.addColorStop(0, '#44362a');
+        wallGrad.addColorStop(1, '#261e17');
+        ctx.fillStyle = wallGrad;
+        ctx.beginPath();
+        ctx.roundRect(obs.x, obs.y + 18, obs.w, obs.h - 18, 6);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(217, 160, 72, 0.55)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        const roofGrad = ctx.createLinearGradient(obs.x, obs.y - 20, obs.x, obs.y + 26);
+        roofGrad.addColorStop(0, '#9a3412');
+        roofGrad.addColorStop(1, '#451a03');
+        ctx.fillStyle = roofGrad;
+        ctx.beginPath();
+        ctx.moveTo(obs.x - 12, obs.y + 24);
+        ctx.lineTo(obs.x + obs.w / 2, obs.y - 18);
+        ctx.lineTo(obs.x + obs.w + 12, obs.y + 24);
         ctx.closePath();
         ctx.fill();
-        ctx.strokeStyle = '#f59e0b';
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = 2;
         ctx.stroke();
-        // Roof spire ornament
-        ctx.fillStyle = '#fbbf24';
-        ctx.beginPath();
-        ctx.moveTo(obs.x + obs.w / 2 - 5, obs.y - 22);
-        ctx.lineTo(obs.x + obs.w / 2, obs.y - 36);
-        ctx.lineTo(obs.x + obs.w / 2 + 5, obs.y - 22);
-        ctx.fill();
         if (obs.label) {
-          ctx.font = '700 13px "Noto Sans Thai", sans-serif';
+          ctx.font = '700 12px "Noto Sans Thai", sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillStyle = 'rgba(10,12,18,0.9)';
-          ctx.fillText(obs.label, obs.x + obs.w / 2 + 1, obs.y + 53);
-          ctx.fillStyle = '#fef3c7';
-          ctx.fillText(obs.label, obs.x + obs.w / 2, obs.y + 52);
+          ctx.fillStyle = 'rgba(10,12,18,0.92)';
+          ctx.fillText(obs.label, obs.x + obs.w / 2 + 1, obs.y + obs.h - 11);
+          ctx.fillStyle = '#fde68a';
+          ctx.fillText(obs.label, obs.x + obs.w / 2, obs.y + obs.h - 12);
         }
       } else if (obs.kind === 'tree') {
         const cx = obs.x + obs.w / 2;
         const cy = obs.y + obs.h / 2;
-        ctx.fillStyle = 'rgba(0,0,0,0.32)';
+        ctx.fillStyle = 'rgba(0,0,0,0.42)';
         ctx.beginPath();
-        ctx.ellipse(cx, obs.y + obs.h - 6, obs.w * 0.44, 14, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, obs.y + obs.h - 6, obs.w * 0.44, 13, 0, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#5c4033';
-        ctx.fillRect(cx - 10, cy, 20, obs.h * 0.45);
-        ctx.fillStyle = mapDef.id === 'forest' ? '#312e81' : '#166534';
+        const canopy = ctx.createRadialGradient(cx - 6, cy - 14, 4, cx, cy - 8, obs.w * 0.5);
+        canopy.addColorStop(0, mapDef.id === 'forest' ? '#3b3778' : '#1e5e32');
+        canopy.addColorStop(1, mapDef.id === 'forest' ? '#171530' : '#0c2b17');
+        ctx.fillStyle = canopy;
         ctx.beginPath();
-        ctx.arc(cx, cy - 8, obs.w * 0.46, 0, Math.PI * 2);
+        ctx.arc(cx, cy - 8, obs.w * 0.45, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = mapDef.id === 'forest' ? '#4f46e5' : '#22c55e';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = mapDef.id === 'forest' ? 'rgba(129, 140, 248, 0.35)' : 'rgba(74, 222, 128, 0.28)';
+        ctx.lineWidth = 1.5;
         ctx.stroke();
       } else {
-        // Carved Thai stone stupa / rock monument
-        ctx.fillStyle = 'rgba(0,0,0,0.34)';
-        ctx.fillRect(obs.x + 6, obs.y + 8, obs.w, obs.h);
-        ctx.fillStyle = '#47423c';
+        ctx.fillStyle = 'rgba(0,0,0,0.42)';
+        ctx.beginPath();
+        ctx.roundRect(obs.x + 5, obs.y + 7, obs.w, obs.h, 8);
+        ctx.fill();
+        const rockGrad = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.h);
+        rockGrad.addColorStop(0, '#524b44');
+        rockGrad.addColorStop(1, '#2d2925');
+        ctx.fillStyle = rockGrad;
         ctx.beginPath();
         ctx.roundRect(obs.x, obs.y, obs.w, obs.h, 10);
         ctx.fill();
-        ctx.strokeStyle = '#927850';
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = 'rgba(180, 152, 108, 0.45)';
+        ctx.lineWidth = 2;
         ctx.stroke();
-        ctx.fillStyle = '#635b52';
-        ctx.beginPath();
-        ctx.roundRect(obs.x + 14, obs.y + 14, obs.w - 28, obs.h - 28, 6);
-        ctx.fill();
       }
       ctx.restore();
     }
@@ -797,8 +687,9 @@ export class WorldRenderer {
       9007: { fill: '#ca8a04', stroke: '#fef08a', fallbackWikiId: 5051 },
     };
     const st = palette[node.profId] ?? palette[9003];
-    const gatherIds = getGatherItemsForNode(node.profId, node.reqLevel);
-    const sampleWikiId = gatherIds[0] ?? st.fallbackWikiId;
+    const gatherIds = getGatherItemsForNode(node.profId, node.tierLevel);
+    const firstItemId = gatherIds[0] ?? `wiki_${st.fallbackWikiId}`;
+    const sampleWikiId = getItemDef(firstItemId)?.wikiId ?? st.fallbackWikiId;
 
     ctx.save();
     ctx.fillStyle = 'rgba(0,0,0,0.34)';
@@ -814,7 +705,7 @@ export class WorldRenderer {
 
     const drewItem = drawAsuraItemOnCanvas(
       ctx,
-      `wiki_${sampleWikiId}`,
+      firstItemId,
       sampleWikiId,
       node.x,
       node.y - 2,
@@ -847,7 +738,8 @@ export class WorldRenderer {
     pet: { petId: number; name: string; imgUrl: string; level: number },
     nowPerf: number,
   ) {
-    const frame = getAnimatedGifFrame(pet.imgUrl, nowPerf);
+    const proxied = toProxiedMonsterUrl(pet.imgUrl) ?? pet.imgUrl;
+    const frame = getAnimatedGifFrame(proxied, nowPerf);
     const hover = frame?.isAnimated ? 0 : Math.sin(nowPerf * 0.006 + pet.petId) * 3.5;
 
     ctx.save();
@@ -1051,7 +943,7 @@ export class WorldRenderer {
     ctx.ellipse(0, mDef.radius * 0.65, mDef.radius * 0.9, mDef.radius * 0.38, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    const spriteFrame = getAnimatedGifFrame(mDef.wikiImgUrl, nowPerf);
+    const spriteFrame = getAnimatedGifFrame(toProxiedMonsterUrl(mDef.wikiImgUrl) ?? mDef.wikiImgUrl, nowPerf);
     const bounce = spriteFrame?.isAnimated ? 0 : Math.sin(nowPerf * 0.006 + mob.homeX) * 2;
     const squashX = 1 + bounce * 0.018;
     const squashY = 1 - bounce * 0.018;
@@ -1075,101 +967,16 @@ export class WorldRenderer {
       }
       ctx.drawImage(spriteFrame.drawable, -drawW / 2, drawY, drawW, drawH);
       ctx.filter = 'none';
-    } else if (mDef.id === 'slime_green' || mDef.id === 'slime_fire') {
-      ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
-      ctx.strokeStyle = mDef.accentColor;
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.arc(0, 2, mDef.radius, Math.PI, 0);
-      ctx.quadraticCurveTo(mDef.radius, mDef.radius * 0.68, 0, mDef.radius * 0.68);
-      ctx.quadraticCurveTo(-mDef.radius, mDef.radius * 0.68, -mDef.radius, 2);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = 'rgba(255,255,255,0.45)';
-      ctx.beginPath();
-      ctx.ellipse(-7, -8, 6, 3.5, -0.4, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = '#0f172a';
-      ctx.beginPath();
-      ctx.arc(-6, 1, 2.6, 0, Math.PI * 2);
-      ctx.arc(6, 1, 2.6, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (mDef.id === 'rabbit') {
-      ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
-      ctx.strokeStyle = '#475569';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.ellipse(-7, -20, 4, 12, -0.2, 0, Math.PI * 2);
-      ctx.ellipse(7, -20, 4, 12, 0.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(0, 0, mDef.radius * 0.88, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = mDef.accentColor;
-      ctx.beginPath();
-      ctx.moveTo(-4, -14);
-      ctx.lineTo(0, -28);
-      ctx.lineTo(4, -14);
-      ctx.fill();
-    } else if (mDef.id === 'boar') {
-      ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
-      ctx.strokeStyle = '#292524';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, mDef.radius, mDef.radius * 0.78, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#fef3c7';
-      ctx.beginPath();
-      ctx.moveTo(-14, 6);
-      ctx.lineTo(-24, -4);
-      ctx.lineTo(-10, 12);
-      ctx.moveTo(14, 6);
-      ctx.lineTo(24, -4);
-      ctx.lineTo(10, 12);
-      ctx.fill();
-      ctx.fillStyle = '#ef4444';
-      ctx.beginPath();
-      ctx.arc(-8, -4, 3, 0, Math.PI * 2);
-      ctx.arc(8, -4, 3, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (mDef.isBoss) {
-      ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
-      ctx.strokeStyle = mDef.accentColor;
-      ctx.lineWidth = 3.5;
-      ctx.beginPath();
-      ctx.roundRect(-30, -34, 60, 62, 16);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = mDef.accentColor;
-      ctx.beginPath();
-      ctx.moveTo(-20, -32);
-      ctx.lineTo(0, -58);
-      ctx.lineTo(20, -32);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = '#fef08a';
-      ctx.beginPath();
-      ctx.arc(-10, -10, 4, 0, Math.PI * 2);
-      ctx.arc(10, -10, 4, 0, Math.PI * 2);
-      ctx.fill();
     } else {
-      ctx.fillStyle = isHitFlash ? '#ffffff' : mDef.color;
-      ctx.strokeStyle = mDef.accentColor;
-      ctx.lineWidth = 2;
+      // Minimal summoning silhouette only while real monster GIF finishes decoding on first appearance
+      const r = mDef.radius * 0.8;
+      ctx.fillStyle = isHitFlash ? 'rgba(255,255,255,0.6)' : 'rgba(15, 23, 42, 0.55)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(0, 0, mDef.radius * 0.85, 0, Math.PI * 2);
+      ctx.ellipse(0, -r * 0.35, r * 0.72, r * 0.9, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#fef08a';
-      ctx.beginPath();
-      ctx.arc(-6, -3, 2.5, 0, Math.PI * 2);
-      ctx.arc(6, -3, 2.5, 0, Math.PI * 2);
-      ctx.fill();
     }
     ctx.restore();
 
@@ -1299,20 +1106,40 @@ export class WorldRenderer {
       if (fx.kind === 'projectile' && fx.targetX !== undefined && fx.targetY !== undefined) {
         const px = fx.x + (fx.targetX - fx.x) * t;
         const py = fx.y + (fx.targetY - fx.y) * t;
-        ctx.fillStyle = fx.color;
+        const tx = fx.x + (fx.targetX - fx.x) * Math.max(0, t - 0.16);
+        const ty = fx.y + (fx.targetY - fx.y) * Math.max(0, t - 0.16);
+        ctx.strokeStyle = fx.color;
+        ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(px, py, 6, 0, Math.PI * 2);
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(px, py, 4.5, 0, Math.PI * 2);
         ctx.fill();
       } else if (fx.kind === 'dash' && fx.targetX !== undefined && fx.targetY !== undefined) {
         ctx.strokeStyle = fx.color;
-        ctx.lineWidth = 6 * alpha;
+        ctx.lineWidth = 7 * alpha;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(fx.x, fx.y);
         ctx.lineTo(fx.targetX, fx.targetY);
         ctx.stroke();
+      } else if (fx.kind === 'slash') {
+        const r = (fx.radius ?? 46) * (0.65 + t * 0.45);
+        ctx.strokeStyle = fx.color;
+        ctx.lineWidth = 5 * alpha + 1;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(fx.x, fx.y - 10, r, -Math.PI * 0.72, Math.PI * 0.28);
+        ctx.stroke();
       } else if (fx.kind === 'level_up') {
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.32)';
-        ctx.fillRect(fx.x - 28 * (1 - t * 0.4), fx.y - 180, 56 * (1 - t * 0.4), 190);
+        const beamGrad = ctx.createLinearGradient(fx.x, fx.y + 12, fx.x, fx.y - 190);
+        beamGrad.addColorStop(0, 'rgba(251, 191, 36, 0.55)');
+        beamGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        ctx.fillStyle = beamGrad;
+        ctx.fillRect(fx.x - 26 * (1 - t * 0.35), fx.y - 190, 52 * (1 - t * 0.35), 202);
       } else {
         const r = (fx.radius ?? 56) * (0.45 + t * 0.65);
         ctx.strokeStyle = fx.color;

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Compass, Crown, Flame, MapPin, Search, Skull, Sparkles, Timer, X } from 'lucide-react';
+import { toProxiedMonsterUrl } from '../shared/asuraAssetsCatalog';
 import { MAP_ORDER, MAPS } from '../shared/gameData';
 import type { BossStatusEntry, MapId, PlayerState } from '../shared/types';
 
@@ -191,7 +192,7 @@ export const BossModal: React.FC<BossModalProps> = ({
                       <div className="w-16 h-16 rounded-md bg-[#0b0e15] border border-stone-700 flex items-center justify-center shrink-0 overflow-hidden p-1">
                         {boss.wikiImgUrl ? (
                           <img
-                            src={boss.wikiImgUrl}
+                            src={toProxiedMonsterUrl(boss.wikiImgUrl) ?? boss.wikiImgUrl}
                             alt={boss.name}
                             referrerPolicy="no-referrer"
                             className="max-w-full max-h-full object-contain"

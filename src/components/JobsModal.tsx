@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { Check, Crown, Flame, Lock, Sparkles, Swords, X } from 'lucide-react';
+import { toProxiedEmblemUrl, toProxiedStatusUrl } from '../shared/asuraAssetsCatalog';
 import { JOBS, JOB_ORDER } from '../shared/gameData';
 import { calculateSpiritBonuses, canAdvanceJob, canDrawSpirit } from '../shared/rules';
 import type { JobId, PlayerState, RaceId } from '../shared/types';
+import { AsuraSkillIcon } from './AsuraItemIcon';
 
 interface JobsModalProps {
   self: PlayerState;
@@ -201,13 +203,24 @@ export const JobsModal: React.FC<JobsModalProps> = ({
                 <div className="flex items-start gap-3">
                   {selectedJob.emblemUrl && (
                     <img
-                      src={selectedJob.emblemUrl}
+                      src={toProxiedEmblemUrl(selectedJob.emblemUrl) ?? selectedJob.emblemUrl}
                       alt={selectedJob.name}
                       referrerPolicy="no-referrer"
                       onError={(e) => {
                         e.currentTarget.style.display = 'none';
                       }}
                       className="w-12 h-12 rounded-md border border-amber-500/40 bg-[#141824] object-contain p-1 shrink-0"
+                    />
+                  )}
+                  {selectedJob.portraitWikiUrl && (
+                    <img
+                      src={toProxiedStatusUrl(selectedJob.portraitWikiUrl) ?? selectedJob.portraitWikiUrl}
+                      alt={`${selectedJob.name} portrait`}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                      className="w-12 h-12 rounded-md border border-stone-700 bg-[#141824] object-contain shrink-0"
                     />
                   )}
                   <div>
@@ -300,22 +313,30 @@ export const JobsModal: React.FC<JobsModalProps> = ({
                 {selectedJob.skills.map((sk, idx) => (
                   <div
                     key={sk.id}
-                    className={`p-2 rounded border text-xs ${
+                    className={`p-2 rounded border text-xs flex items-start gap-2.5 ${
                       sk.isSpiritSkill
                         ? 'bg-amber-950/30 border-amber-600/60'
                         : 'bg-[#141824] border-stone-800'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-stone-100">
-                        [{idx + 1}] {sk.name}{' '}
-                        {sk.isSpiritSkill && <span className="text-amber-300">(ทักษะแห่งจิต)</span>}
-                      </span>
-                      <span className="font-mono-num text-[11px] text-sky-300 shrink-0">
-                        {sk.mpCost} MP · {(sk.cooldownMs / 1000).toFixed(1)}วิ
-                      </span>
+                    <AsuraSkillIcon
+                      skillId={sk.id}
+                      size={28}
+                      alt={sk.name}
+                      className="rounded border border-stone-700 bg-[#0b0e15] mt-0.5"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-stone-100 truncate">
+                          [{idx + 1}] {sk.name}{' '}
+                          {sk.isSpiritSkill && <span className="text-amber-300">(ทักษะแห่งจิต)</span>}
+                        </span>
+                        <span className="font-mono-num text-[11px] text-sky-300 shrink-0">
+                          {sk.mpCost} MP · {(sk.cooldownMs / 1000).toFixed(1)}วิ
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-stone-400 mt-0.5">{sk.description}</p>
                     </div>
-                    <p className="text-[11px] text-stone-400 mt-0.5">{sk.description}</p>
                   </div>
                 ))}
               </div>
@@ -329,12 +350,23 @@ export const JobsModal: React.FC<JobsModalProps> = ({
               </h4>
               <div className="max-h-44 overflow-y-auto rpg-scroll space-y-1 pr-1">
                 {selectedJob.wikiSkills.map((ws) => (
-                  <div key={ws.id} className="text-[11px] bg-[#141824] px-2.5 py-1.5 rounded border border-stone-800/80">
-                    <div className="flex items-center justify-between text-amber-200 font-semibold">
-                      <span>{ws.name}</span>
-                      <span className="text-stone-400 font-normal">{ws.meta}</span>
+                  <div
+                    key={ws.id}
+                    className="text-[11px] bg-[#141824] px-2.5 py-1.5 rounded border border-stone-800/80 flex items-start gap-2"
+                  >
+                    <AsuraSkillIcon
+                      skillId={ws.id}
+                      size={24}
+                      alt={ws.name}
+                      className="rounded border border-stone-700 bg-[#0b0e15] mt-0.5"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2 text-amber-200 font-semibold">
+                        <span className="truncate">{ws.name}</span>
+                        <span className="text-stone-400 font-normal shrink-0">{ws.meta}</span>
+                      </div>
+                      <div className="text-stone-400 text-[10px] mt-0.5">{ws.description}</div>
                     </div>
-                    <div className="text-stone-400 text-[10px] mt-0.5">{ws.description}</div>
                   </div>
                 ))}
               </div>

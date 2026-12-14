@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, RotateCcw, RotateCw, Search, Shirt, Sparkles, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, RotateCcw, RotateCw, Search, Shirt, X } from 'lucide-react';
 import {
   FASHION_AURAS,
   FASHION_COSTUMES,
@@ -12,6 +12,8 @@ import {
   getFashionItem,
 } from '../shared/fashionData';
 import type { FashionCategory, FashionItemDef, FashionLoadout, PlayerState } from '../shared/types';
+import { AsuraEffectThumb } from './AsuraEffectThumb';
+import { AsuraItemIcon } from './AsuraItemIcon';
 import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
 import { MountSpriteThumb } from './MountSpriteThumb';
 
@@ -417,15 +419,21 @@ export const DressroomModal: React.FC<DressroomModalProps> = ({
                     <div className="flex items-start gap-2">
                       {item.category === 'mount' ? (
                         <MountSpriteThumb mount={item} rank={effectiveMountRank} moving={previewMoving} size={44} />
+                      ) : item.category === 'aura' ? (
+                        <AsuraEffectThumb
+                          auraId={String(item.id)}
+                          size={40}
+                          primaryColor={item.primaryColor}
+                          secondaryColor={item.secondaryColor}
+                        />
                       ) : (
-                        <span
-                          className="w-7 h-7 rounded shrink-0 border border-white/20 flex items-center justify-center"
-                          style={{
-                            background: `linear-gradient(135deg, ${item.primaryColor}, ${item.secondaryColor})`,
-                          }}
-                        >
-                          <Sparkles className="w-3.5 h-3.5 text-stone-950/80" />
-                        </span>
+                        <AsuraItemIcon
+                          wikiId={Number(item.id)}
+                          size={36}
+                          colorHint={item.primaryColor}
+                          alt={item.name}
+                          className="rounded border border-white/15 bg-[#121622]"
+                        />
                       )}
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-stone-100 leading-snug line-clamp-2">{item.name}</div>
