@@ -1,0 +1,6 @@
+{
+  "name": "อสุรินทร์ ออนไลน์ (Asurin Online)",
+  "description": "เกม MMORPG แนวไทยแฟนตาซีอิงระบบอสุราออนไลน์ เลือกสายอาชีพ ผจญภัยข้ามแผนที่ ปราบมอนสเตอร์และบอส ตีบวกอาวุธ ทำเควส และเล่นออนไลน์แบบเรียลไทม์",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

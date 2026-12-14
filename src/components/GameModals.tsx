@@ -1,0 +1,686 @@
+import React from 'react';
+import { Crown, Hammer, Plus, X } from 'lucide-react';
+import { CLASSES, ITEMS, QUESTS, SHOP_ITEM_IDS } from '../shared/gameData';
+import {
+  calculateDerivedStats,
+  calculateSpiritBonuses,
+  canEquipItemForJob,
+  getUpgradeSuccessRate,
+} from '../shared/rules';
+import type {
+  EquipSlot,
+  FashionCategory,
+  FashionLoadout,
+  JobId,
+  NpcDef,
+  PlayerState,
+  StatKey,
+} from '../shared/types';
+import { DressroomModal } from './DressroomModal';
+import type { HudModalId } from './GameHUD';
+import { JobsModal } from './JobsModal';
+
+interface GameModalsProps {
+  self: PlayerState;
+  activeModal: HudModalId | null;
+  activeNpc: NpcDef | null;
+  gameState: 'playing' | 'paused' | 'gameover';
+  onCloseModal: () => void;
+  onOpenModal: (modal: HudModalId) => void;
+  onAllocateStat: (stat: StatKey) => void;
+  onUseItem: (uid: string) => void;
+  onEquipItem: (uid: string) => void;
+  onSellItem: (uid: string) => void;
+  onBuyItem: (itemId: string) => void;
+  onUpgradeSlot: (slot: EquipSlot) => void;
+  onAcceptQuest: (questId: string) => void;
+  onClaimQuest: (questId: string) => void;
+  onHealFountain: () => void;
+  onAdvanceJob: (targetJobId: JobId) => void;
+  onDrawSpirit: (jobId: JobId) => void;
+  onTrialBoost: () => void;
+  onEquipFashion: (patch: Partial<FashionLoadout>) => void;
+  onBuyFashion: (category: FashionCategory, itemId: number | string, equipNow?: boolean) => void;
+  onResume: () => void;
+  onRespawn: () => void;
+  onReturnTitle: () => void;
+}
+
+const STAT_LABELS: Array<{ key: StatKey; label: string; desc: string }> = [
+  { key: 'str', label: 'STR (พละกำลัง)', desc: 'เพิ่มพลังโจมตีกายภาพ ATK' },
+  { key: 'agi', label: 'AGI (ความว่องไว)', desc: 'เพิ่มความเร็วโจมตี, เดิน และหลบหลีก FLEE' },
+  { key: 'vit', label: 'VIT (ความอึด)', desc: 'เพิ่ม Max HP และพลังป้องกัน DEF' },
+  { key: 'int', label: 'INT (สติปัญญา)', desc: 'เพิ่มพลังโจมตีเวท MATK, MDEF และ Max MP' },
+  { key: 'dex', label: 'DEX (ความแม่นยำ)', desc: 'เพิ่มความแม่นยำ HIT และโอกาสคริติคอล' },
+];
+
+export const GameModals: React.FC<GameModalsProps> = ({
+  self,
+  activeModal,
+  activeNpc,
+  gameState,
+  onCloseModal,
+  onOpenModal,
+  onAllocateStat,
+  onUseItem,
+  onEquipItem,
+  onSellItem,
+  onBuyItem,
+  onUpgradeSlot,
+  onAcceptQuest,
+  onClaimQuest,
+  onHealFountain,
+  onAdvanceJob,
+  onDrawSpirit,
+  onTrialBoost,
+  onEquipFashion,
+  onBuyFashion,
+  onResume,
+  onRespawn,
+  onReturnTitle,
+}) => {
+  const cls = CLASSES[self.classId] ?? CLASSES.cadet;
+  const derived = calculateDerivedStats(
+    self.baseStats,
+    self.level,
+    self.equipped,
+    self.classId,
+    self.buffUntil > Date.now(),
+    self.collectedSpirits,
+    self.race,
+    self.fashion,
+  );
+  const spiritTotals = calculateSpiritBonuses(self.collectedSpirits, self.race);
+
+  // Pause Modal
+  if (gameState === 'paused') {
+    return (
+      <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="หยุดเกมชั่วคราว"
+          className="w-full max-w-sm bg-[#151924] border border-[#a17c42] rounded-lg p-6 shadow-2xl text-center space-y-5"
+        >
+          <div>
+            <h2 className="font-display text-2xl font-bold text-amber-200">หยุดเกมชั่วคราว</h2>
+            <p className="text-xs text-stone-400 mt-1">
+              {self.name} · Lv.{self.level} {cls.name} ({self.race === 'human' ? 'มนุษย์' : 'อสุรา'})
+            </p>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center bg-[#0d1018] rounded-md p-3 border border-stone-800">
+            <div>
+              <div className="text-[11px] text-stone-400">ระดับ</div>
+              <div className="font-mono-num text-base font-bold text-amber-300">Lv.{self.level}</div>
+            </div>
+            <div>
+              <div className="text-[11px] text-stone-400">กำจัดแล้ว</div>
+              <div className="font-mono-num text-base font-bold text-stone-100">{self.killsTotal}</div>
+            </div>
+            <div>
+              <div className="text-[11px] text-stone-400">ทอง</div>
+              <div className="font-mono-num text-base font-bold text-amber-400">{self.gold.toLocaleString()} G</div>
+            </div>
+          </div>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={onResume}
+              className="w-full py-2.5 rounded-md bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-sm cursor-pointer"
+            >
+              เล่นต่อ (Resume)
+            </button>
+            <button
+              type="button"
+              onClick={onRespawn}
+              className="w-full py-2 rounded-md bg-stone-800 hover:bg-stone-700 text-stone-100 text-sm cursor-pointer"
+            >
+              วาร์ปกลับเมืองไชยปราการ
+            </button>
+            <button
+              type="button"
+              onClick={onReturnTitle}
+              className="w-full py-2 rounded-md bg-stone-900 hover:bg-stone-800 border border-stone-700 text-stone-300 text-sm cursor-pointer"
+            >
+              กลับหน้าหลัก
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Game Over Modal
+  if (gameState === 'gameover') {
+    return (
+      <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ตัวละครพ่ายแพ้"
+          className="w-full max-w-sm bg-[#1a1316] border border-red-700/70 rounded-lg p-6 shadow-2xl text-center space-y-5"
+        >
+          <div>
+            <h2 className="font-display text-2xl font-bold text-red-400">พ่ายแพ้ในการต่อสู้</h2>
+            <p className="text-xs text-stone-300 mt-1">
+              พลังชีวิตของ {self.name} หมดลงแล้ว
+            </p>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center bg-[#100c0e] rounded-md p-3 border border-stone-800">
+            <div>
+              <div className="text-[11px] text-stone-400">ระดับ</div>
+              <div className="font-mono-num text-base font-bold text-amber-300">Lv.{self.level}</div>
+            </div>
+            <div>
+              <div className="text-[11px] text-stone-400">มอนสเตอร์ที่โค่น</div>
+              <div className="font-mono-num text-base font-bold text-stone-100">{self.killsTotal}</div>
+            </div>
+            <div>
+              <div className="text-[11px] text-stone-400">ทองสะสม</div>
+              <div className="font-mono-num text-base font-bold text-amber-400">{self.gold.toLocaleString()} G</div>
+            </div>
+          </div>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              data-start="true"
+              onClick={onRespawn}
+              className="w-full py-2.5 rounded-md bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-sm cursor-pointer"
+            >
+              ฟื้นคืนชีพที่เมือง (Respawn)
+            </button>
+            <button
+              type="button"
+              onClick={onReturnTitle}
+              className="w-full py-2 rounded-md bg-stone-900 hover:bg-stone-800 border border-stone-700 text-stone-300 text-sm cursor-pointer"
+            >
+              กลับหน้าหลัก
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Dedicated Modals for Jobs [J] & Dressroom [F] (also triggered by Jobmaster / Stylist NPCs)
+  if (activeModal === 'jobs' || activeNpc?.role === 'jobmaster') {
+    return (
+      <JobsModal
+        self={self}
+        onClose={onCloseModal}
+        onAdvanceJob={onAdvanceJob}
+        onDrawSpirit={onDrawSpirit}
+        onTrialBoost={onTrialBoost}
+      />
+    );
+  }
+
+  if (activeModal === 'dressroom' || activeNpc?.role === 'stylist') {
+    return (
+      <DressroomModal
+        self={self}
+        onClose={onCloseModal}
+        onEquipFashion={onEquipFashion}
+        onBuyFashion={onBuyFashion}
+      />
+    );
+  }
+
+  // NPC Dialog Modal (Quest / Shop / Blacksmith / Healer)
+  if (activeNpc) {
+    const upgradeStoneCount = self.inventory.reduce(
+      (sum, it) => (it.itemId === 'stone_upgrade' ? sum + it.quantity : sum),
+      0,
+    );
+
+    return (
+      <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={activeNpc.name}
+          className="w-full max-w-2xl max-h-[85vh] flex flex-col bg-[#151924] border border-[#a17c42] rounded-lg shadow-2xl overflow-hidden"
+        >
+          <div className="flex items-center justify-between px-5 py-3.5 bg-[#1d212f] border-b border-stone-700">
+            <div>
+              <h2 className="text-base font-bold text-amber-200">
+                {activeNpc.name} · <span className="text-xs font-normal text-stone-300">{activeNpc.title}</span>
+              </h2>
+              <p className="text-xs text-stone-300 mt-0.5">{activeNpc.greeting}</p>
+            </div>
+            <button
+              type="button"
+              aria-label="ปิดหน้าต่าง"
+              onClick={onCloseModal}
+              className="p-1.5 rounded-md bg-stone-800 hover:bg-stone-700 text-stone-300 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="p-5 overflow-y-auto rpg-scroll space-y-4">
+            {activeNpc.role === 'healer' && (
+              <div className="text-center space-y-4 py-4">
+                <p className="text-sm text-stone-200">
+                  HP ปัจจุบัน {Math.round(self.hp)}/{Math.round(self.maxHp)} · MP ปัจจุบัน {Math.round(self.mp)}/{Math.round(self.maxMp)}
+                </p>
+                <button
+                  type="button"
+                  onClick={onHealFountain}
+                  className="px-6 py-2.5 rounded-md bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-sm cursor-pointer"
+                >
+                  ฟื้นฟู HP & MP เต็ม 100% (ฟรี)
+                </button>
+              </div>
+            )}
+
+            {activeNpc.role === 'quest' && (
+              <div className="space-y-3">
+                {QUESTS.map((q) => {
+                  const prog = self.quests.find((p) => p.questId === q.id);
+                  const locked = self.level < q.minLevel;
+                  return (
+                    <div
+                      key={q.id}
+                      className="p-3.5 rounded-md bg-[#0e1119] border border-stone-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1">
+                        <div className="text-sm font-bold text-amber-200">
+                          {q.title} <span className="text-xs font-normal text-stone-400">(แนะนำ Lv.{q.minLevel}+)</span>
+                        </div>
+                        <p className="text-xs text-stone-300">{q.description}</p>
+                        <div className="text-xs font-mono-num text-amber-300/90">
+                          รางวัล: {q.rewardExp} EXP · {q.rewardGold} G
+                          {q.rewardItemId && ITEMS[q.rewardItemId] ? ` · ${ITEMS[q.rewardItemId].name}` : ''}
+                        </div>
+                      </div>
+                      <div className="shrink-0">
+                        {!prog ? (
+                          <button
+                            type="button"
+                            disabled={locked}
+                            onClick={() => onAcceptQuest(q.id)}
+                            className="px-4 py-2 rounded-md bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                          >
+                            {locked ? `ต้อง Lv.${q.minLevel}` : 'รับภารกิจ'}
+                          </button>
+                        ) : prog.status === 'active' ? (
+                          <span className="text-xs font-mono-num text-sky-300 font-semibold">
+                            กำลังทำ ({prog.kills}/{q.requiredCount})
+                          </span>
+                        ) : prog.status === 'completed' ? (
+                          <button
+                            type="button"
+                            onClick={() => onClaimQuest(q.id)}
+                            className="px-4 py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-bold text-xs cursor-pointer"
+                          >
+                            ส่งเควสรับรางวัล!
+                          </button>
+                        ) : (
+                          <span className="text-xs text-stone-400">สำเร็จแล้ว</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {activeNpc.role === 'shop' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-xs font-bold text-amber-200">สินค้าในร้าน</h3>
+                    <span className="text-xs font-mono-num text-amber-300">ทองของคุณ: {self.gold.toLocaleString()} G</span>
+                  </div>
+                  <div className="space-y-2 max-h-[340px] overflow-y-auto rpg-scroll pr-1">
+                    {SHOP_ITEM_IDS.map((id) => {
+                      const item = ITEMS[id];
+                      if (!item) return null;
+                      return (
+                        <div
+                          key={id}
+                          className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-stone-100 truncate">{item.name}</div>
+                            <div className="text-[11px] text-stone-400 truncate">{item.description}</div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={self.gold < item.buyPrice}
+                            onClick={() => onBuyItem(item.id)}
+                            className="px-2.5 py-1.5 rounded bg-amber-600 hover:bg-amber-500 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs shrink-0 cursor-pointer tabular-nums"
+                          >
+                            ซื้อ {item.buyPrice}G
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <h3 className="text-xs font-bold text-emerald-300 mb-2">ขายของในกระเป๋า</h3>
+                  <div className="space-y-2 max-h-[340px] overflow-y-auto rpg-scroll pr-1">
+                    {self.inventory.length === 0 ? (
+                      <p className="text-xs text-stone-500 py-4 text-center">ไม่มีไอเทมในกระเป๋า</p>
+                    ) : (
+                      self.inventory.map((inv) => {
+                        const def = ITEMS[inv.itemId];
+                        if (!def) return null;
+                        return (
+                          <div
+                            key={inv.uid}
+                            className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-stone-100 truncate">
+                                {def.name}
+                                {inv.plusLevel > 0 ? ` +${inv.plusLevel}` : ''} (x{inv.quantity})
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onSellItem(inv.uid)}
+                              className="px-2.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-stone-950 font-bold text-xs shrink-0 cursor-pointer tabular-nums"
+                            >
+                              ขาย +{def.sellPrice}G
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeNpc.role === 'blacksmith' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-xs bg-[#0e1119] border border-stone-800 rounded p-3">
+                  <span className="text-stone-200">
+                    หินเสริมพลังอสุราในกระเป๋า: <strong className="font-mono-num text-amber-300">{upgradeStoneCount} ก้อน</strong>
+                  </span>
+                  <span className="font-mono-num text-amber-300">ทอง: {self.gold.toLocaleString()} G</span>
+                </div>
+
+                {(['weapon', 'armor', 'accessory'] as EquipSlot[]).map((slot) => {
+                  const eq = self.equipped[slot];
+                  const def = eq ? ITEMS[eq.itemId] : null;
+                  const plus = eq?.plusLevel ?? 0;
+                  const rate = Math.round(getUpgradeSuccessRate(plus) * 100);
+                  const cost = 80 + plus * 70;
+                  const slotLabel = slot === 'weapon' ? 'อาวุธ' : slot === 'armor' ? 'ชุดเกราะ' : 'เครื่องประดับ';
+
+                  return (
+                    <div
+                      key={slot}
+                      className="flex items-center justify-between gap-3 p-3.5 rounded-md bg-[#0e1119] border border-stone-700"
+                    >
+                      <div>
+                        <div className="text-xs text-stone-400">{slotLabel}</div>
+                        {def && eq ? (
+                          <>
+                            <div className="text-sm font-bold text-amber-200">
+                              {def.name} <span className="text-amber-400">+{plus}</span>
+                            </div>
+                            <div className="text-xs text-stone-300 font-mono-num">
+                              {plus >= 7
+                                ? 'ตีบวกถึงระดับสูงสุดแล้ว (+7)'
+                                : `โอกาสสำเร็จ ${rate}% · ใช้หิน 1 ก้อน + ${cost} G`}
+                            </div>
+                          </>
+                        ) : (
+                          <div className="text-xs text-stone-500">ยังไม่ได้สวมใส่</div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!eq || plus >= 7 || upgradeStoneCount < 1 || self.gold < cost}
+                        onClick={() => onUpgradeSlot(slot)}
+                        className="flex items-center gap-1.5 px-4 py-2 rounded-md bg-orange-500 hover:bg-orange-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer shrink-0"
+                      >
+                        <Hammer className="w-3.5 h-3.5" />
+                        ตีบวก +{plus + 1}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!activeModal) return null;
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={
+          activeModal === 'status'
+            ? 'หน้าต่างสถานะตัวละคร'
+            : activeModal === 'inventory'
+              ? 'กระเป๋าและอุปกรณ์'
+              : 'สมุดภารกิจ'
+        }
+        className="w-full max-w-xl max-h-[85vh] flex flex-col bg-[#151924] border border-[#a17c42] rounded-lg shadow-2xl overflow-hidden"
+      >
+        <div className="flex items-center justify-between px-5 py-3.5 bg-[#1d212f] border-b border-stone-700">
+          <h2 className="text-base font-bold text-amber-200">
+            {activeModal === 'status' && 'สถานะตัวละคร (Status)'}
+            {activeModal === 'inventory' && 'กระเป๋าสัมภาระ & อุปกรณ์ (Inventory)'}
+            {activeModal === 'quests' && 'สมุดภารกิจ (Quests)'}
+          </h2>
+          <button
+            type="button"
+            aria-label="ปิดหน้าต่าง"
+            onClick={onCloseModal}
+            className="p-1.5 rounded-md bg-stone-800 hover:bg-stone-700 text-stone-300 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 overflow-y-auto rpg-scroll space-y-4">
+          {activeModal === 'status' && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0e1119] border border-stone-800 rounded-md px-4 py-2.5 text-xs">
+                <span className="text-stone-200">
+                  {self.name} · Lv.{self.level} <strong className="text-amber-300">{cls.name}</strong>{' '}
+                  <span className="text-stone-400">
+                    ({self.race === 'human' ? 'มนุษย์' : 'อสุรา'} · {cls.tier})
+                  </span>
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono-num font-bold text-amber-300">
+                    พอยต์คงเหลือ: {self.statPoints} PT
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('jobs')}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold text-[11px] cursor-pointer"
+                  >
+                    <Crown className="w-3 h-3" />
+                    สายอาชีพ [J]
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {STAT_LABELS.map((st) => (
+                  <div
+                    key={st.key}
+                    className="flex items-center justify-between gap-3 p-2.5 rounded bg-[#0e1119] border border-stone-800"
+                  >
+                    <div>
+                      <div className="text-xs font-bold text-stone-100">{st.label}</div>
+                      <div className="text-[11px] text-stone-400">{st.desc}</div>
+                    </div>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span className="font-mono-num text-sm font-bold text-amber-300 w-8 text-right">
+                        {self.baseStats[st.key]}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`เพิ่ม ${st.key}`}
+                        disabled={self.statPoints <= 0}
+                        onClick={() => onAllocateStat(st.key)}
+                        className="w-7 h-7 rounded bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-600 text-stone-950 flex items-center justify-center cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 text-xs bg-[#0e1119] border border-stone-800 rounded-md p-3 font-mono-num">
+                <div>ATK: <strong className="text-amber-200">{derived.atk}</strong></div>
+                <div>MATK: <strong className="text-violet-300">{derived.matk}</strong></div>
+                <div>DEF: <strong className="text-emerald-300">{derived.def}</strong></div>
+                <div>MDEF: <strong className="text-cyan-300">{derived.mdef}</strong></div>
+                <div>HIT: <strong className="text-stone-100">{derived.hit}</strong></div>
+                <div>FLEE: <strong className="text-stone-100">{derived.flee}</strong></div>
+                <div>CRIT: <strong className="text-amber-300">{Math.round(derived.critChance * 100)}%</strong></div>
+                <div>CRIT DMG: <strong className="text-rose-300">{Math.round(derived.critMultiplier * 100)}%</strong></div>
+              </div>
+
+              {/* Cumulative Spirit Bonus Strip */}
+              <div className="bg-[#0e1119] border border-amber-700/40 rounded-md p-3 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-amber-300">พลังดวงจิตแห่งอาชีพสะสม</span>
+                  <span className="font-mono-num text-stone-400">
+                    {self.collectedSpirits.length} ดวงจิต
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono-num text-stone-300">
+                  +{spiritTotals.hpMax} HP · +{spiritTotals.mpMax} MP · +{spiritTotals.atk} ATK · +{spiritTotals.matk} MATK · +{spiritTotals.critPct}% CRIT · +{spiritTotals.critDmgPct}% CRIT DMG
+                </div>
+              </div>
+            </>
+          )}
+
+          {activeModal === 'inventory' && (
+            <>
+              <div className="grid grid-cols-3 gap-2.5">
+                {(['weapon', 'armor', 'accessory'] as EquipSlot[]).map((slot) => {
+                  const eq = self.equipped[slot];
+                  const def = eq ? ITEMS[eq.itemId] : null;
+                  const label = slot === 'weapon' ? 'อาวุธ' : slot === 'armor' ? 'ชุดเกราะ' : 'ประดับ';
+                  return (
+                    <div key={slot} className="p-2.5 rounded bg-[#0e1119] border border-stone-700">
+                      <div className="text-[11px] text-stone-400">{label}</div>
+                      <div className="text-xs font-bold text-amber-200 truncate mt-0.5">
+                        {def ? `${def.name}${eq && eq.plusLevel > 0 ? ` +${eq.plusLevel}` : ''}` : 'ว่าง'}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs text-stone-300">
+                  <span>ไอเทมในกระเป๋า ({self.inventory.length}/32)</span>
+                  <span className="font-mono-num text-amber-300 font-bold">{self.gold.toLocaleString()} G</span>
+                </div>
+                {self.inventory.length === 0 ? (
+                  <p className="text-xs text-stone-500 text-center py-6">กระเป๋ายังว่างเปล่า</p>
+                ) : (
+                  self.inventory.map((inv) => {
+                    const def = ITEMS[inv.itemId];
+                    if (!def) return null;
+                    const equipAllowed = def.equipSlot ? canEquipItemForJob(def, self.classId) : false;
+                    return (
+                      <div
+                        key={inv.uid}
+                        className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-stone-100">
+                            {def.name}
+                            {inv.plusLevel > 0 ? ` +${inv.plusLevel}` : ''}
+                            {inv.quantity > 1 ? ` (x${inv.quantity})` : ''}
+                          </div>
+                          <div className="text-[11px] text-stone-400 truncate">{def.description}</div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {(def.category === 'consumable' || def.category === 'scroll') && (
+                            <button
+                              type="button"
+                              onClick={() => onUseItem(inv.uid)}
+                              className="px-3 py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs cursor-pointer"
+                            >
+                              ใช้
+                            </button>
+                          )}
+                          {def.equipSlot && (
+                            <button
+                              type="button"
+                              disabled={!equipAllowed}
+                              title={equipAllowed ? 'สวมใส่อุปกรณ์นี้' : `อาชีพ ${cls.name} ไม่สามารถสวมใส่อาวุธชนิดนี้`}
+                              onClick={() => onEquipItem(inv.uid)}
+                              className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                            >
+                              {equipAllowed ? 'สวมใส่' : 'ต่างสาย'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          )}
+
+          {activeModal === 'quests' && (
+            <div className="space-y-3">
+              {self.quests.length === 0 ? (
+                <p className="text-xs text-stone-400 text-center py-6">
+                  ยังไม่มีภารกิจที่รับไว้ · ไปคุยกับ <strong className="text-amber-300">ผู้เฒ่าสมิง</strong> กลางเมืองไชยปราการเพื่อรับเควส!
+                </p>
+              ) : (
+                self.quests.map((qp) => {
+                  const qDef = QUESTS.find((q) => q.id === qp.questId);
+                  if (!qDef) return null;
+                  return (
+                    <div
+                      key={qp.questId}
+                      className="p-3.5 rounded-md bg-[#0e1119] border border-stone-800 space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-bold text-amber-200">{qDef.title}</span>
+                        <span className="text-xs font-mono-num text-amber-300">
+                          {qp.kills}/{qDef.requiredCount} {qDef.targetMonsterName}
+                        </span>
+                      </div>
+                      <p className="text-xs text-stone-300">{qDef.description}</p>
+                      <div className="flex items-center justify-between text-xs pt-1">
+                        <span className="font-mono-num text-stone-400">
+                          รางวัล: {qDef.rewardExp} EXP · {qDef.rewardGold} G
+                        </span>
+                        {qp.status === 'completed' ? (
+                          <span className="text-emerald-400 font-bold">สำเร็จแล้ว! กลับไปส่งผู้เฒ่าสมิง</span>
+                        ) : qp.status === 'claimed' ? (
+                          <span className="text-stone-500">รับรางวัลแล้ว</span>
+                        ) : (
+                          <span className="text-sky-300">กำลังดำเนินการ</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

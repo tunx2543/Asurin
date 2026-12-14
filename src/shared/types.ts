@@ -1,0 +1,460 @@
+export type RaceId = 'human' | 'asura';
+
+export type JobTier = 'T0' | 'T1' | 'T2';
+
+export type GenderId = 'm' | 'f';
+
+export type JobId =
+  | 'cadet'
+  | 'fighter'
+  | 'ranger'
+  | 'caster'
+  | 'berserker'
+  | 'paladin'
+  | 'blademaster'
+  | 'assassin'
+  | 'sharpshooter'
+  | 'treasurehunter'
+  | 'wizard'
+  | 'cleric'
+  | 'warlock'
+  | 'centurion'
+  | 'apprentice'
+  | 'warrior'
+  | 'magician'
+  | 'warlord'
+  | 'champion'
+  | 'oracle'
+  | 'necrolyte'
+  | 'shaman';
+
+export type ClassId = JobId;
+
+export type MapId = 'town' | 'meadow' | 'forest' | 'ruins';
+
+export type StatKey = 'str' | 'agi' | 'vit' | 'int' | 'dex';
+
+export interface BaseStats {
+  str: number;
+  agi: number;
+  vit: number;
+  int: number;
+  dex: number;
+}
+
+export interface SpiritBonus {
+  hpMax: number;
+  mpMax: number;
+  atk: number;
+  matk: number;
+  hit: number;
+  flee: number;
+  critPct: number;
+  critDmgPct: number;
+  def: number;
+  mdef: number;
+}
+
+export interface DerivedStats {
+  maxHp: number;
+  maxMp: number;
+  atk: number;
+  matk: number;
+  def: number;
+  mdef: number;
+  hit: number;
+  flee: number;
+  critChance: number; // 0..1
+  critMultiplier: number; // 1.65+
+  attackCooldownMs: number;
+  moveSpeed: number; // px/sec
+}
+
+export interface SkillDef {
+  id: string;
+  slotIndex: number; // 0..4 -> keys 1..5
+  name: string;
+  nameEn: string;
+  description: string;
+  mpCost: number;
+  cooldownMs: number;
+  range: number;
+  aoeRadius: number; // 0 = single target
+  multiplier: number; // damage or heal scale
+  isMagic: boolean;
+  kind: 'damage' | 'heal' | 'buff' | 'dash';
+  color: string;
+  isSpiritSkill?: boolean;
+}
+
+export interface WikiSkillEntry {
+  id: string;
+  name: string;
+  meta: string;
+  description: string;
+}
+
+export interface JobDef {
+  id: JobId;
+  race: RaceId;
+  tier: JobTier;
+  minLevel: number;
+  requiredJobs: JobId[];
+  name: string;
+  nameEn: string;
+  title: string;
+  roleSummary: string;
+  weapons: string[];
+  portraitUrl: string;
+  accentColor: string;
+  cloakColor: string;
+  baseStats: BaseStats;
+  attackRange: number;
+  isMagicBasic: boolean;
+  starterWeaponId: string;
+  spiritName: string;
+  spiritSkillName: string | null;
+  spiritBonus: SpiritBonus;
+  skills: SkillDef[];
+  wikiSkills: WikiSkillEntry[];
+}
+
+export type ClassDef = JobDef;
+
+export type ItemCategory = 'consumable' | 'weapon' | 'armor' | 'accessory' | 'material' | 'scroll';
+
+export type EquipSlot = 'weapon' | 'armor' | 'accessory';
+
+export type WeaponArchetype = 'melee' | 'ranged' | 'magic' | 'hybrid';
+
+export interface ItemDef {
+  id: string;
+  name: string;
+  category: ItemCategory;
+  equipSlot?: EquipSlot;
+  weaponArchetype?: WeaponArchetype;
+  allowedClasses?: JobId[];
+  description: string;
+  buyPrice: number;
+  sellPrice: number;
+  hpRestore?: number;
+  mpRestore?: number;
+  atkBonus?: number;
+  matkBonus?: number;
+  defBonus?: number;
+  statBonuses?: Partial<BaseStats>;
+  color: string;
+}
+
+export interface InventoryItem {
+  uid: string;
+  itemId: string;
+  quantity: number;
+  plusLevel: number; // 0..7 for equipment
+}
+
+export interface EquippedGear {
+  weapon: InventoryItem | null;
+  armor: InventoryItem | null;
+  accessory: InventoryItem | null;
+}
+
+export type FashionCategory = 'costume' | 'helmet' | 'mask' | 'wing' | 'mount' | 'aura';
+
+export interface FashionItemDef {
+  id: number | string;
+  category: FashionCategory;
+  name: string;
+  spec: string;
+  price: number;
+  primaryColor: string;
+  secondaryColor: string;
+  motif: string;
+}
+
+export interface FashionLoadout {
+  gender: GenderId;
+  hairStyle: number;
+  hairColor: string;
+  costumeId: number | null;
+  helmetId: number | null;
+  maskId: number | null;
+  wingId: number | null;
+  mountId: number | null;
+  auraId: string | null;
+}
+
+export interface QuestDef {
+  id: string;
+  title: string;
+  giverNpcId: string;
+  description: string;
+  targetMonsterId: string;
+  targetMonsterName: string;
+  requiredCount: number;
+  rewardExp: number;
+  rewardGold: number;
+  rewardItemId?: string;
+  minLevel: number;
+}
+
+export interface QuestProgress {
+  questId: string;
+  kills: number;
+  status: 'active' | 'completed' | 'claimed';
+}
+
+export type MonsterBehavior = 'patrol' | 'flanker' | 'charger' | 'kiter' | 'boss';
+
+export interface MonsterDef {
+  id: string;
+  name: string;
+  level: number;
+  maxHp: number;
+  atk: number;
+  def: number;
+  flee: number;
+  expReward: number;
+  goldMin: number;
+  goldMax: number;
+  moveSpeed: number;
+  aggroRange: number;
+  attackRange: number;
+  attackCooldownMs: number;
+  behavior: MonsterBehavior;
+  radius: number;
+  color: string;
+  accentColor: string;
+  isBoss?: boolean;
+  respawnMs: number;
+  drops: Array<{ itemId: string; chance: number }>;
+}
+
+export interface RectObstacle {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  kind: 'wall' | 'pillar' | 'water' | 'tree' | 'rock' | 'shrine';
+  label?: string;
+}
+
+export interface PortalDef {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  targetMap: MapId;
+  targetX: number;
+  targetY: number;
+  label: string;
+}
+
+export interface NpcDef {
+  id: string;
+  name: string;
+  title: string;
+  mapId: MapId;
+  x: number;
+  y: number;
+  role: 'quest' | 'shop' | 'blacksmith' | 'healer' | 'jobmaster' | 'stylist';
+  greeting: string;
+  color: string;
+}
+
+export interface MapDef {
+  id: MapId;
+  name: string;
+  subtitle: string;
+  width: number;
+  height: number;
+  isSafeZone: boolean;
+  recommendedLevel: string;
+  groundColor: string;
+  groundAccent: string;
+  spawnX: number;
+  spawnY: number;
+  obstacles: RectObstacle[];
+  portals: PortalDef[];
+  monsterSpawns: Array<{ monsterId: string; x: number; y: number; count: number; spread: number }>;
+}
+
+export interface PlayerState {
+  id: string;
+  name: string;
+  race: RaceId;
+  classId: JobId;
+  unlockedJobs: JobId[];
+  collectedSpirits: JobId[];
+  fashion: FashionLoadout;
+  ownedFashionKeys: string[];
+  mapId: MapId;
+  x: number;
+  y: number;
+  dirX: number;
+  dirY: number;
+  level: number;
+  exp: number;
+  expToNext: number;
+  hp: number;
+  maxHp: number;
+  mp: number;
+  maxMp: number;
+  gold: number;
+  statPoints: number;
+  baseStats: BaseStats;
+  equipped: EquippedGear;
+  inventory: InventoryItem[];
+  quests: QuestProgress[];
+  killsTotal: number;
+  skillCooldowns: Record<string, number>; // timestamp ms when ready
+  buffUntil: number;
+  lastAttackAt: number;
+  isMoving: boolean;
+}
+
+export interface PublicPlayer {
+  id: string;
+  name: string;
+  race: RaceId;
+  classId: JobId;
+  fashion: FashionLoadout;
+  mapId: MapId;
+  x: number;
+  y: number;
+  dirX: number;
+  dirY: number;
+  level: number;
+  hp: number;
+  maxHp: number;
+  weaponPlus: number;
+  isMoving: boolean;
+  lastSwingAt: number;
+  buffActive: boolean;
+}
+
+export interface MonsterEntity {
+  uid: string;
+  monsterId: string;
+  mapId: MapId;
+  x: number;
+  y: number;
+  homeX: number;
+  homeY: number;
+  vx: number;
+  vy: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  respawnAt: number;
+  targetPlayerId: string | null;
+  aiState: 'idle' | 'chase' | 'windup' | 'recover';
+  windupUntil: number;
+  windupX: number;
+  windupY: number;
+  windupKind: 'charge' | 'aoe' | 'orb' | 'melee';
+  lastHitAt: number;
+  koAt: number;
+}
+
+export interface LootDrop {
+  uid: string;
+  mapId: MapId;
+  x: number;
+  y: number;
+  gold: number;
+  itemId?: string;
+  plusLevel?: number;
+  createdAt: number;
+}
+
+export interface CombatEffectEvent {
+  id: string;
+  mapId: MapId;
+  kind:
+    | 'slash'
+    | 'firestorm'
+    | 'arrow_rain'
+    | 'holy_nova'
+    | 'heal'
+    | 'buff'
+    | 'dash'
+    | 'projectile'
+    | 'boss_slam'
+    | 'level_up';
+  x: number;
+  y: number;
+  targetX?: number;
+  targetY?: number;
+  radius?: number;
+  color: string;
+  createdAt: number;
+}
+
+export interface FloatingTextEvent {
+  id: string;
+  mapId: MapId;
+  x: number;
+  y: number;
+  text: string;
+  tone: 'normal' | 'crit' | 'magic' | 'heal' | 'miss' | 'player_hurt' | 'exp' | 'gold';
+  createdAt: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  channel: 'world' | 'map' | 'system';
+  sender: string;
+  text: string;
+  timestamp: number;
+}
+
+export interface WorldSnapshot {
+  mapId: MapId;
+  serverTime: number;
+  self: PlayerState;
+  players: PublicPlayer[];
+  monsters: MonsterEntity[];
+  loot: LootDrop[];
+  onlineCount: number;
+}
+
+export type ClientMessage =
+  | {
+      type: 'join';
+      name: string;
+      classId: JobId;
+      race?: RaceId;
+      fashion?: Partial<FashionLoadout>;
+      trialLv45?: boolean;
+      savedPlayer?: Partial<PlayerState>;
+    }
+  | { type: 'move'; x: number; y: number; dirX: number; dirY: number; isMoving: boolean }
+  | { type: 'attack'; targetMonsterUid?: string; dirX: number; dirY: number }
+  | { type: 'skill'; skillId: string; targetX: number; targetY: number; targetMonsterUid?: string }
+  | { type: 'pickup'; lootUid?: string }
+  | { type: 'allocate_stat'; stat: StatKey }
+  | { type: 'use_item'; itemUid: string }
+  | { type: 'equip_item'; itemUid: string }
+  | { type: 'buy_item'; itemId: string }
+  | { type: 'sell_item'; itemUid: string }
+  | { type: 'upgrade_equip'; slot: EquipSlot }
+  | { type: 'quest_accept'; questId: string }
+  | { type: 'quest_claim'; questId: string }
+  | { type: 'heal_fountain' }
+  | { type: 'portal_enter'; portalId: string }
+  | { type: 'advance_job'; targetJobId: JobId }
+  | { type: 'draw_spirit'; jobId: JobId }
+  | { type: 'trial_boost' }
+  | { type: 'equip_fashion'; fashion: Partial<FashionLoadout> }
+  | { type: 'buy_fashion'; category: FashionCategory; itemId: number | string; equipNow?: boolean }
+  | { type: 'respawn' }
+  | { type: 'chat'; channel: 'world' | 'map'; text: string };
+
+export type ServerMessage =
+  | { type: 'welcome'; snapshot: WorldSnapshot }
+  | { type: 'state'; snapshot: WorldSnapshot }
+  | { type: 'effects'; effects: CombatEffectEvent[]; texts: FloatingTextEvent[] }
+  | { type: 'chat'; message: ChatMessage }
+  | { type: 'notice'; text: string; tone?: 'info' | 'success' | 'warning' | 'error' }
+  | { type: 'upgrade_result'; success: boolean; slot: EquipSlot; newPlus: number; message: string };

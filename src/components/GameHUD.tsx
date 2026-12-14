@@ -1,0 +1,639 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Backpack, BookOpen, Crown, Pause, Shield, Shirt, Volume2, VolumeX } from 'lucide-react';
+import { CLASSES, JOB_ORDER, JOBS, ITEMS, MAPS, MONSTERS, NPCS } from '../shared/gameData';
+import { canAdvanceJob, canDrawSpirit } from '../shared/rules';
+import type {
+  ChatMessage,
+  LootDrop,
+  MonsterEntity,
+  PlayerState,
+  PublicPlayer,
+} from '../shared/types';
+import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
+
+export type HudModalId = 'status' | 'inventory' | 'quests' | 'jobs' | 'dressroom';
+
+interface GameHUDProps {
+  self: PlayerState;
+  players: PublicPlayer[];
+  monsters: MonsterEntity[];
+  loot: LootDrop[];
+  onlineCount: number;
+  selectedMonster: MonsterEntity | null;
+  chatMessages: ChatMessage[];
+  muted: boolean;
+  activeModal: HudModalId | null;
+  onToggleModal: (modal: HudModalId) => void;
+  onToggleMute: () => void;
+  onPause: () => void;
+  onTriggerSkill: (slotIndex: number) => void;
+  onUseQuickItem: (itemId: string) => void;
+  onBasicAttack: () => void;
+  onInteractOrPickup: () => void;
+  onSendChat: (channel: 'world' | 'map', text: string) => void;
+}
+
+export const GameHUD: React.FC<GameHUDProps> = ({
+  self,
+  players,
+  monsters,
+  loot,
+  onlineCount,
+  selectedMonster,
+  chatMessages,
+  muted,
+  activeModal,
+  onToggleModal,
+  onToggleMute,
+  onPause,
+  onTriggerSkill,
+  onUseQuickItem,
+  onBasicAttack,
+  onInteractOrPickup,
+  onSendChat,
+}) => {
+  const cls = CLASSES[self.classId] ?? CLASSES.cadet;
+  const mapDef = MAPS[self.mapId] ?? MAPS.town;
+  const [ghostHpPct, setGhostHpPct] = useState(100);
+  const [chatText, setChatText] = useState('');
+  const [chatChannel, setChatChannel] = useState<'world' | 'map'>('world');
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const chatInputRef = useRef<HTMLInputElement>(null);
+  const chatLogRef = useRef<HTMLDivElement>(null);
+
+  const hpPct = Math.max(0, Math.min(100, (self.hp / Math.max(1, self.maxHp)) * 100));
+  const mpPct = Math.max(0, Math.min(100, (self.mp / Math.max(1, self.maxMp)) * 100));
+  const expPct = Math.max(0, Math.min(100, (self.exp / Math.max(1, self.expToNext)) * 100));
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setGhostHpPct(hpPct);
+    }, 280);
+    return () => clearTimeout(timer);
+  }, [hpPct]);
+
+  useEffect(() => {
+    const now = Date.now();
+    const hasCd = cls.skills.some((s) => (self.skillCooldowns[s.id] ?? 0) > now);
+    if (!hasCd) return;
+    const interval = setInterval(() => {
+      setNowTick(Date.now());
+    }, 150);
+    return () => clearInterval(interval);
+  }, [cls.skills, self.skillCooldowns]);
+
+  useEffect(() => {
+    if (chatLogRef.current) {
+      chatLogRef.current.scrollTop = chatLogRef.current.scrollHeight;
+    }
+  }, [chatMessages.length]);
+
+  const countItem = (itemId: string) =>
+    self.inventory.reduce((sum, it) => (it.itemId === itemId ? sum + it.quantity : sum), 0);
+
+  const hpPotCount = countItem('pot_hp_small') + countItem('pot_hp_med');
+  const mpPotCount = countItem('pot_mp_small');
+  const scrollCount = countItem('scroll_town');
+
+  const nearNpc = NPCS.find(
+    (n) => n.mapId === self.mapId && Math.hypot(n.x - self.x, n.y - self.y) <= 86,
+  );
+  const nearPortal = mapDef.portals.find((p) => Math.hypot(p.x - self.x, p.y - self.y) <= p.radius + 30);
+  const nearLoot = loot.find((l) => Math.hypot(l.x - self.x, l.y - self.y) <= 75);
+
+  let interactLabel = '';
+  if (nearLoot) {
+    interactLabel = nearLoot.gold > 0 ? `เก็บ ${nearLoot.gold} G [E]` : `เก็บของ [E]`;
+  } else if (nearNpc) {
+    interactLabel = `คุยกับ ${nearNpc.name} [E]`;
+  } else if (nearPortal) {
+    interactLabel = `เข้าวาร์ป ${nearPortal.label} [E]`;
+  }
+
+  const completedQuestsCount = self.quests.filter((q) => q.status === 'completed').length;
+  const hasJobOrSpiritAlert = JOB_ORDER.some((jid) => {
+    const j = JOBS[jid];
+    if (j.race !== self.race) return false;
+    const isNewUnlock = !self.unlockedJobs.includes(jid) && canAdvanceJob(self, jid).ok;
+    const canSpirit = canDrawSpirit(self, jid).ok;
+    return isNewUnlock || canSpirit;
+  });
+
+  const handleChatSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatText.trim()) {
+      chatInputRef.current?.blur();
+      return;
+    }
+    onSendChat(chatChannel, chatText);
+    setChatText('');
+    chatInputRef.current?.blur();
+  };
+
+  const mmW = 148;
+  const mmH = Math.round((mapDef.height / mapDef.width) * mmW);
+  const toMiniX = (wx: number) => (wx / mapDef.width) * mmW;
+  const toMiniY = (wy: number) => (wy / mapDef.height) * mmH;
+
+  return (
+    <div className="fixed inset-0 pointer-events-none z-20 flex flex-col justify-between p-2.5 sm:p-4">
+      {/* Low HP peripheral warning vignette */}
+      {hpPct < 30 && hpPct > 0 && (
+        <div
+          className="fixed inset-0 pointer-events-none"
+          style={{
+            boxShadow: 'inset 0 0 90px rgba(220, 38, 38, 0.48)',
+          }}
+        />
+      )}
+
+      {/* TOP ROW */}
+      <div className="flex items-start justify-between gap-2 sm:gap-3">
+        {/* Top-Left Character Vitality Cluster */}
+        <div className="pointer-events-auto flex items-center gap-2 sm:gap-2.5 bg-[#141722]/90 border border-[#8c6a36]/65 rounded-lg p-2 sm:p-2.5 shadow-lg max-w-[215px] sm:max-w-[330px]">
+          <div className="relative w-10 h-10 sm:w-12 sm:h-12 rounded-md overflow-hidden border border-amber-500/70 shrink-0 bg-[#0b0e15] flex items-center justify-center">
+            <CharacterPreviewCanvas
+              race={self.race}
+              classId={self.classId}
+              fashion={self.fashion}
+              weaponPlus={self.equipped.weapon?.plusLevel ?? 0}
+              width={44}
+              height={44}
+              scale={0.76}
+            />
+          </div>
+          <div className="min-w-[136px] sm:min-w-[195px] space-y-1">
+            <div className="flex items-center justify-between gap-1.5 text-xs">
+              <span className="font-bold text-amber-100 truncate">{self.name}</span>
+              <span className="font-mono-num font-bold text-amber-400 shrink-0">
+                Lv.{self.level} {cls.name}
+              </span>
+            </div>
+
+            {/* HP Bar */}
+            <div className="relative h-3.5 bg-stone-950 rounded-sm overflow-hidden border border-stone-700/80">
+              <div
+                className="absolute inset-y-0 left-0 bg-amber-300/65 transition-all duration-300"
+                style={{ width: `${ghostHpPct}%` }}
+              />
+              <div
+                className="absolute inset-y-0 left-0 bg-red-600 transition-all duration-100"
+                style={{ width: `${hpPct}%` }}
+              />
+              <div className="relative z-10 flex items-center justify-between px-1.5 text-[10px] font-mono-num font-bold text-white leading-[14px]">
+                <span>HP</span>
+                <span>
+                  {Math.round(self.hp)}/{Math.round(self.maxHp)}
+                </span>
+              </div>
+            </div>
+
+            {/* MP Bar */}
+            <div className="relative h-3 bg-stone-950 rounded-sm overflow-hidden border border-stone-700/80">
+              <div
+                className="absolute inset-y-0 left-0 bg-blue-600 transition-all duration-100"
+                style={{ width: `${mpPct}%` }}
+              />
+              <div className="relative z-10 flex items-center justify-between px-1.5 text-[10px] font-mono-num font-bold text-white leading-[12px]">
+                <span>MP</span>
+                <span>
+                  {Math.round(self.mp)}/{Math.round(self.maxMp)}
+                </span>
+              </div>
+            </div>
+
+            {/* EXP & Gold Row */}
+            <div className="flex items-center justify-between gap-1.5 pt-0.5 text-[10px] sm:text-[11px] font-mono-num text-stone-300">
+              <span title="ค่าประสบการณ์" className="whitespace-nowrap">
+                EXP {Math.floor(expPct)}%
+              </span>
+              <span className="text-amber-300 font-semibold whitespace-nowrap">
+                {self.gold.toLocaleString()} G
+              </span>
+              {self.statPoints > 0 && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onToggleModal('status');
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-amber-500 text-stone-950 font-bold text-[9px] sm:text-[10px] cursor-pointer hover:bg-amber-400 whitespace-nowrap shrink-0"
+                >
+                  +{self.statPoints}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Center Target Monster Bar */}
+        {selectedMonster && selectedMonster.alive && MONSTERS[selectedMonster.monsterId] && (
+          <div className="hidden sm:flex flex-col items-center bg-[#141722]/90 border border-red-800/70 rounded-lg px-4 py-2 min-w-[230px] shadow-lg">
+            <div className="flex items-center justify-between w-full text-xs mb-1">
+              <span className="font-bold text-amber-100">
+                {MONSTERS[selectedMonster.monsterId].name}
+              </span>
+              <span className="font-mono-num text-stone-300">
+                Lv.{MONSTERS[selectedMonster.monsterId].level}
+              </span>
+            </div>
+            <div className="w-full h-2.5 bg-stone-950 rounded-sm overflow-hidden border border-stone-700">
+              <div
+                className="h-full bg-red-500 transition-all duration-100"
+                style={{
+                  width: `${Math.max(0, Math.min(100, (selectedMonster.hp / selectedMonster.maxHp) * 100))}%`,
+                }}
+              />
+            </div>
+            <div className="text-[10px] font-mono-num text-stone-300 mt-0.5">
+              {Math.round(selectedMonster.hp)} / {Math.round(selectedMonster.maxHp)}
+            </div>
+          </div>
+        )}
+
+        {/* Top-Right Minimap & Utility Buttons */}
+        <div className="pointer-events-auto flex flex-col items-end gap-1.5 sm:gap-2 shrink-0">
+          <div className="sm:hidden bg-[#141722]/90 border border-[#8c6a36]/65 rounded-md px-2 py-1 text-[11px] font-semibold text-amber-200 max-w-[140px] truncate">
+            {mapDef.name}
+          </div>
+          <div className="hidden sm:block bg-[#141722]/90 border border-[#8c6a36]/65 rounded-lg p-2 shadow-lg">
+            <div className="flex items-center justify-between gap-3 text-[11px] mb-1.5">
+              <span className="font-semibold text-amber-200 truncate max-w-[115px]">{mapDef.name}</span>
+              <span className="font-mono-num text-stone-400">ออนไลน์ {onlineCount}</span>
+            </div>
+            <div
+              className="relative bg-[#0b0e15] border border-stone-700 rounded overflow-hidden"
+              style={{ width: mmW, height: mmH }}
+            >
+              {mapDef.obstacles.map((obs, i) => (
+                <div
+                  key={i}
+                  className="absolute bg-stone-700/70"
+                  style={{
+                    left: toMiniX(obs.x),
+                    top: toMiniY(obs.y),
+                    width: Math.max(2, toMiniX(obs.w)),
+                    height: Math.max(2, toMiniY(obs.h)),
+                  }}
+                />
+              ))}
+              {mapDef.portals.map((pt) => (
+                <div
+                  key={pt.id}
+                  className="absolute w-2 h-2 rounded-full bg-sky-400 -translate-x-1 -translate-y-1"
+                  style={{ left: toMiniX(pt.x), top: toMiniY(pt.y) }}
+                />
+              ))}
+              {NPCS.filter((n) => n.mapId === self.mapId).map((n) => (
+                <div
+                  key={n.id}
+                  className="absolute w-1.5 h-1.5 rounded-full bg-amber-300 -translate-x-0.5 -translate-y-0.5"
+                  style={{ left: toMiniX(n.x), top: toMiniY(n.y) }}
+                />
+              ))}
+              {monsters
+                .filter((m) => m.alive)
+                .map((m) => (
+                  <div
+                    key={m.uid}
+                    className={`absolute rounded-full -translate-x-0.5 -translate-y-0.5 ${
+                      MONSTERS[m.monsterId]?.isBoss ? 'w-2.5 h-2.5 bg-red-500' : 'w-1 h-1 bg-rose-400/80'
+                    }`}
+                    style={{ left: toMiniX(m.x), top: toMiniY(m.y) }}
+                  />
+                ))}
+              {players
+                .filter((p) => p.id !== self.id)
+                .map((p) => (
+                  <div
+                    key={p.id}
+                    className="absolute w-1.5 h-1.5 rounded-full bg-cyan-300 -translate-x-0.5 -translate-y-0.5"
+                    style={{ left: toMiniX(p.x), top: toMiniY(p.y) }}
+                  />
+                ))}
+              <div
+                className="absolute w-2 h-2 rounded-full bg-emerald-400 border border-white -translate-x-1 -translate-y-1"
+                style={{ left: toMiniX(self.x), top: toMiniY(self.y) }}
+              />
+            </div>
+          </div>
+
+          {/* Utility Buttons Cluster (including Jobs [J] & Dressroom [F]) */}
+          <div className="flex flex-wrap justify-end items-center gap-1 sm:gap-1.5 max-w-[144px] sm:max-w-none">
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="สายอาชีพและดวงจิต (J)"
+              title="สายอาชีพและดวงจิต [J]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleModal('jobs');
+              }}
+              className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
+                activeModal === 'jobs'
+                  ? 'bg-amber-600 border-amber-300 text-stone-950'
+                  : 'bg-[#141722]/90 border-[#8c6a36]/65 text-amber-200 hover:bg-stone-800'
+              }`}
+            >
+              <Crown className="w-4 h-4" />
+              {hasJobOrSpiritAlert && (
+                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-400 text-stone-950 text-[9px] font-bold flex items-center justify-center">
+                  !
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="ห้องลองชุดแฟชั่น (F)"
+              title="ห้องลองชุดแฟชั่น [F]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleModal('dressroom');
+              }}
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
+                activeModal === 'dressroom'
+                  ? 'bg-amber-600 border-amber-300 text-stone-950'
+                  : 'bg-[#141722]/90 border-[#8c6a36]/65 text-pink-200 hover:bg-stone-800'
+              }`}
+            >
+              <Shirt className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="สถานะตัวละคร (C)"
+              title="สถานะตัวละคร [C]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleModal('status');
+              }}
+              className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
+                activeModal === 'status'
+                  ? 'bg-amber-600 border-amber-300 text-stone-950'
+                  : 'bg-[#141722]/90 border-[#8c6a36]/65 text-amber-100 hover:bg-stone-800'
+              }`}
+            >
+              <Shield className="w-4 h-4" />
+              {self.statPoints > 0 && (
+                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-400 text-stone-950 text-[9px] font-bold flex items-center justify-center">
+                  !
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="กระเป๋าสัมภาระ (I)"
+              title="กระเป๋าสัมภาระ [I]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleModal('inventory');
+              }}
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
+                activeModal === 'inventory'
+                  ? 'bg-amber-600 border-amber-300 text-stone-950'
+                  : 'bg-[#141722]/90 border-[#8c6a36]/65 text-amber-100 hover:bg-stone-800'
+              }`}
+            >
+              <Backpack className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="ภารกิจ (Q)"
+              title="ภารกิจ [Q]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleModal('quests');
+              }}
+              className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
+                activeModal === 'quests'
+                  ? 'bg-amber-600 border-amber-300 text-stone-950'
+                  : 'bg-[#141722]/90 border-[#8c6a36]/65 text-amber-100 hover:bg-stone-800'
+              }`}
+            >
+              <BookOpen className="w-4 h-4" />
+              {completedQuestsCount > 0 && (
+                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-emerald-400 text-stone-950 text-[9px] font-bold flex items-center justify-center">
+                  {completedQuestsCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={muted ? 'เปิดเสียง (M)' : 'ปิดเสียง (M)'}
+              title="เปิด/ปิดเสียง [M]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleMute();
+              }}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-md bg-[#141722]/90 border border-[#8c6a36]/65 text-amber-100 hover:bg-stone-800 flex items-center justify-center cursor-pointer transition-colors"
+            >
+              {muted ? <VolumeX className="w-4 h-4 text-stone-400" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="หยุดเกม (Esc)"
+              title="หยุดเกม [Esc]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onPause();
+              }}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-md bg-[#141722]/90 border border-[#8c6a36]/65 text-amber-100 hover:bg-stone-800 flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <Pause className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* BOTTOM ROW: Left Compact Chat + Center Skill/Item Hotbar */}
+      <div className="flex items-end justify-between gap-2 sm:gap-4">
+        {/* Bottom-Left Chat Box */}
+        <div className="pointer-events-auto hidden md:flex flex-col w-[280px] bg-[#12151f]/88 border border-[#8c6a36]/50 rounded-lg overflow-hidden shadow-lg">
+          <div
+            ref={chatLogRef}
+            className="h-[100px] overflow-y-auto px-2.5 py-2 space-y-1 text-xs rpg-scroll"
+          >
+            {chatMessages.map((msg) => (
+              <div key={msg.id} className="leading-snug break-words">
+                {msg.channel === 'system' ? (
+                  <span className="text-amber-300">{msg.text}</span>
+                ) : (
+                  <>
+                    <span className={msg.channel === 'world' ? 'text-sky-300 font-semibold' : 'text-emerald-300 font-semibold'}>
+                      [{msg.channel === 'world' ? 'โลก' : 'แมพ'}] {msg.sender}:{' '}
+                    </span>
+                    <span className="text-stone-100">{msg.text}</span>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+          <form onSubmit={handleChatSubmit} className="flex items-center border-t border-stone-800 bg-[#0c0f17]">
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => setChatChannel((c) => (c === 'world' ? 'map' : 'world'))}
+              className="px-2 py-1.5 text-[11px] font-semibold text-amber-300 hover:text-amber-200 border-r border-stone-800 cursor-pointer shrink-0"
+            >
+              {chatChannel === 'world' ? 'โลก' : 'แมพ'}
+            </button>
+            <input
+              ref={chatInputRef}
+              type="text"
+              value={chatText}
+              onChange={(e) => setChatText(e.target.value)}
+              placeholder="พิมพ์แชท... (Enter)"
+              className="flex-1 bg-transparent px-2.5 py-1.5 text-xs text-stone-100 focus:outline-none"
+            />
+          </form>
+        </div>
+
+        {/* Bottom-Center Contextual Prompt + 5-Skill + 3-Item Hotbar */}
+        <div className="pointer-events-auto mx-auto md:mx-0 flex flex-col items-center gap-1.5">
+          {interactLabel && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onInteractOrPickup();
+              }}
+              className="px-4 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs shadow-lg cursor-pointer transition-colors"
+            >
+              {interactLabel}
+            </button>
+          )}
+
+          <div className="flex items-center gap-0.5 sm:gap-1.5 bg-[#141722]/92 border border-[#8c6a36]/70 rounded-lg p-1 sm:p-1.5 shadow-xl max-w-full overflow-x-auto">
+            {/* Basic Attack */}
+            <button
+              type="button"
+              tabIndex={-1}
+              title="โจมตีปกติ [Space]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onBasicAttack();
+              }}
+              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-stone-600 flex flex-col items-center justify-center cursor-pointer transition-colors shrink-0"
+            >
+              <span className="text-[9px] sm:text-[10px] font-bold text-amber-200">โจมตี</span>
+              <span className="text-[8px] sm:text-[9px] font-mono-num text-stone-400">[SPC]</span>
+            </button>
+
+            {/* Up to 5 Job Skills (1..5) */}
+            {cls.skills.slice(0, 5).map((skill, idx) => {
+              const readyAt = self.skillCooldowns[skill.id] ?? 0;
+              const cdRemaining = Math.max(0, readyAt - nowTick);
+              const onCd = cdRemaining > 0;
+              const notEnoughMp = self.mp < skill.mpCost;
+
+              return (
+                <button
+                  key={skill.id}
+                  type="button"
+                  tabIndex={-1}
+                  title={`${skill.name} (MP ${skill.mpCost})${skill.isSpiritSkill ? ' [ทักษะแห่งจิต]' : ''} — ${skill.description}`}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onTriggerSkill(idx);
+                  }}
+                  className={`relative w-9 h-10 sm:w-11 sm:h-11 rounded-md border flex flex-col items-center justify-center overflow-hidden cursor-pointer transition-colors shrink-0 ${
+                    notEnoughMp
+                      ? 'bg-stone-900/70 border-stone-700 opacity-65'
+                      : skill.isSpiritSkill
+                        ? 'bg-[#1a1524] hover:bg-[#231b32] border-amber-400'
+                        : 'bg-stone-900 hover:bg-stone-800 border-amber-700/80'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-sm mb-0.5"
+                    style={{ backgroundColor: skill.color }}
+                  />
+                  <span className="text-[8px] sm:text-[9px] font-semibold text-stone-100 truncate max-w-[32px] sm:max-w-[40px] leading-tight">
+                    {skill.name}
+                  </span>
+                  <span className="text-[7px] sm:text-[8px] font-mono-num text-sky-300">
+                    {skill.mpCost}
+                  </span>
+                  <span className="absolute top-0.5 left-0.5 text-[8px] sm:text-[9px] font-mono-num font-bold text-amber-300">
+                    {idx + 1}
+                  </span>
+                  {skill.isSpiritSkill && (
+                    <span className="absolute top-0.5 right-0.5 text-[8px] text-amber-300">★</span>
+                  )}
+                  {onCd && (
+                    <div className="absolute inset-0 bg-stone-950/80 flex items-center justify-center text-[11px] font-mono-num font-bold text-amber-300">
+                      {(cdRemaining / 1000).toFixed(1)}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+
+            {/* Slot 6: HP Potion */}
+            <button
+              type="button"
+              tabIndex={-1}
+              title={ITEMS.pot_hp_small.description}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onUseQuickItem('pot_hp');
+              }}
+              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-red-800/70 flex flex-col items-center justify-center cursor-pointer shrink-0"
+            >
+              <span className="text-[8px] sm:text-[10px] font-bold text-red-300">HP</span>
+              <span className="text-[10px] sm:text-[11px] font-mono-num font-bold text-stone-100">x{hpPotCount}</span>
+              <span className="absolute top-0.5 left-0.5 text-[8px] sm:text-[9px] font-mono-num font-bold text-amber-300">6</span>
+            </button>
+
+            {/* Slot 7: MP Potion */}
+            <button
+              type="button"
+              tabIndex={-1}
+              title={ITEMS.pot_mp_small.description}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onUseQuickItem('pot_mp');
+              }}
+              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-blue-800/70 flex flex-col items-center justify-center cursor-pointer shrink-0"
+            >
+              <span className="text-[8px] sm:text-[10px] font-bold text-sky-300">MP</span>
+              <span className="text-[10px] sm:text-[11px] font-mono-num font-bold text-stone-100">x{mpPotCount}</span>
+              <span className="absolute top-0.5 left-0.5 text-[8px] sm:text-[9px] font-mono-num font-bold text-amber-300">7</span>
+            </button>
+
+            {/* Slot 8: Town Return Scroll */}
+            <button
+              type="button"
+              tabIndex={-1}
+              title={ITEMS.scroll_town.description}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onUseQuickItem('scroll_town');
+              }}
+              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-sky-700/70 flex flex-col items-center justify-center cursor-pointer shrink-0"
+            >
+              <span className="text-[8px] sm:text-[9px] font-bold text-cyan-200 leading-none mt-1">วาร์ป</span>
+              <span className="text-[10px] sm:text-[11px] font-mono-num font-bold text-stone-100">x{scrollCount}</span>
+              <span className="absolute top-0.5 left-0.5 text-[8px] sm:text-[9px] font-mono-num font-bold text-amber-300">8</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="hidden md:block w-[120px]" />
+      </div>
+    </div>
+  );
+};
