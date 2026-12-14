@@ -1,10 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Backpack, BookOpen, Crown, Globe, Library, Pause, Shield, Shirt, Skull, Swords, Volume2, VolumeX } from 'lucide-react';
-import { CLASSES, JOB_ORDER, JOBS, ITEMS, MAPS, MONSTERS, NPCS } from '../shared/gameData';
-import { canAdvanceJob, canDrawSpirit, ELEMENT_OPTIONS } from '../shared/rules';
+import {
+  Backpack,
+  BookOpen,
+  Crown,
+  Globe,
+  Hammer,
+  Library,
+  Pause,
+  Shield,
+  Shirt,
+  Skull,
+  Sparkles,
+  Swords,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { CLASSES, JOB_ORDER, JOBS, MAPS, MONSTERS, NPCS } from '../shared/gameData';
+import { canAdvanceJob, canDrawSpirit, ELEMENT_OPTIONS, getItemDef } from '../shared/rules';
 import type {
   BossStatusEntry,
   ChatMessage,
+  GatheringNodeEntity,
   LootDrop,
   MonsterEntity,
   PlayerState,
@@ -13,13 +29,24 @@ import type {
 } from '../shared/types';
 import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
 
-export type HudModalId = 'status' | 'inventory' | 'quests' | 'jobs' | 'dressroom' | 'wiki' | 'bosses' | 'worldmap';
+export type HudModalId =
+  | 'status'
+  | 'inventory'
+  | 'quests'
+  | 'jobs'
+  | 'dressroom'
+  | 'wiki'
+  | 'bosses'
+  | 'worldmap'
+  | 'professions'
+  | 'systems';
 
 interface GameHUDProps {
   self: PlayerState;
   players: PublicPlayer[];
   monsters: MonsterEntity[];
   loot: LootDrop[];
+  gatheringNodes?: GatheringNodeEntity[];
   onlineCount: number;
   bossStatuses?: BossStatusEntry[];
   selectedMonster: MonsterEntity | null;
@@ -44,6 +71,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   players,
   monsters,
   loot,
+  gatheringNodes = [],
   onlineCount,
   bossStatuses = [],
   selectedMonster,
@@ -110,10 +138,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   );
   const nearPortal = mapDef.portals.find((p) => Math.hypot(p.x - self.x, p.y - self.y) <= p.radius + 30);
   const nearLoot = loot.find((l) => Math.hypot(l.x - self.x, l.y - self.y) <= 75);
+  const nearNode = gatheringNodes.find((n) => n.alive && Math.hypot(n.x - self.x, n.y - self.y) <= 125);
 
   let interactLabel = '';
   if (nearLoot) {
     interactLabel = nearLoot.gold > 0 ? `เก็บ ${nearLoot.gold} G [E]` : `เก็บของ [E]`;
+  } else if (nearNode) {
+    interactLabel = `เก็บเกี่ยว ${nearNode.label} [E]`;
   } else if (nearNpc) {
     interactLabel = `คุยกับ ${nearNpc.name} [E]`;
   } else if (nearPortal) {
@@ -168,6 +199,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               classId={self.classId}
               fashion={self.fashion}
               weaponPlus={self.equipped.weapon?.plusLevel ?? 0}
+              rebirthCount={self.rebirthCount ?? 0}
               width={44}
               height={44}
               scale={0.76}
@@ -175,7 +207,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
           <div className="min-w-[136px] sm:min-w-[195px] space-y-1">
             <div className="flex items-center justify-between gap-1.5 text-xs">
-              <span className="font-bold text-amber-100 truncate">{self.name}</span>
+              <div className="flex items-center gap-1 min-w-0">
+                {(self.rebirthCount ?? 0) > 0 && (
+                  <span
+                    className={`px-1 py-0.2 rounded text-[9px] font-bold shrink-0 ${
+                      (self.rebirthCount ?? 0) >= 6
+                        ? 'bg-red-600/80 text-white'
+                        : 'bg-sky-500/80 text-stone-950'
+                    }`}
+                  >
+                    ★{self.rebirthCount}
+                  </span>
+                )}
+                <span className="font-bold text-amber-100 truncate">{self.name}</span>
+              </div>
               <span className="font-mono-num font-bold text-amber-400 shrink-0">
                 Lv.{self.level} {cls.name}
               </span>
@@ -253,6 +298,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </button>
               )}
             </div>
+            {self.activePet && (
+              <div className="flex items-center justify-between gap-1 text-[10px] text-pink-200 border-t border-stone-800/80 pt-0.5">
+                <span className="truncate">
+                  คู่หู: {self.activePet.name} Lv.{self.activePet.level}
+                </span>
+                <span className="font-mono-num text-pink-300/85 shrink-0">{self.activePet.line}</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -375,6 +428,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   style={{ left: toMiniX(n.x), top: toMiniY(n.y) }}
                 />
               ))}
+              {gatheringNodes
+                .filter((n) => n.alive)
+                .map((n) => (
+                  <div
+                    key={n.uid}
+                    className="absolute w-1.5 h-1.5 rounded-full bg-emerald-300 -translate-x-0.5 -translate-y-0.5"
+                    style={{ left: toMiniX(n.x), top: toMiniY(n.y) }}
+                  />
+                ))}
               {monsters
                 .filter((m) => m.alive)
                 .map((m) => (
@@ -548,6 +610,42 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               }`}
             >
               <Globe className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="การงานและคราฟต์ (P)"
+              title="การงาน 20 สาย & คราฟต์ 676 สูตร [P]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleModal('professions');
+              }}
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
+                activeModal === 'professions'
+                  ? 'bg-emerald-500 border-emerald-200 text-stone-950'
+                  : 'bg-[#141722]/90 border-emerald-700/65 text-emerald-300 hover:bg-stone-800'
+              }`}
+            >
+              <Hammer className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="เสริมแกร่ง คู่หู และแลกของ (U)"
+              title="ยกระดับ ฟิวชัน จุติ มณีวิญญาณ คู่หู สัตว์ขี่ & แลกของ [U]"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleModal('systems');
+              }}
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
+                activeModal === 'systems'
+                  ? 'bg-fuchsia-500 border-fuchsia-200 text-stone-950'
+                  : 'bg-[#141722]/90 border-fuchsia-700/65 text-fuchsia-300 hover:bg-stone-800'
+              }`}
+            >
+              <Sparkles className="w-4 h-4" />
             </button>
 
             <button
@@ -752,7 +850,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <button
               type="button"
               tabIndex={-1}
-              title={ITEMS.pot_hp_small.description}
+              title={getItemDef('pot_hp_small')?.description ?? 'น้ำยาฟื้นพลัง HP'}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onUseQuickItem('pot_hp');
@@ -768,7 +866,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <button
               type="button"
               tabIndex={-1}
-              title={ITEMS.pot_mp_small.description}
+              title={getItemDef('pot_mp_small')?.description ?? 'น้ำยามานา MP'}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onUseQuickItem('pot_mp');
@@ -784,7 +882,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <button
               type="button"
               tabIndex={-1}
-              title={ITEMS.scroll_town.description}
+              title={getItemDef('scroll_town')?.description ?? 'หินวาร์ปกลับเมือง'}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onUseQuickItem('scroll_town');

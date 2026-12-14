@@ -2,22 +2,43 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyExpAndLevelUp,
+  applyPetExp,
+  attemptGearEnhance,
+  attemptGearRebirth,
   attemptUpgrade,
   calculateDamage,
   calculateDerivedStats,
   calculateSpiritBonuses,
   canAdvanceJob,
   canDrawSpirit,
+  canEquipItemForJob,
   createStarterPlayer,
+  executeCharacterRebirth,
   expRequiredForLevel,
+  getCharacterRebirthCheck,
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
   getElementMultiplier,
+  getGatherItemsForNode,
+  getItemDef,
+  getPetBonusSummary,
   inferSkillElement,
   resolveMapPosition,
+  rollFusionOptions,
 } from './rules';
+import { getRandomRebirthGearIds } from './itemResolver';
+import {
+  ASURA_EXCHANGE_OFFERS,
+  CHARACTER_REBIRTH_BONUS_PER_ROUND,
+  CHARACTER_REBIRTH_MAX,
+  MOUNT_EVOLUTION_TIERS,
+  REBIRTH_OFFERINGS,
+  REBIRTH_RACE_SEALS,
+} from './asuraSystemsData';
 import { JOBS, JOB_ORDER, MAP_ORDER, MAPS, MONSTERS } from './gameData';
+import { ASURA_PETS } from './petsData';
+import { ASURA_CRAFT_RECIPES, ASURA_PROFESSIONS } from './professionsData';
 import { ASURA_WIKI_MONSTERS_DATA } from './asuraBossesData';
 import {
   getPlayableMapForWikiMap,
@@ -101,24 +122,45 @@ test('derived stats reflect job attributes, spirit bonuses, mount speed, and +N 
   assert.ok(spiritDerived.moveSpeed > upgradedDerived.moveSpeed);
 });
 
-test('job advancement validates race, level gates (Lv.11 / Lv.41), and dual-path prerequisites', () => {
+test('job advancement validates race, level gates (Lv.21 T1 / Lv.41 T2), and dual-path prerequisites', () => {
   const human = createStarterPlayer('h1', 'คาเดท', 'cadet');
-  // Too low level for fighter
+  // Too low level for T1 (Lv.1, Lv.11, Lv.20 must fail for Fighter/Ranger/Caster)
   assert.equal(canAdvanceJob(human, 'fighter').ok, false);
+  assert.equal(canAdvanceJob(human, 'ranger').ok, false);
+  assert.equal(canAdvanceJob(human, 'caster').ok, false);
+  human.level = 11;
+  assert.equal(canAdvanceJob(human, 'fighter').ok, false);
+  human.level = 20;
+  assert.equal(canAdvanceJob(human, 'fighter').ok, false);
+  assert.equal(canAdvanceJob(human, 'ranger').ok, false);
+  assert.equal(canAdvanceJob(human, 'caster').ok, false);
   // Cannot switch to asura job
   assert.equal(canAdvanceJob(human, 'warrior').ok, false);
 
-  human.level = 11;
+  // T1 unlocks at Lv.21
+  human.level = 21;
   assert.equal(canAdvanceJob(human, 'fighter').ok, true);
+  assert.equal(canAdvanceJob(human, 'ranger').ok, true);
+  assert.equal(canAdvanceJob(human, 'caster').ok, true);
   human.unlockedJobs.push('fighter');
   human.classId = 'fighter';
 
-  // Berserker requires Lv.41
+  // Asura T1 (Warrior / Magician) also requires Lv.21
+  const asura = createStarterPlayer('a1', 'อสุรา', 'apprentice');
+  asura.level = 20;
+  assert.equal(canAdvanceJob(asura, 'warrior').ok, false);
+  assert.equal(canAdvanceJob(asura, 'magician').ok, false);
+  asura.level = 21;
+  assert.equal(canAdvanceJob(asura, 'warrior').ok, true);
+  assert.equal(canAdvanceJob(asura, 'magician').ok, true);
+
+  // Berserker (T2) requires Lv.41
+  human.level = 40;
   assert.equal(canAdvanceJob(human, 'berserker').ok, false);
   human.level = 41;
   assert.equal(canAdvanceJob(human, 'berserker').ok, true);
 
-  // Centurion requires BOTH fighter AND ranger
+  // Centurion (T2) requires BOTH fighter AND ranger
   assert.equal(canAdvanceJob(human, 'centurion').ok, false);
   human.unlockedJobs.push('ranger');
   assert.equal(canAdvanceJob(human, 'centurion').ok, true);
@@ -228,7 +270,14 @@ test('Asura Wiki catalogs are populated across jobs, fashion, monsters, maps, it
   assert.equal(WIKI_MONSTERS.length, 387);
   assert.equal(WIKI_MAPS.length, 250);
   assert.equal(WIKI_BUFFS.length, 547);
-  assert.equal(WIKI_ITEMS.length, 501);
+  assert.ok(WIKI_ITEMS.length >= 4700);
+  const categories = new Set(WIKI_ITEMS.map((it) => it.category));
+  for (const expectedCat of ['อาวุธ', 'เกราะ', 'เครื่องประดับ', 'แฟชั่น', 'ปีก', 'สัตว์ขี่', 'ของใช้', 'ของทั่วไป']) {
+    assert.ok(categories.has(expectedCat), `Missing item category ${expectedCat}`);
+  }
+  assert.equal(ASURA_PROFESSIONS.length, 20);
+  assert.equal(ASURA_CRAFT_RECIPES.length, 676);
+  assert.equal(ASURA_PETS.length, 21);
 });
 
 test('resolveMapPosition pushes entities out of obstacles and stays in bounds', () => {
@@ -291,11 +340,65 @@ test('all 7 maps and all 48 Asura Wiki bosses/minibosses/monsters are spawned in
   }
 });
 
-test('Asura World Map & 250-map directory are fully populated and route to playable regions', () => {
+test('Asura World Map & 250-map directory are fully populated, playable, and 100% connected from town', () => {
   assert.equal(WORLD_MAP_CELLS.length, 236);
   assert.equal(WORLD_MAP_ROUTES.length, 52);
   assert.equal(WIKI_MAP_DIRECTORY.length, 250);
   assert.ok(WORLD_ZONES.length >= 45);
+
+  const allMapIds = Object.keys(MAPS);
+  assert.equal(allMapIds.length, 257);
+  for (const dir of WIKI_MAP_DIRECTORY) {
+    assert.ok(MAPS[dir.slug], `Missing playable map for ${dir.slug}`);
+  }
+
+  // BFS from town must reach every single map
+  const visited = new Set<string>(['town']);
+  const queue = ['town'];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const pt of MAPS[cur].portals) {
+      assert.ok(MAPS[pt.targetMap], `Portal ${pt.id} targets missing map ${pt.targetMap}`);
+      if (!visited.has(pt.targetMap)) {
+        visited.add(pt.targetMap);
+        queue.push(pt.targetMap);
+      }
+    }
+  }
+  assert.equal(visited.size, allMapIds.length);
+
+  // Portals on each map are separated and arrival positions are clear of obstacles & portal bounce-backs
+  for (const mapId of allMapIds) {
+    const map = MAPS[mapId];
+    for (let i = 0; i < map.portals.length; i += 1) {
+      const a = map.portals[i];
+      for (let j = i + 1; j < map.portals.length; j += 1) {
+        const b = map.portals[j];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        assert.ok(dist >= 70, `Portals ${a.id} and ${b.id} overlap on ${mapId} (dist=${dist})`);
+      }
+
+      const resolved = resolveMapPosition(a.targetMap, a.targetX, a.targetY, 18);
+      assert.equal(
+        resolved.x,
+        a.targetX,
+        `Arrival X on ${a.targetMap} from ${mapId} overlaps obstacle/bounds`,
+      );
+      assert.equal(
+        resolved.y,
+        a.targetY,
+        `Arrival Y on ${a.targetMap} from ${mapId} overlaps obstacle/bounds`,
+      );
+
+      for (const destPt of MAPS[a.targetMap].portals) {
+        const bounceDist = Math.hypot(a.targetX - destPt.x, a.targetY - destPt.y);
+        assert.ok(
+          bounceDist >= 70,
+          `Arrival from ${mapId} to ${a.targetMap} too close to portal ${destPt.id} (dist=${bounceDist})`,
+        );
+      }
+    }
+  }
 
   assert.equal(getPlayableMapForWikiMap('southern_fort/town', 7, null, true), 'town');
   assert.equal(getPlayableMapForWikiMap('southern_shire/field01', 2, 1, false), 'meadow');
@@ -304,3 +407,166 @@ test('Asura World Map & 250-map directory are fully populated and route to playa
   assert.equal(getPlayableMapForWikiMap('ice_cave/field01', 9, 55, false), 'snowfield');
   assert.equal(getPlayableMapForWikiMap('magma_dungeon/field01', 14, 70, false), 'volcano');
 });
+
+test('getItemDef resolves wiki items, professions gathering works, and Asura systems grant real stats', () => {
+  const alex = getItemDef('wiki_2210');
+  assert.ok(alex);
+  assert.ok(alex.name.length > 0);
+
+  const box = getItemDef('wiki_40056');
+  assert.ok(box);
+  assert.equal(box.isMysteryBox, true);
+
+  const petItem = getItemDef(`wiki_${ASURA_PETS[0].id}`);
+  assert.ok(petItem);
+  assert.equal(petItem.petId, ASURA_PETS[0].id);
+
+  // All 5 map-node gathering professions return Lv.1 starter items
+  for (const profId of [9002, 9003, 9005, 9006, 9007]) {
+    const items = getGatherItemsForNode(profId, 1);
+    assert.ok(items.length > 0, `No Lv.1 gather items for profession ${profId}`);
+  }
+
+  // Enhance Tier progression
+  const stepUp = attemptGearEnhance(0, 0, () => 0.01);
+  assert.equal(stepUp.success, true);
+  assert.equal(stepUp.newTier, 0);
+  assert.equal(stepUp.newStep, 1);
+
+  const promoteUp = attemptGearEnhance(0, 9, () => 0.01);
+  assert.equal(promoteUp.success, true);
+  assert.equal(promoteUp.promoted, true);
+  assert.equal(promoteUp.newTier, 1);
+  assert.equal(promoteUp.newStep, 0);
+
+  // Fusion rolls 2-3 options
+  const fusion = rollFusionOptions(() => 0.1);
+  assert.ok(fusion.length >= 2 && fusion.length <= 3);
+
+  // Rebirth tablet progression
+  const reb = attemptGearRebirth(0, 'wiki_9994', () => 0.0);
+  assert.equal(reb.success, true);
+  assert.equal(reb.newRebirth, 1);
+
+  // Companion pet stats + mount evolution scaling
+  const p = createStarterPlayer('sys_1', 'อสุรินทร์', 'fighter');
+  const baseDerived = calculateDerivedStats(p.baseStats, 10, p.equipped, 'fighter', false, [], 'human', p.fashion, null, 0);
+  const pet = {
+    petId: ASURA_PETS[0].id,
+    name: ASURA_PETS[0].name,
+    line: ASURA_PETS[0].line,
+    imgUrl: ASURA_PETS[0].imgUrl,
+    level: 21,
+    exp: 0,
+    hunger: 80,
+  };
+  applyPetExp(pet, 10);
+  const petBonus = getPetBonusSummary(pet);
+  assert.ok(petBonus.atk > 0 && petBonus.maxHp > 0);
+  const withMountRank0 = calculateDerivedStats(
+    p.baseStats,
+    10,
+    p.equipped,
+    'fighter',
+    false,
+    [],
+    'human',
+    { ...p.fashion, mountId: 62006 },
+    pet,
+    0,
+  );
+  const withPetAndMount = calculateDerivedStats(
+    p.baseStats,
+    10,
+    p.equipped,
+    'fighter',
+    false,
+    [],
+    'human',
+    { ...p.fashion, mountId: 62006 },
+    pet,
+    2,
+  );
+  assert.ok(withPetAndMount.atk > baseDerived.atk);
+  assert.ok(withPetAndMount.moveSpeed > baseDerived.moveSpeed);
+  assert.ok(withPetAndMount.moveSpeed > withMountRank0.moveSpeed);
+  assert.equal(MOUNT_EVOLUTION_TIERS.length, 4);
+  assert.ok(ASURA_EXCHANGE_OFFERS.length >= 10);
+});
+
+test('Character Rebirth enforces Lv.99, quest/billa paths, +33 permanent stats, EXP penalty, and rebirth gear gating', () => {
+  const hero = createStarterPlayer('rb_1', 'ราชันย์', 'berserker');
+  hero.level = 98;
+  hero.gold = 100_000_000;
+  hero.collectedSpirits = ['cadet', 'fighter', 'berserker'];
+  hero.professions![9002].level = 5;
+  hero.mountRank = 3;
+
+  // Fails below Lv.99
+  assert.equal(getCharacterRebirthCheck(hero, 'billa').ok, false);
+  assert.equal(getCharacterRebirthCheck(hero, 'quest').ok, false);
+
+  // At Lv.99, quest fails without offerings, billa succeeds
+  hero.level = 99;
+  assert.equal(getCharacterRebirthCheck(hero, 'quest').ok, false);
+  assert.equal(getCharacterRebirthCheck(hero, 'billa').ok, true);
+
+  // Give all 6 offerings + human seal and execute round 1 via quest path
+  for (const off of REBIRTH_OFFERINGS) {
+    hero.inventory.push({ uid: `off_${off.itemId}`, itemId: off.itemId, quantity: 1, plusLevel: 0 });
+  }
+  const sealId = REBIRTH_RACE_SEALS.human.itemId;
+  hero.inventory.push({ uid: 'off_seal', itemId: sealId, quantity: 1, plusLevel: 0 });
+  assert.equal(getCharacterRebirthCheck(hero, 'quest').ok, true);
+
+  const r1 = executeCharacterRebirth(hero, 'quest');
+  assert.equal(r1.ok, true);
+  assert.equal(r1.newRebirth, 1);
+  assert.equal(hero.rebirthCount, 1);
+  assert.equal(hero.level, 1);
+  assert.equal(hero.classId, 'cadet');
+  assert.equal(hero.statPoints, 3 + CHARACTER_REBIRTH_BONUS_PER_ROUND);
+  // Preserves unlocked jobs, spirits, professions, mountRank
+  assert.ok(hero.unlockedJobs.includes('berserker'));
+  assert.deepEqual(hero.collectedSpirits, ['cadet', 'fighter', 'berserker']);
+  assert.equal(hero.professions![9002].level, 5);
+  assert.equal(hero.mountRank, 3);
+  // Consumed offerings
+  for (const off of REBIRTH_OFFERINGS) {
+    assert.equal(hero.inventory.some((i) => i.itemId === off.itemId), false);
+  }
+  assert.equal(hero.inventory.some((i) => i.itemId === sealId), false);
+
+  // Advance through rebirth 2..6 via billa fast-track and verify cap at 6
+  for (let round = 2; round <= CHARACTER_REBIRTH_MAX; round += 1) {
+    hero.level = 99;
+    const res = executeCharacterRebirth(hero, 'billa');
+    assert.equal(res.ok, true);
+    assert.equal(res.newRebirth, round);
+    assert.equal(hero.statPoints, 3 + round * CHARACTER_REBIRTH_BONUS_PER_ROUND);
+  }
+  hero.level = 99;
+  assert.equal(getCharacterRebirthCheck(hero, 'billa').ok, false);
+
+  // EXP penalty (-5% per rebirth => 0.70x at Rebirth 6)
+  const fresh = createStarterPlayer('exp_0', 'ใหม่', 'cadet');
+  const reborn6 = createStarterPlayer('exp_6', 'เทพ', 'cadet');
+  reborn6.rebirthCount = 6;
+  applyExpAndLevelUp(fresh, 100);
+  applyExpAndLevelUp(reborn6, 100);
+  assert.equal(fresh.exp, 100);
+  assert.equal(reborn6.exp, 70);
+
+  // Rebirth equipment gate checks requiredRebirth
+  const r6GearIds = getRandomRebirthGearIds(6, 3);
+  assert.ok(r6GearIds.length > 0);
+  const r6Def = getItemDef(r6GearIds[0]);
+  assert.ok(r6Def);
+  assert.ok((r6Def.requiredRebirth ?? 0) >= 1);
+  const reqN = r6Def.requiredRebirth!;
+  const targetJob = r6Def.allowedClasses?.[0] ?? 'berserker';
+  assert.equal(canEquipItemForJob(r6Def, targetJob, Math.max(0, reqN - 1)), false);
+  assert.equal(canEquipItemForJob(r6Def, targetJob, reqN), true);
+});
+
+

@@ -1,5 +1,22 @@
 import React, { useMemo, useState } from 'react';
-import { BookMarked, ChevronLeft, ChevronRight, Flame, Globe, Hammer, MapPin, Package, Search, Skull, X } from 'lucide-react';
+import {
+  BookMarked,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  Globe,
+  Hammer,
+  Heart,
+  MapPin,
+  Package,
+  Search,
+  Skull,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { ASURA_PETS } from '../shared/petsData';
+import { ASURA_CRAFT_RECIPES, ASURA_PROFESSIONS } from '../shared/professionsData';
+import { getItemDef } from '../shared/rules';
 import {
   DEBIUM_UPGRADE_TABLE,
   WIKI_BUFFS,
@@ -13,7 +30,7 @@ interface WikiModalProps {
   onOpenWorldMap?: (slug?: string) => void;
 }
 
-type WikiTab = 'monsters' | 'maps' | 'items' | 'buffs' | 'debium';
+type WikiTab = 'monsters' | 'maps' | 'items' | 'professions' | 'pets' | 'buffs' | 'debium';
 
 const PAGE_SIZE = 36;
 
@@ -22,6 +39,7 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
   const [search, setSearch] = useState('');
   const [rankFilter, setRankFilter] = useState<string>('all');
   const [itemCatFilter, setItemCatFilter] = useState<string>('all');
+  const [profFilter, setProfFilter] = useState<string>('all');
   const [page, setPage] = useState(0);
 
   const itemCategories = useMemo(() => {
@@ -67,10 +85,47 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
       return (
         it.name.toLowerCase().includes(q) ||
         it.itemType.toLowerCase().includes(q) ||
+        it.category.toLowerCase().includes(q) ||
+        (it.jobs ?? '').toLowerCase().includes(q) ||
         String(it.id).includes(q)
       );
     });
   }, [itemCatFilter, search]);
+
+  const profMap = useMemo(() => {
+    const m = new Map<number, (typeof ASURA_PROFESSIONS)[number]>();
+    for (const p of ASURA_PROFESSIONS) m.set(p.id, p);
+    return m;
+  }, []);
+
+  const filteredRecipes = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return ASURA_CRAFT_RECIPES.filter((r) => {
+      if (profFilter !== 'all' && String(r.profId) !== profFilter) return false;
+      if (!q) return true;
+      const outName = getItemDef(`wiki_${r.outputKey}`)?.name?.toLowerCase() ?? '';
+      const profName = profMap.get(r.profId)?.name?.toLowerCase() ?? '';
+      return (
+        outName.includes(q) ||
+        profName.includes(q) ||
+        r.outputKey.toLowerCase().includes(q) ||
+        String(r.id).includes(q)
+      );
+    });
+  }, [profFilter, profMap, search]);
+
+  const filteredPets = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return ASURA_PETS;
+    return ASURA_PETS.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.line.toLowerCase().includes(q) ||
+        p.source.toLowerCase().includes(q) ||
+        p.food.toLowerCase().includes(q) ||
+        String(p.id).includes(q),
+    );
+  }, [search]);
 
   const filteredBuffs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -90,9 +145,13 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
         ? filteredMaps.length
         : tab === 'items'
           ? filteredItems.length
-          : tab === 'buffs'
-            ? filteredBuffs.length
-            : DEBIUM_UPGRADE_TABLE.length;
+          : tab === 'professions'
+            ? filteredRecipes.length
+            : tab === 'pets'
+              ? filteredPets.length
+              : tab === 'buffs'
+                ? filteredBuffs.length
+                : DEBIUM_UPGRADE_TABLE.length;
 
   const totalPages = Math.max(1, Math.ceil(activeListCount / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
@@ -121,7 +180,8 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
             </h2>
             <p className="text-xs text-stone-300">
               เชื่อมต่อฐานข้อมูลจริงจาก Asura Wiki · มอนสเตอร์ {WIKI_MONSTERS.length} · แผนที่ {WIKI_MAP_DIRECTORY.length} · ไอเท็ม{' '}
-              {WIKI_ITEMS.length} · บัฟ {WIKI_BUFFS.length} · ดีเบียม +1 ถึง +16
+              {WIKI_ITEMS.length} · การงาน {ASURA_PROFESSIONS.length} ({ASURA_CRAFT_RECIPES.length} สูตร) · ผอบ {ASURA_PETS.length} · บัฟ{' '}
+              {WIKI_BUFFS.length}
             </p>
           </div>
           <button
@@ -175,6 +235,30 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
             </button>
             <button
               type="button"
+              onClick={() => switchTab('professions')}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold border flex items-center gap-1.5 cursor-pointer ${
+                tab === 'professions'
+                  ? 'bg-sky-500 border-sky-300 text-stone-950'
+                  : 'bg-[#0e1119] border-stone-700 text-stone-300 hover:border-stone-500'
+              }`}
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              การงาน &amp; คราฟต์ ({ASURA_CRAFT_RECIPES.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => switchTab('pets')}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold border flex items-center gap-1.5 cursor-pointer ${
+                tab === 'pets'
+                  ? 'bg-pink-500 border-pink-300 text-stone-950'
+                  : 'bg-[#0e1119] border-stone-700 text-stone-300 hover:border-stone-500'
+              }`}
+            >
+              <Heart className="w-3.5 h-3.5" />
+              คู่หู (ผอบ {ASURA_PETS.length})
+            </button>
+            <button
+              type="button"
               onClick={() => switchTab('buffs')}
               className={`px-3 py-1.5 rounded-md text-xs font-bold border flex items-center gap-1.5 cursor-pointer ${
                 tab === 'buffs'
@@ -183,7 +267,7 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
               }`}
             >
               <Flame className="w-3.5 h-3.5" />
-              บัฟ & ดีบัฟ ({WIKI_BUFFS.length})
+              บัฟ &amp; ดีบัฟ ({WIKI_BUFFS.length})
             </button>
             <button
               type="button"
@@ -249,6 +333,24 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
                   {itemCategories.map((c) => (
                     <option key={c} value={c}>
                       {c === 'all' ? 'ทุกหมวดหมู่' : c}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {tab === 'professions' && (
+                <select
+                  value={profFilter}
+                  onChange={(e) => {
+                    setProfFilter(e.target.value);
+                    setPage(0);
+                  }}
+                  className="px-2.5 py-1.5 rounded-md bg-[#0e1119] border border-stone-700 text-xs text-stone-200 focus:outline-none"
+                >
+                  <option value="all">การงานทั้งหมด ({ASURA_PROFESSIONS.length} สาย)</option>
+                  {ASURA_PROFESSIONS.map((p) => (
+                    <option key={p.id} value={String(p.id)}>
+                      {p.name} (สูงสุด Lv.{p.maxLevel})
                     </option>
                   ))}
                 </select>
@@ -369,26 +471,137 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
           {tab === 'items' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
               {filteredItems.slice(startIdx, endIdx).map((it) => {
-                const displayName = (it.name || it.itemType).replace(/\s*#\d+$/, '');
-                const reqLv = it.level ?? (Number.isFinite(Number(it.jobs)) ? Number(it.jobs) : 0);
+                const reqLv = it.level ?? 0;
                 return (
                   <div
                     key={`${it.category}_${it.id}`}
                     className="p-2.5 rounded-md bg-[#0e1119] border border-stone-800 space-y-1"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-amber-100 truncate">{displayName}</span>
+                      <span className="text-xs font-bold text-amber-100 truncate">{it.name}</span>
                       <span className="text-[10px] font-mono-num text-stone-500 shrink-0">#{it.id}</span>
                     </div>
                     <div className="text-[11px] text-sky-300 truncate">
-                      {it.category} · Lv.{reqLv}
+                      {it.category} · {it.itemType}
                     </div>
                     <div className="text-[10px] text-stone-400 truncate">
-                      {it.weight && it.weight !== '0.0' ? it.weight : 'ไอเทมทั่วไปจาก Asura Wiki'}
+                      Lv.{reqLv} · {it.jobs || 'ทุกอาชีพ'} · น้ำหนัก {it.weight || '—'}
                     </div>
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {tab === 'professions' && (
+            <div className="space-y-4">
+              {safePage === 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2">
+                  {ASURA_PROFESSIONS.map((prof) => {
+                    const selected = profFilter === String(prof.id);
+                    const groupLabel = prof.group === 0 ? 'เก็บเกี่ยว' : prof.group === 1 ? 'แปรรูป' : 'คราฟต์';
+                    return (
+                      <button
+                        key={prof.id}
+                        type="button"
+                        onClick={() => {
+                          setProfFilter(selected ? 'all' : String(prof.id));
+                          setPage(0);
+                        }}
+                        className={`text-left p-2 rounded-md border cursor-pointer transition-colors ${
+                          selected
+                            ? 'bg-sky-900/50 border-sky-400 text-sky-100'
+                            : 'bg-[#0e1119] border-stone-800 hover:border-stone-600 text-stone-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-bold truncate">{prof.name}</span>
+                          <span className="text-[10px] font-mono-num text-amber-300 shrink-0">
+                            Lv.{prof.maxLevel}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-stone-400 truncate">{groupLabel}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {filteredRecipes.slice(startIdx, endIdx).map((r) => {
+                  const outDef = getItemDef(`wiki_${r.outputKey}`);
+                  const prof = profMap.get(r.profId);
+                  return (
+                    <div
+                      key={r.id}
+                      className="p-2.5 rounded-md bg-[#0e1119] border border-stone-800 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-amber-200 truncate">
+                          {outDef?.name ?? `ไอเทม #${r.outputKey}`}
+                        </span>
+                        <span className="text-[10px] font-mono-num text-stone-400 shrink-0">
+                          #{r.id} · {prof?.name ?? r.profId} Lv.{r.reqLevel}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {r.ingredients.map((ing) => {
+                          const ingDef = getItemDef(`wiki_${ing.key}`);
+                          return (
+                            <span
+                              key={ing.key}
+                              className="px-1.5 py-0.5 rounded bg-stone-900 border border-stone-700 text-[10px] text-stone-300"
+                            >
+                              {ingDef?.name ?? `#${ing.key}`} ×{ing.qty}
+                            </span>
+                          );
+                        })}
+                      </div>
+                      <div className="text-[10px] font-mono-num text-stone-400 flex justify-between">
+                        <span>ค่าแรงคราฟต์: {r.fee.toLocaleString()} G</span>
+                        {r.isSecret && <span className="text-amber-400">สูตรลับ</span>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {tab === 'pets' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {filteredPets.slice(startIdx, endIdx).map((pet) => (
+                <div
+                  key={pet.id}
+                  className="flex items-start gap-3 p-2.5 rounded-md bg-[#0e1119] border border-stone-800 hover:border-pink-500/60"
+                >
+                  <div className="w-12 h-12 rounded bg-[#141824] border border-stone-700 flex items-center justify-center shrink-0 overflow-hidden">
+                    <img
+                      src={pet.imgUrl}
+                      alt={pet.name}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                      className="max-w-full max-h-full object-contain"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold text-pink-200 truncate">{pet.name}</span>
+                      <span className="text-[10px] font-mono-num text-stone-500 shrink-0">#{pet.id}</span>
+                    </div>
+                    <div className="text-[11px] font-semibold text-amber-300">{pet.line}</div>
+                    <div className="text-[10px] text-sky-300/90 line-clamp-2" title={pet.source}>
+                      ที่มา: {pet.source}
+                    </div>
+                    <div className="text-[10px] text-stone-400 truncate" title={pet.food}>
+                      อาหาร: {pet.food}
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 

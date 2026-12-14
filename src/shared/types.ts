@@ -30,7 +30,7 @@ export type JobId =
 
 export type ClassId = JobId;
 
-export type MapId =
+export type CoreMapId =
   | 'town'
   | 'meadow'
   | 'forest'
@@ -38,6 +38,8 @@ export type MapId =
   | 'snowfield'
   | 'volcano'
   | 'boss_sanctum';
+
+export type MapId = string;
 
 export type StatKey = 'str' | 'agi' | 'vit' | 'int' | 'dex' | 'luk';
 
@@ -159,6 +161,15 @@ export interface ItemDef {
   sellPrice: number;
   hpRestore?: number;
   mpRestore?: number;
+  buffDurationMs?: number;
+  isMysteryBox?: boolean;
+  boxMinLevel?: number;
+  boxMaxLevel?: number;
+  warpMapId?: MapId;
+  petId?: number;
+  fashionCategory?: FashionCategory;
+  fashionId?: number | string;
+  requiredRebirth?: number;
   atkBonus?: number;
   matkBonus?: number;
   defBonus?: number;
@@ -166,11 +177,32 @@ export interface ItemDef {
   color: string;
 }
 
+export interface GearBonusOption {
+  stat: 'atk' | 'matk' | 'def' | 'mdef' | 'maxHp' | 'maxMp' | 'hit' | 'flee' | 'critPct';
+  label: string;
+  value: number;
+}
+
+export interface SocketedGem {
+  type: 'attack' | 'defense' | 'support';
+  rank: 1 | 2 | 3;
+  stat: GearBonusOption['stat'];
+  label: string;
+  value: number;
+}
+
 export interface InventoryItem {
   uid: string;
   itemId: string;
   quantity: number;
   plusLevel: number; // 0..16 for equipment
+  enhanceTier?: number; // 0..4
+  enhanceStep?: number; // 0..9
+  rebirthLevel?: number; // 0..6
+  fusionOptions?: GearBonusOption[];
+  gemSlotType?: 'attack' | 'defense' | 'support';
+  gemSlotLevel?: number; // 1..3
+  socketedGem?: SocketedGem | null;
 }
 
 export interface EquippedGear {
@@ -284,7 +316,7 @@ export interface NpcDef {
   mapId: MapId;
   x: number;
   y: number;
-  role: 'quest' | 'shop' | 'blacksmith' | 'healer' | 'jobmaster' | 'stylist' | 'teleporter';
+  role: 'quest' | 'shop' | 'blacksmith' | 'healer' | 'jobmaster' | 'stylist' | 'teleporter' | 'crafter' | 'rebirth';
   greeting: string;
   color: string;
 }
@@ -304,6 +336,21 @@ export interface MapDef {
   obstacles: RectObstacle[];
   portals: PortalDef[];
   monsterSpawns: Array<{ monsterId: string; x: number; y: number; count: number; spread: number }>;
+}
+
+export interface ProfessionProgress {
+  level: number;
+  exp: number;
+}
+
+export interface ActivePetState {
+  petId: number;
+  name: string;
+  line: string;
+  imgUrl: string;
+  level: number;
+  exp: number;
+  hunger: number; // 0..100
 }
 
 export interface PlayerState {
@@ -339,6 +386,11 @@ export interface PlayerState {
   lastAttackAt: number;
   isMoving: boolean;
   activeElement?: WeaponElement;
+  professions?: Record<number, ProfessionProgress>;
+  activePet?: ActivePetState | null;
+  mountRank?: number;
+  rebirthCount?: number;
+  rebirthBonusPoints?: number;
 }
 
 export interface PublicPlayer {
@@ -359,6 +411,9 @@ export interface PublicPlayer {
   isMoving: boolean;
   lastSwingAt: number;
   buffActive: boolean;
+  activePet?: { petId: number; name: string; imgUrl: string; level: number } | null;
+  mountRank?: number;
+  rebirthCount?: number;
 }
 
 export interface MonsterEntity {
@@ -395,6 +450,18 @@ export interface LootDrop {
   plusLevel?: number;
   isMvp?: boolean;
   createdAt: number;
+}
+
+export interface GatheringNodeEntity {
+  uid: string;
+  mapId: MapId;
+  profId: number; // 9002 | 9003 | 9005 | 9006 | 9007
+  tierLevel: number; // 1..5
+  label: string;
+  x: number;
+  y: number;
+  alive: boolean;
+  respawnAt: number;
 }
 
 export interface CombatEffectEvent {
@@ -462,6 +529,7 @@ export interface WorldSnapshot {
   players: PublicPlayer[];
   monsters: MonsterEntity[];
   loot: LootDrop[];
+  gatheringNodes?: GatheringNodeEntity[];
   onlineCount: number;
   bossStatuses?: BossStatusEntry[];
 }
@@ -480,12 +548,30 @@ export type ClientMessage =
   | { type: 'attack'; targetMonsterUid?: string; dirX: number; dirY: number }
   | { type: 'skill'; skillId: string; targetX: number; targetY: number; targetMonsterUid?: string }
   | { type: 'pickup'; lootUid?: string }
+  | { type: 'gather_node'; nodeUid: string }
+  | { type: 'craft_recipe'; recipeId: number; count?: number }
   | { type: 'allocate_stat'; stat: StatKey }
   | { type: 'use_item'; itemUid: string }
   | { type: 'equip_item'; itemUid: string }
   | { type: 'buy_item'; itemId: string }
   | { type: 'sell_item'; itemUid: string }
   | { type: 'upgrade_equip'; slot: EquipSlot; useAmber?: boolean }
+  | { type: 'enhance_slot'; slot: EquipSlot }
+  | { type: 'fuse_slot'; slot: EquipSlot }
+  | { type: 'rebirth_slot'; slot: EquipSlot; tabletItemId: string }
+  | {
+      type: 'gem_slot';
+      slot: EquipSlot;
+      action: 'drill' | 'socket' | 'upgrade_slot';
+      gemType?: 'attack' | 'defense' | 'support';
+      rank?: 1 | 2 | 3;
+      gemStatIndex?: number;
+    }
+  | { type: 'evolve_mount' }
+  | { type: 'adopt_pet'; petId: number }
+  | { type: 'feed_pet' }
+  | { type: 'exchange_item'; offerId: string }
+  | { type: 'character_rebirth'; mode: 'quest' | 'billa'; quizPassed?: boolean }
   | { type: 'quest_accept'; questId: string }
   | { type: 'quest_claim'; questId: string }
   | { type: 'heal_fountain' }

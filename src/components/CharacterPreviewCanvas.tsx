@@ -7,6 +7,7 @@ interface CharacterPreviewCanvasProps {
   classId: JobId;
   fashion: FashionLoadout;
   weaponPlus?: number;
+  rebirthCount?: number;
   dirAngle?: number; // radians
   width?: number;
   height?: number;
@@ -18,6 +19,7 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
   classId,
   fashion,
   weaponPlus = 0,
+  rebirthCount = 0,
   dirAngle = Math.PI / 2,
   width = 180,
   height = 180,
@@ -61,6 +63,7 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
           classId,
           fashion,
           weaponPlus,
+          rebirthCount,
           lastSwingAt: 0,
           buffActive: false,
           nowEpoch: Date.now(),
@@ -72,7 +75,7 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [classId, dirAngle, fashion, height, race, scale, weaponPlus, width]);
+  }, [classId, dirAngle, fashion, height, race, rebirthCount, scale, weaponPlus, width]);
 
   return (
     <canvas

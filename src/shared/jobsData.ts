@@ -168,7 +168,7 @@ export const JOBS: Record<JobId, JobDef> = {
     "id": "fighter",
     "race": "human",
     "tier": "T1",
-    "minLevel": 11,
+    "minLevel": 21,
     "requiredJobs": [
       "cadet"
     ],
@@ -444,7 +444,7 @@ export const JOBS: Record<JobId, JobDef> = {
     "id": "ranger",
     "race": "human",
     "tier": "T1",
-    "minLevel": 11,
+    "minLevel": 21,
     "requiredJobs": [
       "cadet"
     ],
@@ -659,7 +659,7 @@ export const JOBS: Record<JobId, JobDef> = {
     "id": "caster",
     "race": "human",
     "tier": "T1",
-    "minLevel": 11,
+    "minLevel": 21,
     "requiredJobs": [
       "cadet"
     ],
@@ -3915,7 +3915,7 @@ export const JOBS: Record<JobId, JobDef> = {
     "id": "warrior",
     "race": "asura",
     "tier": "T1",
-    "minLevel": 11,
+    "minLevel": 21,
     "requiredJobs": [
       "apprentice"
     ],
@@ -4166,7 +4166,7 @@ export const JOBS: Record<JobId, JobDef> = {
     "id": "magician",
     "race": "asura",
     "tier": "T1",
-    "minLevel": 11,
+    "minLevel": 21,
     "requiredJobs": [
       "apprentice"
     ],

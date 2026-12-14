@@ -1,5 +1,6 @@
 import { ASURA_WIKI_MONSTERS_DATA } from './asuraBossesData';
 import { JOBS, JOB_ORDER } from './jobsData';
+import { buildAllConnectedMaps } from './worldBuilder';
 import type {
   ItemDef,
   JobDef,
@@ -56,6 +57,16 @@ export const ITEMS: Record<string, ItemDef> = {
     description: 'เคลื่อนย้ายกลับสู่ปราสาทเซาท์เทิร์นฟอร์ททันที',
     buyPrice: 50,
     sellPrice: 20,
+    color: '#38bdf8',
+  },
+  rebirth_set_box: {
+    id: 'rebirth_set_box',
+    name: 'กล่องชุดเซ็ตจุติแห่งเงาปริศนา',
+    category: 'consumable',
+    isMysteryBox: true,
+    description: 'ของขวัญจากพิธีจุติ! กดใช้เพื่อสุ่มรับอาวุธ/ชุดระดับจุติ (จุติ 1–6) และยาฟื้นพลังชั้นเลิศ',
+    buyPrice: 25000,
+    sellPrice: 5000,
     color: '#38bdf8',
   },
   stone_upgrade: {
@@ -744,7 +755,7 @@ export const QUESTS: QuestDef[] = [
     id: 'q_asura_boss',
     title: 'สยบวุ้นเกเร (เส้นทาง T1)',
     giverNpcId: 'npc_elder',
-    description: 'โค่นล้มมินิบอส วุ้นเกเร ณ ใจกลางป่าวินเดิลวู้ด เพื่อเตรียมพร้อมสู่การเปลี่ยนอาชีพขั้น T1 (Lv.11)',
+    description: 'โค่นล้มมินิบอส วุ้นเกเร ณ ใจกลางป่าวินเดิลวู้ด เพื่อเตรียมพร้อมสู่การเปลี่ยนอาชีพขั้น T1 (Lv.21)',
     targetMonsterId: 'boss_asura',
     targetMonsterName: 'วุ้นเกเร (มินิบอส)',
     requiredCount: 1,
@@ -911,9 +922,42 @@ export const NPCS: NpcDef[] = [
     greeting: 'ข้าสามารถส่งเจ้าไปยังทุกแผนที่ล่าบอส ตั้งแต่วินโดเนียจนถึงลานประลองมหาบอสโลกได้ในพริบตา!',
     color: '#38bdf8',
   },
+  {
+    id: 'npc_crafter',
+    name: 'ปรมาจารย์การงาน & คราฟต์',
+    title: 'การงาน 20 สาย · แปรรูป · คราฟต์ 676 สูตร [P]',
+    mapId: 'town',
+    x: 340,
+    y: 540,
+    role: 'crafter',
+    greeting: 'ออกเก็บแร่ สมุนไพร ตัดไม้ ล่าสัตว์ตามแผนที่ แล้วมาแปรรูปและคราฟต์อาวุธชุดเกราะตำนาน 676 สูตรได้ที่นี่!',
+    color: '#84cc16',
+  },
+  {
+    id: 'npc_rebirth_guide',
+    name: 'ผู้พิทักษ์แห่งการจุติ',
+    title: 'ระบบจุติตัวละคร (Lv.99 · สูงสุด 6 รอบ)',
+    mapId: 'town',
+    x: 865,
+    y: 410,
+    role: 'rebirth',
+    greeting: 'เมื่อเจ้าฝึกฝนจนถึง Lv.99 แล้ว จงรวบรวมเครื่องบูชา 6 ชิ้นและเข้าพบเงาปริศนา ณ วิหารท้าวจตุรกร เพื่อจุติรับโบนัส +33 แต้มต่อรอบและออร่าสายฟ้า!',
+    color: '#38bdf8',
+  },
+  {
+    id: 'npc_shadow_rebirth',
+    name: 'เงาปริศนา (Mysterious Shadow)',
+    title: 'แท่นพิธีจุติตัวละคร · วิหารท้าวจตุรกร ชั้น 5',
+    mapId: 'jaturakon_temple_field05',
+    x: 900,
+    y: 480,
+    role: 'rebirth',
+    greeting: 'ผู้กล้าที่พิชิตขีดจำกัด Lv.99... จงผ่านบททดสอบห้องปริศนาและถวายเครื่องบูชาแห่งเทพ เพื่อถือกำเนิดใหม่พร้อมพลังสายฟ้าจุติ!',
+    color: '#c084fc',
+  },
 ];
 
-export const MAPS: Record<MapId, MapDef> = {
+const CORE_MAPS: Record<string, MapDef> = {
   town: {
     id: 'town',
     name: 'ปราสาทเซาท์เทิร์นฟอร์ท',
@@ -1279,6 +1323,10 @@ export const MAPS: Record<MapId, MapDef> = {
   },
 };
 
+const BUILT_WORLD = buildAllConnectedMaps(CORE_MAPS, MONSTERS);
+export const MAPS: Record<MapId, MapDef> = BUILT_WORLD.maps;
+export const WORLD_BRIDGE_LINKS = BUILT_WORLD.bridgeLinks;
+
 export const SHOP_ITEM_IDS: string[] = [
   'pot_hp_small',
   'pot_hp_med',
@@ -1286,6 +1334,18 @@ export const SHOP_ITEM_IDS: string[] = [
   'scroll_town',
   'stone_upgrade',
   'amber_insurance',
+  'wiki_2210',
+  'wiki_2362',
+  'wiki_2456',
+  'wiki_10996',
+  'wiki_10987',
+  'wiki_10992',
+  'wiki_10993',
+  'wiki_10994',
+  'wiki_9994',
+  'wiki_9995',
+  'wiki_10941',
+  'wiki_40056',
   'wp_iron_sword',
   'wp_oak_staff',
   'wp_hunter_bow',

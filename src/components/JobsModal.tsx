@@ -161,7 +161,7 @@ export const JobsModal: React.FC<JobsModalProps> = ({
                 <div className="grid grid-cols-2 gap-2">{t0Jobs.map(renderJobNode)}</div>
               </div>
               <div>
-                <div className="text-[11px] font-bold text-sky-300 mb-1.5">ขั้น T1 · เปลี่ยนสายแรก (Lv.11+)</div>
+                <div className="text-[11px] font-bold text-sky-300 mb-1.5">ขั้น T1 · เปลี่ยนสายแรก (Lv.21+)</div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">{t1Jobs.map(renderJobNode)}</div>
               </div>
               <div>

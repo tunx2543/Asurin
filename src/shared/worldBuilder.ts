@@ -1,0 +1,564 @@
+import type { GatheringNodeEntity, MapDef, MonsterDef, PortalDef, RectObstacle } from './types';
+import {
+  WIKI_MAP_DIRECTORY,
+  WORLD_MAP_CELLS,
+  WORLD_MAP_ROUTES,
+  type WikiDirectoryMap,
+  type WorldMapCell,
+} from './worldMapData';
+
+type EdgeSide = 'N' | 'S' | 'E' | 'W';
+
+interface GraphEdge {
+  from: string;
+  to: string;
+  fromSide: EdgeSide;
+  toSide: EdgeSide;
+  isBridge?: boolean;
+}
+
+function getZoneTheme(dir: WikiDirectoryMap): {
+  groundColor: string;
+  groundAccent: string;
+  obstacleKind: RectObstacle['kind'];
+} {
+  const s = `${dir.slug} ${dir.zoneName}`.toLowerCase();
+  if (dir.saveZone) {
+    return { groundColor: '#2d2a24', groundAccent: '#3d372e', obstacleKind: 'shrine' };
+  }
+  if (s.includes('ice') || s.includes('windonia') || s.includes('snow') || s.includes('bear_cave')) {
+    return { groundColor: '#162436', groundAccent: '#20364f', obstacleKind: 'rock' };
+  }
+  if (s.includes('magma') || s.includes('inferno') || s.includes('lava') || s.includes('death_valley')) {
+    return { groundColor: '#281414', groundAccent: '#3b1c1c', obstacleKind: 'rock' };
+  }
+  if (s.includes('desert') || s.includes('sand') || s.includes('oasis') || s.includes('molehill')) {
+    return { groundColor: '#302517', groundAccent: '#42331f', obstacleKind: 'rock' };
+  }
+  if (s.includes('aqua') || s.includes('pirate') || s.includes('red_cliff') || s.includes('emerald')) {
+    return { groundColor: '#132833', groundAccent: '#1b3847', obstacleKind: 'water' };
+  }
+  if (s.includes('vampire') || s.includes('catacomb') || s.includes('jaturakon') || s.includes('spirit')) {
+    return { groundColor: '#221521', groundAccent: '#331d2f', obstacleKind: 'pillar' };
+  }
+  if (s.includes('sky') || s.includes('heaven')) {
+    return { groundColor: '#1a2342', groundAccent: '#273561', obstacleKind: 'pillar' };
+  }
+  if (s.includes('forest') || s.includes('windle') || s.includes('elf') || s.includes('jakar')) {
+    return { groundColor: '#18291f', groundAccent: '#21382b', obstacleKind: 'tree' };
+  }
+  return { groundColor: '#1f3626', groundAccent: '#284732', obstacleKind: 'tree' };
+}
+
+function buildObstaclesForMap(width: number, height: number, dir: WikiDirectoryMap, kind: RectObstacle['kind']): RectObstacle[] {
+  if (dir.saveZone) {
+    return [
+      { x: 290, y: 210, w: 170, h: 95, kind: 'shrine', label: dir.nameTh.slice(0, 18) },
+      { x: width - 460, y: 210, w: 170, h: 95, kind: 'shrine' },
+      { x: 310, y: height - 300, w: 100, h: 80, kind: 'pillar' },
+      { x: width - 410, y: height - 300, w: 100, h: 80, kind: 'pillar' },
+    ];
+  }
+  return [
+    { x: 340, y: 260, w: 105, h: 95, kind },
+    { x: width - 445, y: 260, w: 105, h: 95, kind },
+    { x: 340, y: height - 355, w: 105, h: 95, kind },
+    { x: width - 445, y: height - 355, w: 105, h: 95, kind },
+  ];
+}
+
+function selectMonsterSpawns(
+  dir: WikiDirectoryMap,
+  monsters: Record<string, MonsterDef>,
+  width: number,
+  height: number,
+): MapDef['monsterSpawns'] {
+  if (dir.saveZone && dir.monsterCount === 0) return [];
+  if (dir.saveZone && dir.levelMin == null) return [];
+
+  const allDefs = Object.values(monsters);
+  const nonBosses = allDefs.filter((m) => !m.isBoss);
+  const bosses = allDefs.filter((m) => Boolean(m.isBoss));
+
+  const targetMin = dir.levelMin ?? Math.max(1, Math.min(85, Math.abs(dir.zoneId) * 2 + 1));
+  const targetMax = dir.levelMax ?? targetMin + 12;
+  const targetMid = (targetMin + targetMax) / 2;
+
+  const slug = dir.slug.toLowerCase();
+  const preferredElem =
+    slug.includes('ice') || slug.includes('windonia') || slug.includes('aqua') || slug.includes('bear')
+      ? 'ธาตุน้ำ'
+      : slug.includes('magma') || slug.includes('inferno') || slug.includes('lava') || slug.includes('death')
+        ? 'ธาตุไฟ'
+        : slug.includes('jaturakon') || slug.includes('catacomb') || slug.includes('vampire')
+          ? 'ธาตุมืด'
+          : slug.includes('sky') || slug.includes('heaven')
+            ? 'ธาตุแสง'
+            : null;
+
+  const scoredNonBoss = nonBosses
+    .map((m) => {
+      const lvDist = Math.abs(m.level - targetMid);
+      const elemBonus = preferredElem && m.element === preferredElem ? -14 : 0;
+      const inRangeBonus = m.level >= targetMin - 6 && m.level <= targetMax + 6 ? -18 : 0;
+      return { m, score: lvDist + elemBonus + inRangeBonus };
+    })
+    .sort((a, b) => a.score - b.score);
+
+  const hash = dir.slug.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) >>> 0, 7);
+  const primary = scoredNonBoss[hash % Math.min(4, scoredNonBoss.length)]?.m ?? nonBosses[0];
+  const secondary = scoredNonBoss[(hash + 1) % Math.min(5, scoredNonBoss.length)]?.m ?? primary;
+
+  const spawns: MapDef['monsterSpawns'] = [];
+  if (primary) {
+    spawns.push({
+      monsterId: primary.id,
+      x: Math.round(width * 0.34),
+      y: Math.round(height * 0.38),
+      count: 4,
+      spread: 210,
+    });
+    spawns.push({
+      monsterId: primary.id,
+      x: Math.round(width * 0.66),
+      y: Math.round(height * 0.64),
+      count: 3,
+      spread: 200,
+    });
+  }
+  if (secondary && secondary.id !== primary?.id) {
+    spawns.push({
+      monsterId: secondary.id,
+      x: Math.round(width * 0.64),
+      y: Math.round(height * 0.36),
+      count: 3,
+      spread: 200,
+    });
+  }
+
+  if (dir.hasBoss && bosses.length > 0) {
+    const scoredBoss = bosses
+      .map((b) => {
+        const lvDist = Math.abs(b.level - targetMid);
+        const elemBonus = preferredElem && b.element === preferredElem ? -15 : 0;
+        return { b, score: lvDist + elemBonus };
+      })
+      .sort((a, b) => a.score - b.score);
+    const chosenBoss = scoredBoss[hash % Math.min(3, scoredBoss.length)]?.b ?? scoredBoss[0]?.b;
+    if (chosenBoss) {
+      spawns.push({
+        monsterId: chosenBoss.id,
+        x: Math.round(width * 0.36),
+        y: Math.round(height * 0.66),
+        count: 1,
+        spread: 40,
+      });
+    }
+  }
+
+  return spawns;
+}
+
+function oppositeSide(side: EdgeSide): EdgeSide {
+  if (side === 'N') return 'S';
+  if (side === 'S') return 'N';
+  if (side === 'E') return 'W';
+  return 'E';
+}
+
+function directionSide(fromCell: WorldMapCell | undefined, toCell: WorldMapCell | undefined, fallbackIdx = 0): EdgeSide {
+  if (fromCell && toCell) {
+    const dx = toCell.x - fromCell.x;
+    const dy = toCell.y - fromCell.y;
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      return dx >= 0 ? 'E' : 'W';
+    }
+    return dy >= 0 ? 'S' : 'N';
+  }
+  const sides: EdgeSide[] = ['E', 'S', 'W', 'N'];
+  return sides[fallbackIdx % sides.length];
+}
+
+function portalCoordsForSide(
+  side: EdgeSide,
+  indexOnSide: number,
+  totalOnSide: number,
+  width: number,
+  height: number,
+): { x: number; y: number; arriveX: number; arriveY: number } {
+  const offset = (indexOnSide - (totalOnSide - 1) / 2) * 165;
+  if (side === 'E') {
+    const x = width - 85;
+    const y = Math.max(190, Math.min(height - 190, Math.round(height / 2 + offset)));
+    return { x, y, arriveX: x - 110, arriveY: y };
+  }
+  if (side === 'W') {
+    const x = 85;
+    const y = Math.max(190, Math.min(height - 190, Math.round(height / 2 + offset)));
+    return { x, y, arriveX: x + 110, arriveY: y };
+  }
+  if (side === 'S') {
+    const x = Math.max(200, Math.min(width - 200, Math.round(width / 2 + offset)));
+    const y = height - 80;
+    return { x, y, arriveX: x, arriveY: y - 110 };
+  }
+  // 'N'
+  const x = Math.max(200, Math.min(width - 200, Math.round(width / 2 + offset)));
+  const y = 80;
+  return { x, y, arriveX: x, arriveY: y + 110 };
+}
+
+export function buildAllConnectedMaps(
+  coreMaps: Record<string, MapDef>,
+  monsters: Record<string, MonsterDef>,
+): {
+  maps: Record<string, MapDef>;
+  bridgeLinks: Array<{ fromCellId: number; toCellId: number }>;
+} {
+  const maps: Record<string, MapDef> = {};
+  for (const [k, v] of Object.entries(coreMaps)) {
+    maps[k] = {
+      ...v,
+      obstacles: [...v.obstacles],
+      portals: [...v.portals],
+      monsterSpawns: [...v.monsterSpawns],
+    };
+  }
+
+  const dirBySlug = new Map<string, WikiDirectoryMap>();
+  for (const dir of WIKI_MAP_DIRECTORY) {
+    dirBySlug.set(dir.slug, dir);
+    const width = dir.saveZone ? 1500 : 1800;
+    const height = dir.saveZone ? 1050 : 1250;
+    const theme = getZoneTheme(dir);
+    const levelLabel = dir.saveZone
+      ? 'Safe Zone'
+      : dir.levelMin != null
+        ? `Lv. ${dir.levelMin}${dir.levelMax && dir.levelMax !== dir.levelMin ? ` - ${dir.levelMax}` : '+'}`
+        : 'Field';
+
+    maps[dir.slug] = {
+      id: dir.slug,
+      name: dir.nameTh,
+      subtitle: `${dir.zoneName} · ${dir.nameEn}`,
+      width,
+      height,
+      isSafeZone: dir.saveZone,
+      recommendedLevel: levelLabel,
+      groundColor: theme.groundColor,
+      groundAccent: theme.groundAccent,
+      spawnX: Math.round(width / 2),
+      spawnY: Math.round(height / 2),
+      obstacles: buildObstaclesForMap(width, height, dir, theme.obstacleKind),
+      portals: [],
+      monsterSpawns: selectMonsterSpawns(dir, monsters, width, height),
+    };
+  }
+
+  const cellById = new Map<number, WorldMapCell>();
+  const cellBySlug = new Map<string, WorldMapCell>();
+  const cellByXY = new Map<string, WorldMapCell>();
+  for (const cell of WORLD_MAP_CELLS) {
+    cellById.set(cell.id, cell);
+    if (!cellBySlug.has(cell.slug)) cellBySlug.set(cell.slug, cell);
+    cellByXY.set(`${cell.x},${cell.y}`, cell);
+  }
+
+  const edgeKeys = new Set<string>();
+  const edges: GraphEdge[] = [];
+  const addBidirectionalEdge = (a: string, b: string, sideA: EdgeSide, sideB: EdgeSide, isBridge = false) => {
+    if (a === b || !maps[a] || !maps[b]) return;
+    const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+    if (edgeKeys.has(key)) return;
+    edgeKeys.add(key);
+    edges.push({ from: a, to: b, fromSide: sideA, toSide: sideB, isBridge });
+  };
+
+  // 1. Existing portals between core maps (already in coreMaps.portals, track in edgeKeys)
+  for (const cm of Object.values(coreMaps)) {
+    for (const pt of cm.portals) {
+      const key = cm.id < pt.targetMap ? `${cm.id}|${pt.targetMap}` : `${pt.targetMap}|${cm.id}`;
+      edgeKeys.add(key);
+    }
+  }
+
+  // 2. Link the 7 core maps to their matching Wiki hub maps
+  const coreToWikiHubs: Array<[string, string, EdgeSide, EdgeSide]> = [
+    ['town', 'southern_fort_center', 'W', 'E'],
+    ['meadow', 'southern_shire_field01', 'N', 'S'],
+    ['forest', 'windle_wood_field05', 'N', 'S'],
+    ['ruins', 'jaturakon_temple_field01', 'N', 'S'],
+    ['snowfield', 'windonia_town', 'N', 'S'],
+    ['volcano', 'magma_dungeon_field01', 'N', 'S'],
+    ['boss_sanctum', 'dungeon_event_creature_spirit_sanctuary', 'N', 'S'],
+  ];
+  for (const [coreId, wikiSlug, sA, sB] of coreToWikiHubs) {
+    addBidirectionalEdge(coreId, wikiSlug, sA, sB);
+  }
+
+  // 3. Connect grid-adjacent cells within the same zone
+  for (const cell of WORLD_MAP_CELLS) {
+    const dirs: Array<[number, number, EdgeSide, EdgeSide]> = [
+      [1, 0, 'E', 'W'],
+      [0, 1, 'S', 'N'],
+    ];
+    for (const [dx, dy, sA, sB] of dirs) {
+      const nb = cellByXY.get(`${cell.x + dx},${cell.y + dy}`);
+      if (nb && nb.zone === cell.zone) {
+        addBidirectionalEdge(cell.slug, nb.slug, sA, sB);
+      }
+    }
+  }
+
+  // 4. Connect all WORLD_MAP_ROUTES (52 cross-zone routes)
+  for (const route of WORLD_MAP_ROUTES) {
+    const fromCell = cellById.get(route.from);
+    const toCell = cellById.get(route.to);
+    if (!fromCell || !toCell) continue;
+    const sA = directionSide(fromCell, toCell);
+    const sB = oppositeSide(sA);
+    addBidirectionalEdge(fromCell.slug, toCell.slug, sA, sB);
+  }
+
+  // 5. Connect special event dungeon chains (not on main grid)
+  const spiritBranches = ['lava', 'forest', 'sand', 'dust', 'valley', 'basin'];
+  for (const b of spiritBranches) {
+    const f1 = `dungeon_event_creature_spirit_${b}_01`;
+    const f2 = `dungeon_event_creature_spirit_${b}_02`;
+    addBidirectionalEdge('dungeon_event_creature_spirit_sanctuary', f1, 'S', 'N', true);
+    addBidirectionalEdge(f1, f2, 'E', 'W', true);
+  }
+  addBidirectionalEdge('town', 'dungeon_event_secret_catacomb_bronze', 'S', 'N', true);
+  addBidirectionalEdge('dungeon_event_secret_catacomb_bronze', 'dungeon_event_secret_catacomb_silver', 'E', 'W', true);
+
+  // 6. Connect any remaining isolated components to their nearest reachable map via BFS
+  const adj = new Map<string, Set<string>>();
+  for (const id of Object.keys(maps)) adj.set(id, new Set());
+  for (const cm of Object.values(coreMaps)) {
+    for (const pt of cm.portals) {
+      adj.get(cm.id)?.add(pt.targetMap);
+      adj.get(pt.targetMap)?.add(cm.id);
+    }
+  }
+  for (const e of edges) {
+    adj.get(e.from)?.add(e.to);
+    adj.get(e.to)?.add(e.from);
+  }
+
+  const getReachableFromTown = () => {
+    const visited = new Set<string>(['town']);
+    const q = ['town'];
+    while (q.length > 0) {
+      const cur = q.shift()!;
+      for (const nxt of adj.get(cur) ?? []) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          q.push(nxt);
+        }
+      }
+    }
+    return visited;
+  };
+
+  const bridgeLinks: Array<{ fromCellId: number; toCellId: number }> = [];
+  let reachable = getReachableFromTown();
+  const allMapIds = Object.keys(maps);
+
+  while (reachable.size < allMapIds.length) {
+    const unreached = allMapIds.filter((id) => !reachable.has(id));
+    let bestFrom = '';
+    let bestTo = '';
+    let bestDist = Infinity;
+
+    for (const uId of unreached) {
+      const uCell = cellBySlug.get(uId);
+      if (uCell) {
+        for (const rId of reachable) {
+          const rCell = cellBySlug.get(rId);
+          if (!rCell) continue;
+          const d = Math.hypot(uCell.x - rCell.x, uCell.y - rCell.y);
+          if (d < bestDist) {
+            bestDist = d;
+            bestFrom = rId;
+            bestTo = uId;
+          }
+        }
+      }
+    }
+
+    if (!bestFrom || !bestTo) {
+      bestFrom = 'town';
+      bestTo = unreached[0];
+    }
+
+    const cFrom = cellBySlug.get(bestFrom);
+    const cTo = cellBySlug.get(bestTo);
+    const sA = directionSide(cFrom, cTo, bridgeLinks.length);
+    const sB = oppositeSide(sA);
+    addBidirectionalEdge(bestFrom, bestTo, sA, sB, true);
+    adj.get(bestFrom)?.add(bestTo);
+    adj.get(bestTo)?.add(bestFrom);
+
+    if (cFrom && cTo) {
+      bridgeLinks.push({ fromCellId: cFrom.id, toCellId: cTo.id });
+    }
+    reachable = getReachableFromTown();
+  }
+
+  // 7. Materialize portals on every map with clean non-overlapping edge coordinates
+  const corePortalCoords = (
+    mapId: string,
+    side: EdgeSide,
+    indexOnSide: number,
+    totalOnSide: number,
+    mDef: MapDef,
+  ): { x: number; y: number; arriveX: number; arriveY: number } => {
+    const offset = (indexOnSide - (totalOnSide - 1) / 2) * 165;
+    if (mapId === 'town') {
+      if (side === 'W') {
+        const y = Math.round(540 + offset);
+        return { x: 120, y, arriveX: 235, arriveY: y };
+      }
+      if (side === 'S') {
+        const x = Math.round(500 + offset);
+        return { x, y: 960, arriveX: x, arriveY: 845 };
+      }
+      if (side === 'E') {
+        const y = Math.round(380 + offset);
+        return { x: 1380, y, arriveX: 1265, arriveY: y };
+      }
+      const x = Math.round(740 + offset);
+      return { x, y: 95, arriveX: x, arriveY: 205 };
+    }
+    if (mapId === 'meadow' && side === 'N') {
+      const x = Math.round(700 + offset);
+      return { x, y: 90, arriveX: x, arriveY: 205 };
+    }
+    if (side === 'N') {
+      const x = Math.round(mDef.width / 2 + offset);
+      return { x, y: 90, arriveX: x, arriveY: 205 };
+    }
+    if (side === 'S') {
+      const x = Math.round(mDef.width / 2 + offset);
+      return { x, y: mDef.height - 90, arriveX: x, arriveY: mDef.height - 205 };
+    }
+    if (side === 'W') {
+      const y = Math.round(mDef.height / 2 + offset);
+      return { x: 90, y, arriveX: 205, arriveY: y };
+    }
+    const y = Math.round(mDef.height / 2 + offset);
+    return { x: mDef.width - 90, y, arriveX: mDef.width - 205, arriveY: y };
+  };
+
+  interface PendingPortal {
+    to: string;
+    side: EdgeSide;
+  }
+
+  const outgoingByMap = new Map<string, PendingPortal[]>();
+  for (const id of allMapIds) outgoingByMap.set(id, []);
+  for (const e of edges) {
+    outgoingByMap.get(e.from)?.push({ to: e.to, side: e.fromSide });
+    outgoingByMap.get(e.to)?.push({ to: e.from, side: e.toSide });
+  }
+
+  const arrivalPos = new Map<string, { x: number; y: number }>();
+
+  for (const mapId of allMapIds) {
+    const mDef = maps[mapId];
+    const list = outgoingByMap.get(mapId) ?? [];
+    const bySide: Record<EdgeSide, PendingPortal[]> = { N: [], S: [], E: [], W: [] };
+    for (const item of list) bySide[item.side].push(item);
+
+    for (const side of ['N', 'S', 'E', 'W'] as EdgeSide[]) {
+      const sideItems = bySide[side];
+      sideItems.sort((a, b) => a.to.localeCompare(b.to));
+      for (let i = 0; i < sideItems.length; i += 1) {
+        const coords = coreMaps[mapId]
+          ? corePortalCoords(mapId, side, i, sideItems.length, mDef)
+          : portalCoordsForSide(side, i, sideItems.length, mDef.width, mDef.height);
+        arrivalPos.set(`${sideItems[i].to}->${mapId}`, { x: coords.arriveX, y: coords.arriveY });
+      }
+    }
+  }
+
+  for (const mapId of allMapIds) {
+    const mDef = maps[mapId];
+    const list = outgoingByMap.get(mapId) ?? [];
+    const bySide: Record<EdgeSide, PendingPortal[]> = { N: [], S: [], E: [], W: [] };
+    for (const item of list) bySide[item.side].push(item);
+
+    for (const side of ['N', 'S', 'E', 'W'] as EdgeSide[]) {
+      const sideItems = bySide[side];
+      sideItems.sort((a, b) => a.to.localeCompare(b.to));
+      for (let i = 0; i < sideItems.length; i += 1) {
+        const targetId = sideItems[i].to;
+        const target = maps[targetId];
+        const coords = coreMaps[mapId]
+          ? corePortalCoords(mapId, side, i, sideItems.length, mDef)
+          : portalCoordsForSide(side, i, sideItems.length, mDef.width, mDef.height);
+        const arrive = arrivalPos.get(`${mapId}->${targetId}`) ?? { x: target.spawnX, y: target.spawnY };
+        mDef.portals.push({
+          id: `p_${mapId}_to_${targetId}`,
+          x: coords.x,
+          y: coords.y,
+          radius: coreMaps[mapId] ? 48 : 46,
+          targetMap: targetId,
+          targetX: arrive.x,
+          targetY: arrive.y,
+          label: coreMaps[mapId]
+            ? `ไป ${target.name}`
+            : `${target.name}${target.recommendedLevel !== 'Safe Zone' ? ` (${target.recommendedLevel})` : ''}`,
+        });
+      }
+    }
+  }
+
+  return { maps, bridgeLinks };
+}
+
+export function buildGatheringNodesForMap(mapDef: MapDef): GatheringNodeEntity[] {
+  if (mapDef.isSafeZone) return [];
+  const lvMatch = mapDef.recommendedLevel.match(/\d+/);
+  const baseLv = lvMatch ? Number(lvMatch[0]) : 10;
+  const maxTier = baseLv >= 65 ? 5 : baseLv >= 45 ? 4 : baseLv >= 25 ? 3 : baseLv >= 10 ? 2 : 1;
+
+  const spots: Array<{ profId: number; label: string; rx: number; ry: number; tierOffset: number }> = [
+    { profId: 9003, label: 'สายแร่', rx: 0.25, ry: 0.24, tierOffset: 0 },
+    { profId: 9002, label: 'กอสมุนไพร', rx: 0.76, ry: 0.26, tierOffset: 0 },
+    { profId: 9006, label: 'ต้นไม้วัตถุดิบ', rx: 0.23, ry: 0.76, tierOffset: -1 },
+    { profId: 9007, label: 'แปลงพืชผล', rx: 0.77, ry: 0.75, tierOffset: -1 },
+    { profId: 9005, label: 'ผลึกอัญมณี', rx: 0.5, ry: 0.52, tierOffset: 1 },
+  ];
+
+  const hash = mapDef.id.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) >>> 0, 11);
+
+  return spots.map((sp, idx) => {
+    const tierLevel = Math.max(1, Math.min(5, maxTier + sp.tierOffset));
+    const jitterX = ((hash + idx * 97) % 110) - 55;
+    const jitterY = ((hash + idx * 53) % 90) - 45;
+    let x = Math.round(mapDef.width * sp.rx + jitterX);
+    let y = Math.round(mapDef.height * sp.ry + jitterY);
+    x = Math.max(160, Math.min(mapDef.width - 160, x));
+    y = Math.max(160, Math.min(mapDef.height - 160, y));
+
+    // Push slightly out if inside an obstacle
+    for (const obs of mapDef.obstacles) {
+      if (x >= obs.x - 28 && x <= obs.x + obs.w + 28 && y >= obs.y - 28 && y <= obs.y + obs.h + 28) {
+        y = obs.y > mapDef.height / 2 ? obs.y - 45 : obs.y + obs.h + 45;
+      }
+    }
+
+    return {
+      uid: `node_${mapDef.id}_${idx}`,
+      mapId: mapDef.id,
+      profId: sp.profId,
+      tierLevel,
+      label: `${sp.label} Lv.${tierLevel}`,
+      x,
+      y,
+      alive: true,
+      respawnAt: 0,
+    };
+  });
+}

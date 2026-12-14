@@ -18,7 +18,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { MAPS } from '../shared/gameData';
+import { MAPS, WORLD_BRIDGE_LINKS } from '../shared/gameData';
 import type { MapId, PlayerState } from '../shared/types';
 import {
   getPlayableMapForWikiMap,
@@ -267,10 +267,26 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
 
       ctx.imageSmoothingEnabled = s < 44;
 
-      // 1. Route connections
+      // 1. Route connections (World routes + same-zone grid links + bridge links)
       if (showRoutes) {
         const t = (s * 10) / 64;
         const half = (s - t) / 2;
+
+        // Same-zone grid adjacency connectors
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+        for (const c of WORLD_MAP_CELLS) {
+          if (zoneFilter !== 0 && c.zone !== zoneFilter) continue;
+          const east = cellAtCoord.get(`${c.x + 1},${c.y}`);
+          if (east && east.zone === c.zone) {
+            ctx.fillRect(ox + c.x * s + half + t / 2, oy + c.y * s + half + t * 0.2, s, Math.max(2, t * 0.6));
+          }
+          const south = cellAtCoord.get(`${c.x},${c.y + 1}`);
+          if (south && south.zone === c.zone) {
+            ctx.fillRect(ox + c.x * s + half + t * 0.2, oy + c.y * s + half + t / 2, Math.max(2, t * 0.6), s);
+          }
+        }
+
+        // Cross-zone world routes
         for (const r of WORLD_MAP_ROUTES) {
           if (zoneFilter !== 0 && r.fromZone !== zoneFilter && r.toZone !== zoneFilter) continue;
           ctx.fillStyle = argbToRgba(r.style);
@@ -293,6 +309,25 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
               );
             }
           }
+        }
+
+        // Auto-bridged island links (dashed gold lines)
+        if (zoneFilter === 0 && WORLD_BRIDGE_LINKS.length > 0) {
+          const cellMap = new Map(WORLD_MAP_CELLS.map((c) => [c.id, c]));
+          ctx.save();
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.45)';
+          ctx.lineWidth = Math.max(1.5, t * 0.45);
+          ctx.setLineDash([4, 4]);
+          for (const bl of WORLD_BRIDGE_LINKS) {
+            const a = cellMap.get(bl.fromCellId);
+            const b = cellMap.get(bl.toCellId);
+            if (!a || !b) continue;
+            ctx.beginPath();
+            ctx.moveTo(ox + (a.x + 0.5) * s, oy + (a.y + 0.5) * s);
+            ctx.lineTo(ox + (b.x + 0.5) * s, oy + (b.y + 0.5) * s);
+            ctx.stroke();
+          }
+          ctx.restore();
         }
       }
 
@@ -383,10 +418,13 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
         if (!isVisible(c)) continue;
         const x0 = ox + c.x * s;
         const y0 = oy + c.y * s;
-        if (getPlayableMapForWikiMap(c.slug, c.zone, c.levelMin, c.saveZone) === self.mapId) {
+        const isCurrentHere =
+          c.slug === self.mapId ||
+          (!MAPS[self.mapId] && getPlayableMapForWikiMap(c.slug, c.zone, c.levelMin, c.saveZone) === self.mapId);
+        if (isCurrentHere) {
           ctx.save();
-          ctx.strokeStyle = 'rgba(52, 211, 153, 0.78)';
-          ctx.lineWidth = 2;
+          ctx.strokeStyle = 'rgba(52, 211, 153, 0.9)';
+          ctx.lineWidth = 2.5;
           ctx.strokeRect(x0 + 1, y0 + 1, s - 2, s - 2);
           ctx.restore();
         }
@@ -555,12 +593,14 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
     'โลกอสุรา';
 
   const targetPlayableMapId: MapId | null = selectedSlug
-    ? getPlayableMapForWikiMap(
-        selectedCell?.code ?? selectedSlug,
-        selectedDir?.zoneId ?? selectedCell?.zone,
-        selectedDir?.levelMin ?? selectedCell?.levelMin,
-        selectedDir?.saveZone ?? selectedCell?.saveZone,
-      )
+    ? MAPS[selectedSlug]
+      ? selectedSlug
+      : getPlayableMapForWikiMap(
+          selectedCell?.code ?? selectedSlug,
+          selectedDir?.zoneId ?? selectedCell?.zone,
+          selectedDir?.levelMin ?? selectedCell?.levelMin,
+          selectedDir?.saveZone ?? selectedCell?.saveZone,
+        )
     : null;
   const targetPlayableMap = targetPlayableMapId ? MAPS[targetPlayableMapId] : null;
 
@@ -987,7 +1027,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                     }`}
                   >
                     <Compass className="w-3 h-3" />
-                    จุดเชื่อม ({detail?.portals.length ?? 0})
+                    จุดเชื่อม ({targetPlayableMap?.portals.length ?? detail?.portals.length ?? 0})
                   </button>
                   <button
                     type="button"
@@ -1048,7 +1088,31 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                 {/* Portals Tab */}
                 {detailTab === 'por' && (
                   <div className="space-y-1.5">
-                    {detail && detail.portals.length > 0 ? (
+                    {targetPlayableMap && targetPlayableMap.portals.length > 0 ? (
+                      targetPlayableMap.portals.map((pt) => (
+                        <button
+                          key={pt.id}
+                          type="button"
+                          onClick={() => {
+                            if (MAPS[pt.targetMap] && dirBySlug.has(pt.targetMap)) {
+                              setSelectedSlug(pt.targetMap);
+                            } else {
+                              onWarpMap(pt.targetMap);
+                              onClose();
+                            }
+                          }}
+                          className="w-full flex items-center justify-between gap-2 p-2 rounded bg-[#0e1119] border border-stone-800 hover:border-cyan-500 text-xs cursor-pointer text-left"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <MapPin className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                            <span className="font-semibold text-cyan-200 truncate">{pt.label}</span>
+                          </div>
+                          <span className="text-[10px] font-mono-num text-stone-400 shrink-0">
+                            {MAPS[pt.targetMap] && !dirBySlug.has(pt.targetMap) ? 'วาร์ป →' : 'เชื่อมตรง →'}
+                          </span>
+                        </button>
+                      ))
+                    ) : detail && detail.portals.length > 0 ? (
                       detail.portals.map((p, i) => (
                         <button
                           key={`${p.targetSlug}_${i}`}

@@ -142,6 +142,7 @@ export const DressroomModal: React.FC<DressroomModalProps> = ({
                 classId={self.classId}
                 fashion={effectiveFashion}
                 weaponPlus={self.equipped.weapon?.plusLevel ?? 0}
+                rebirthCount={self.rebirthCount ?? 0}
                 dirAngle={dirAngle}
                 width={200}
                 height={180}

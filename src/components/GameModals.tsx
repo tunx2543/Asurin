@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Compass, Crown, Hammer, MapPin, Plus, ShieldCheck, X } from 'lucide-react';
-import { CLASSES, ITEMS, MAP_ORDER, MAPS, QUESTS, SHOP_ITEM_IDS } from '../shared/gameData';
+import { Compass, Crown, Hammer, MapPin, Plus, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { CLASSES, MAP_ORDER, MAPS, QUESTS, SHOP_ITEM_IDS } from '../shared/gameData';
 import {
   calculateDerivedStats,
   calculateSpiritBonuses,
@@ -8,6 +8,7 @@ import {
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
+  getItemDef,
   getUpgradeSuccessRate,
 } from '../shared/rules';
 import type {
@@ -25,6 +26,8 @@ import { BossModal } from './BossModal';
 import { DressroomModal } from './DressroomModal';
 import type { HudModalId } from './GameHUD';
 import { JobsModal } from './JobsModal';
+import { ProfessionsModal } from './ProfessionsModal';
+import { SystemsModal } from './SystemsModal';
 import { WikiModal } from './WikiModal';
 import { WorldMapModal } from './WorldMapModal';
 
@@ -42,6 +45,22 @@ interface GameModalsProps {
   onSellItem: (uid: string) => void;
   onBuyItem: (itemId: string) => void;
   onUpgradeSlot: (slot: EquipSlot, useAmber?: boolean) => void;
+  onCraftRecipe: (recipeId: number, count?: number) => void;
+  onEnhanceSlot: (slot: EquipSlot) => void;
+  onFuseSlot: (slot: EquipSlot) => void;
+  onRebirthSlot: (slot: EquipSlot, tabletItemId: string) => void;
+  onGemSlot: (payload: {
+    slot: EquipSlot;
+    action: 'drill' | 'socket' | 'upgrade_slot';
+    gemType?: 'attack' | 'defense' | 'support';
+    rank?: 1 | 2 | 3;
+    gemStatIndex?: number;
+  }) => void;
+  onEvolveMount: () => void;
+  onAdoptPet: (petId: number) => void;
+  onFeedPet: () => void;
+  onExchangeItem: (offerId: string) => void;
+  onCharacterRebirth: (mode: 'quest' | 'billa', quizPassed: boolean) => void;
   onAcceptQuest: (questId: string) => void;
   onClaimQuest: (questId: string) => void;
   onHealFountain: () => void;
@@ -79,6 +98,16 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onSellItem,
   onBuyItem,
   onUpgradeSlot,
+  onCraftRecipe,
+  onEnhanceSlot,
+  onFuseSlot,
+  onRebirthSlot,
+  onGemSlot,
+  onEvolveMount,
+  onAdoptPet,
+  onFeedPet,
+  onExchangeItem,
+  onCharacterRebirth,
   onAcceptQuest,
   onClaimQuest,
   onHealFountain,
@@ -104,6 +133,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
     self.collectedSpirits,
     self.race,
     self.fashion,
+    self.activePet,
+    self.mountRank ?? 0,
   );
   const spiritTotals = calculateSpiritBonuses(self.collectedSpirits, self.race);
 
@@ -278,6 +309,37 @@ export const GameModals: React.FC<GameModalsProps> = ({
     );
   }
 
+  if (activeModal === 'professions' || activeNpc?.role === 'crafter') {
+    return (
+      <ProfessionsModal
+        self={self}
+        onClose={onCloseModal}
+        onCraftRecipe={onCraftRecipe}
+      />
+    );
+  }
+
+  if (activeModal === 'systems' || activeNpc?.role === 'rebirth') {
+    return (
+      <SystemsModal
+        self={self}
+        initialTab={activeNpc?.role === 'rebirth' ? 'char_rebirth' : 'enhance'}
+        onClose={onCloseModal}
+        onOpenModal={onOpenModal}
+        onWarpMap={onWarpMap}
+        onCharacterRebirth={onCharacterRebirth}
+        onEnhanceSlot={onEnhanceSlot}
+        onFuseSlot={onFuseSlot}
+        onRebirthSlot={onRebirthSlot}
+        onGemSlot={onGemSlot}
+        onEvolveMount={onEvolveMount}
+        onAdoptPet={onAdoptPet}
+        onFeedPet={onFeedPet}
+        onExchangeItem={onExchangeItem}
+      />
+    );
+  }
+
   // NPC Dialog Modal (Quest / Shop / Blacksmith / Healer / Teleporter)
   if (activeNpc) {
     const upgradeStoneCount = self.inventory.reduce(
@@ -335,6 +397,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 {QUESTS.map((q) => {
                   const prog = self.quests.find((p) => p.questId === q.id);
                   const locked = self.level < q.minLevel;
+                  const rewardDef = q.rewardItemId ? getItemDef(q.rewardItemId) : undefined;
                   return (
                     <div
                       key={q.id}
@@ -347,7 +410,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                         <p className="text-xs text-stone-300">{q.description}</p>
                         <div className="text-xs font-mono-num text-amber-300/90">
                           รางวัล: {q.rewardExp} EXP · {q.rewardGold} G
-                          {q.rewardItemId && ITEMS[q.rewardItemId] ? ` · ${ITEMS[q.rewardItemId].name}` : ''}
+                          {rewardDef ? ` · ${rewardDef.name}` : ''}
                         </div>
                       </div>
                       <div className="shrink-0">
@@ -391,7 +454,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   </div>
                   <div className="space-y-2 max-h-[340px] overflow-y-auto rpg-scroll pr-1">
                     {SHOP_ITEM_IDS.map((id) => {
-                      const item = ITEMS[id];
+                      const item = getItemDef(id);
                       if (!item) return null;
                       return (
                         <div
@@ -423,7 +486,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       <p className="text-xs text-stone-500 py-4 text-center">ไม่มีไอเทมในกระเป๋า</p>
                     ) : (
                       self.inventory.map((inv) => {
-                        const def = ITEMS[inv.itemId];
+                        const def = getItemDef(inv.itemId);
                         if (!def) return null;
                         return (
                           <div
@@ -459,7 +522,17 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     ดีเบียมสีแดง: <strong className="font-mono-num text-amber-300">{upgradeStoneCount} ก้อน</strong> · อำพันลึกลับ:{' '}
                     <strong className="font-mono-num text-yellow-300">{amberCount} ชิ้น</strong>
                   </span>
-                  <span className="font-mono-num text-amber-300">ทอง: {self.gold.toLocaleString()} G</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono-num text-amber-300">ทอง: {self.gold.toLocaleString()} G</span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenModal('systems')}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded bg-violet-600 hover:bg-violet-500 text-white font-bold text-[11px] cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      ยกระดับ / ฟิวชัน / จุติ / มณี [U]
+                    </button>
+                  </div>
                 </div>
 
                 <label className="flex items-center justify-between gap-3 p-3 rounded-md bg-amber-950/30 border border-amber-700/50 cursor-pointer">
@@ -479,7 +552,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
                 {(['weapon', 'armor', 'accessory'] as EquipSlot[]).map((slot) => {
                   const eq = self.equipped[slot];
-                  const def = eq ? ITEMS[eq.itemId] : null;
+                  const def = eq ? getItemDef(eq.itemId) : null;
                   const plus = eq?.plusLevel ?? 0;
                   const rate = Math.round(getUpgradeSuccessRate(plus) * 100);
                   const cost = getDebiumUpgradeCost(plus);
@@ -627,6 +700,17 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   <span className="text-stone-400">
                     ({self.race === 'human' ? 'มนุษย์' : 'อสุรา'} · {cls.tier})
                   </span>
+                  {(self.rebirthCount ?? 0) > 0 && (
+                    <span
+                      className={`ml-2 px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                        (self.rebirthCount ?? 0) >= 6
+                          ? 'bg-red-950 text-red-300 border border-red-500/60'
+                          : 'bg-sky-950 text-sky-300 border border-sky-500/60'
+                      }`}
+                    >
+                      จุติ ★{self.rebirthCount}/6 (+{self.rebirthBonusPoints ?? 0} PT)
+                    </span>
+                  )}
                 </span>
                 <div className="flex items-center gap-2">
                   <span className="font-mono-num font-bold text-amber-300">
@@ -639,6 +723,14 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   >
                     <Crown className="w-3 h-3" />
                     สายอาชีพ [J]
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('systems')}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px] cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    จุติ/เสริมแกร่ง [U]
                   </button>
                 </div>
               </div>
@@ -702,14 +794,39 @@ export const GameModals: React.FC<GameModalsProps> = ({
               <div className="grid grid-cols-3 gap-2.5">
                 {(['weapon', 'armor', 'accessory'] as EquipSlot[]).map((slot) => {
                   const eq = self.equipped[slot];
-                  const def = eq ? ITEMS[eq.itemId] : null;
+                  const def = eq ? getItemDef(eq.itemId) : null;
                   const label = slot === 'weapon' ? 'อาวุธ' : slot === 'armor' ? 'ชุดเกราะ' : 'ประดับ';
+                  const hasEnhance = Boolean(eq && ((eq.enhanceTier ?? 0) > 0 || (eq.enhanceStep ?? 0) > 0));
                   return (
-                    <div key={slot} className="p-2.5 rounded bg-[#0e1119] border border-stone-700">
-                      <div className="text-[11px] text-stone-400">{label}</div>
-                      <div className="text-xs font-bold text-amber-200 truncate mt-0.5">
+                    <div key={slot} className="p-2.5 rounded bg-[#0e1119] border border-stone-700 space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-stone-400">
+                        <span>{label}</span>
+                        {eq?.rebirthLevel ? (
+                          <span className="text-amber-300 font-bold">★{eq.rebirthLevel}</span>
+                        ) : null}
+                      </div>
+                      <div className="text-xs font-bold text-amber-200 truncate">
                         {def ? `${def.name}${eq && eq.plusLevel > 0 ? ` +${eq.plusLevel}` : ''}` : 'ว่าง'}
                       </div>
+                      {eq && (hasEnhance || eq.fusionOptions?.length || eq.socketedGem) && (
+                        <div className="flex flex-wrap gap-1 text-[10px]">
+                          {hasEnhance && (
+                            <span className="px-1 rounded bg-sky-950 text-sky-300 border border-sky-700/60">
+                              ขั้น {eq.enhanceTier ?? 0}.{eq.enhanceStep ?? 0}
+                            </span>
+                          )}
+                          {eq.fusionOptions && eq.fusionOptions.length > 0 && (
+                            <span className="px-1 rounded bg-violet-950 text-violet-300 border border-violet-700/60">
+                              ฟิวชัน {eq.fusionOptions.length}
+                            </span>
+                          )}
+                          {eq.socketedGem && (
+                            <span className="px-1 rounded bg-emerald-950 text-emerald-300 border border-emerald-700/60">
+                              มณี R{eq.socketedGem.rank}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -717,16 +834,18 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-stone-300">
-                  <span>ไอเทมในกระเป๋า ({self.inventory.length}/32)</span>
+                  <span>ไอเทมในกระเป๋า ({self.inventory.length}/80)</span>
                   <span className="font-mono-num text-amber-300 font-bold">{self.gold.toLocaleString()} G</span>
                 </div>
                 {self.inventory.length === 0 ? (
                   <p className="text-xs text-stone-500 text-center py-6">กระเป๋ายังว่างเปล่า</p>
                 ) : (
                   self.inventory.map((inv) => {
-                    const def = ITEMS[inv.itemId];
+                    const def = getItemDef(inv.itemId);
                     if (!def) return null;
-                    const equipAllowed = def.equipSlot ? canEquipItemForJob(def, self.classId) : false;
+                    const curRebirth = self.rebirthCount ?? 0;
+                    const equipAllowed = def.equipSlot ? canEquipItemForJob(def, self.classId, curRebirth) : false;
+                    const needsRebirth = Boolean(def.requiredRebirth && curRebirth < def.requiredRebirth);
                     return (
                       <div
                         key={inv.uid}
@@ -754,11 +873,17 @@ export const GameModals: React.FC<GameModalsProps> = ({
                             <button
                               type="button"
                               disabled={!equipAllowed}
-                              title={equipAllowed ? 'สวมใส่อุปกรณ์นี้' : `อาชีพ ${cls.name} ไม่สามารถสวมใส่อาวุธชนิดนี้`}
+                              title={
+                                equipAllowed
+                                  ? 'สวมใส่อุปกรณ์นี้'
+                                  : needsRebirth
+                                    ? `ต้องจุติตัวละครอย่างน้อยรอบที่ ${def.requiredRebirth}`
+                                    : `อาชีพ ${cls.name} ไม่สามารถสวมใส่อาวุธชนิดนี้`
+                              }
                               onClick={() => onEquipItem(inv.uid)}
                               className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
                             >
-                              {equipAllowed ? 'สวมใส่' : 'ต่างสาย'}
+                              {equipAllowed ? 'สวมใส่' : needsRebirth ? `จุติ ${def.requiredRebirth}` : 'ต่างสาย'}
                             </button>
                           )}
                         </div>

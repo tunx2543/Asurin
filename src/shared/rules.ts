@@ -1,20 +1,40 @@
+import {
+  CHARACTER_REBIRTH_BONUS_PER_ROUND,
+  CHARACTER_REBIRTH_EXP_PENALTY_PCT,
+  CHARACTER_REBIRTH_MAX,
+  CHARACTER_REBIRTH_TIERS,
+  ENHANCE_TIER_RULES,
+  MOUNT_EVOLUTION_TIERS,
+  REBIRTH_OFFERINGS,
+  REBIRTH_RACE_SEALS,
+  REBIRTH_TABLET_RULES,
+} from './asuraSystemsData';
 import { CLASSES, ITEMS, JOBS, MAPS } from './gameData';
+import { resolveWikiItemDef } from './itemResolver';
+import { ASURA_GATHER_TABLE, ASURA_PROFESSIONS } from './professionsData';
 import { DEBIUM_UPGRADE_TABLE } from './wikiCatalog';
 import type {
+  ActivePetState,
   BaseStats,
   ClassId,
   DerivedStats,
   EquippedGear,
   FashionLoadout,
+  GearBonusOption,
   InventoryItem,
   ItemDef,
   JobId,
   MapId,
   PlayerState,
+  ProfessionProgress,
   RaceId,
   SpiritBonus,
   WeaponElement,
 } from './types';
+
+export function getItemDef(itemId: string): ItemDef | undefined {
+  return ITEMS[itemId] ?? resolveWikiItemDef(itemId);
+}
 
 export const ELEMENT_OPTIONS: WeaponElement[] = [
   'ปกติ',
@@ -188,8 +208,11 @@ export function canDrawSpirit(
   return { ok: true };
 }
 
-export function canEquipItemForJob(itemDef: ItemDef, jobId: JobId): boolean {
+export function canEquipItemForJob(itemDef: ItemDef, jobId: JobId, rebirthCount = 0): boolean {
   if (!itemDef.equipSlot) return false;
+  if (itemDef.requiredRebirth && rebirthCount < itemDef.requiredRebirth) {
+    return false;
+  }
   if (itemDef.equipSlot !== 'weapon') return true;
   if (itemDef.allowedClasses && itemDef.allowedClasses.length > 0) {
     return itemDef.allowedClasses.includes(jobId);
@@ -216,8 +239,20 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
   matk: number;
   def: number;
   bonusStats: BaseStats;
+  extraDerived: Record<GearBonusOption['stat'], number>;
 } {
   const bonusStats: BaseStats = { str: 0, agi: 0, vit: 0, int: 0, dex: 0, luk: 0 };
+  const extraDerived: Record<GearBonusOption['stat'], number> = {
+    atk: 0,
+    matk: 0,
+    def: 0,
+    mdef: 0,
+    maxHp: 0,
+    maxMp: 0,
+    hit: 0,
+    flee: 0,
+    critPct: 0,
+  };
   let atk = 0;
   let matk = 0;
   let def = 0;
@@ -225,17 +260,23 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
   const slots: Array<InventoryItem | null> = [equipped.weapon, equipped.armor, equipped.accessory];
   for (const invItem of slots) {
     if (!invItem) continue;
-    const itemDef = ITEMS[invItem.itemId];
+    const itemDef = getItemDef(invItem.itemId);
     if (!itemDef) continue;
 
     const plus = Math.max(0, invItem.plusLevel || 0);
+    const enhanceSteps = Math.max(0, (invItem.enhanceTier ?? 0) * 10 + (invItem.enhanceStep ?? 0));
+    const rebirthMult = 1 + Math.max(0, invItem.rebirthLevel ?? 0) * 0.15;
+
     // +N upgrade scaling: +5 ATK/MATK per +1 on weapon, +3 DEF per +1 on armor/acc
     if (itemDef.equipSlot === 'weapon') {
-      atk += (itemDef.atkBonus ?? 0) + (itemDef.atkBonus ? plus * 5 : 0);
-      matk += (itemDef.matkBonus ?? 0) + (itemDef.matkBonus ? plus * 5 : 0);
-      if (!itemDef.atkBonus && !itemDef.matkBonus) atk += plus * 4;
+      const baseAtk = (itemDef.atkBonus ?? 0) * rebirthMult;
+      const baseMatk = (itemDef.matkBonus ?? 0) * rebirthMult;
+      atk += Math.round(baseAtk) + (itemDef.atkBonus ? plus * 5 : 0) + enhanceSteps * 3;
+      matk += Math.round(baseMatk) + (itemDef.matkBonus ? plus * 5 : 0) + (itemDef.matkBonus ? enhanceSteps * 3 : 0);
+      if (!itemDef.atkBonus && !itemDef.matkBonus) atk += plus * 4 + enhanceSteps * 3;
     } else {
-      def += (itemDef.defBonus ?? 0) + plus * 3;
+      const baseDef = (itemDef.defBonus ?? 0) * rebirthMult;
+      def += Math.round(baseDef) + plus * 3 + enhanceSteps * 2;
     }
 
     if (itemDef.statBonuses) {
@@ -246,9 +287,62 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
       bonusStats.dex += itemDef.statBonuses.dex ?? 0;
       bonusStats.luk = (bonusStats.luk ?? 0) + (itemDef.statBonuses.luk ?? 0);
     }
+
+    if (Array.isArray(invItem.fusionOptions)) {
+      for (const opt of invItem.fusionOptions) {
+        extraDerived[opt.stat] = (extraDerived[opt.stat] ?? 0) + opt.value;
+      }
+    }
+    if (invItem.socketedGem) {
+      const gemEffRank = Math.min(invItem.socketedGem.rank, invItem.gemSlotLevel ?? 1);
+      const scale = gemEffRank / invItem.socketedGem.rank;
+      extraDerived[invItem.socketedGem.stat] =
+        (extraDerived[invItem.socketedGem.stat] ?? 0) + Math.round(invItem.socketedGem.value * scale);
+    }
   }
 
-  return { atk, matk, def, bonusStats };
+  return { atk, matk, def, bonusStats, extraDerived };
+}
+
+export function getPetBonusSummary(pet?: ActivePetState | null): {
+  atk: number;
+  matk: number;
+  def: number;
+  maxHp: number;
+  hit: number;
+  flee: number;
+  unlockedSkills: number;
+} {
+  if (!pet) {
+    return { atk: 0, matk: 0, def: 0, maxHp: 0, hit: 0, flee: 0, unlockedSkills: 0 };
+  }
+  const lv = Math.max(1, Math.min(99, pet.level || 1));
+  const unlockedSkills = (lv >= 21 ? 1 : 0) + (lv >= 41 ? 1 : 0) + (lv >= 61 ? 1 : 0);
+  const skillScale = 1 + unlockedSkills * 0.25;
+  const line = pet.line || 'สายสมดุล';
+
+  let atk = Math.round((6 + lv * 1.1) * skillScale);
+  let matk = Math.round((6 + lv * 1.1) * skillScale);
+  let def = Math.round((4 + lv * 0.6) * skillScale);
+  let maxHp = Math.round((60 + lv * 12) * skillScale);
+  let hit = Math.round((4 + lv * 0.4) * skillScale);
+  let flee = Math.round((3 + lv * 0.35) * skillScale);
+
+  if (line.includes('กำลัง')) {
+    atk = Math.round(atk * 1.45);
+    maxHp = Math.round(maxHp * 1.25);
+  } else if (line.includes('ปัญญา')) {
+    matk = Math.round(matk * 1.45);
+    hit = Math.round(hit * 1.3);
+  } else if (line.includes('ว่องไว')) {
+    flee = Math.round(flee * 1.6);
+    hit = Math.round(hit * 1.35);
+  } else {
+    def = Math.round(def * 1.3);
+    maxHp = Math.round(maxHp * 1.25);
+  }
+
+  return { atk, matk, def, maxHp, hit, flee, unlockedSkills };
 }
 
 export function calculateDerivedStats(
@@ -260,11 +354,18 @@ export function calculateDerivedStats(
   collectedSpirits: JobId[] = [],
   raceOverride?: RaceId,
   fashion?: FashionLoadout,
+  activePet?: ActivePetState | null,
+  mountRank = 0,
 ): DerivedStats {
   const job = CLASSES[classId] ?? CLASSES.cadet;
   const race = raceOverride ?? job.race;
   const eq = getEquipmentStatTotals(equipped);
   const spirit = calculateSpiritBonuses(collectedSpirits, race);
+  const petBonus = getPetBonusSummary(activePet);
+  const mountTier = fashion?.mountId
+    ? MOUNT_EVOLUTION_TIERS.find((t) => t.toRank === mountRank)
+    : undefined;
+  const mountMult = mountTier ? 1 + mountTier.statBonusPct / 100 : 1;
 
   const str = baseStats.str + eq.bonusStats.str;
   const agi = baseStats.agi + eq.bonusStats.agi;
@@ -277,27 +378,41 @@ export function calculateDerivedStats(
   const tierBonusMp = job.tier === 'T2' ? 80 : job.tier === 'T1' ? 25 : 0;
   const tierBonusOffense = job.tier === 'T2' ? 20 : job.tier === 'T1' ? 8 : 0;
 
-  const maxHp = Math.round(110 + level * 26 + vit * 14 + tierBonusHp + spirit.hpMax);
-  const maxMp = Math.round(50 + level * 10 + int * 9 + tierBonusMp + spirit.mpMax);
+  const maxHp = Math.round(
+    (110 + level * 26 + vit * 14 + tierBonusHp + spirit.hpMax + eq.extraDerived.maxHp + petBonus.maxHp) *
+      mountMult,
+  );
+  const maxMp = Math.round(50 + level * 10 + int * 9 + tierBonusMp + spirit.mpMax + eq.extraDerived.maxMp);
 
-  const rawAtk = 10 + level * 2.5 + str * 2.4 + dex * 0.7 + eq.atk + tierBonusOffense + spirit.atk;
-  const rawMatk = 10 + level * 2.5 + int * 2.8 + dex * 0.5 + eq.matk + tierBonusOffense + spirit.matk;
-  const rawDef = 4 + level * 1.2 + vit * 1.3 + eq.def + Math.round(spirit.def * 0.25);
-  const rawMdef = 4 + level * 1.1 + int * 0.8 + vit * 0.6 + Math.round(spirit.mdef * 0.25);
+  const rawAtk =
+    10 + level * 2.5 + str * 2.4 + dex * 0.7 + eq.atk + tierBonusOffense + spirit.atk + eq.extraDerived.atk + petBonus.atk;
+  const rawMatk =
+    10 + level * 2.5 + int * 2.8 + dex * 0.5 + eq.matk + tierBonusOffense + spirit.matk + eq.extraDerived.matk + petBonus.matk;
+  const rawDef =
+    4 + level * 1.2 + vit * 1.3 + eq.def + Math.round(spirit.def * 0.25) + eq.extraDerived.def + petBonus.def;
+  const rawMdef =
+    4 + level * 1.1 + int * 0.8 + vit * 0.6 + Math.round(spirit.mdef * 0.25) + eq.extraDerived.mdef;
 
-  const buffMult = buffActive ? 1.25 : 1;
+  const buffMult = (buffActive ? 1.25 : 1) * mountMult;
   const atk = Math.round(rawAtk * buffMult);
   const matk = Math.round(rawMatk * buffMult);
   const def = Math.round(rawDef * buffMult);
   const mdef = Math.round(rawMdef * buffMult);
 
-  const hit = Math.round(78 + level * 2 + dex * 2.2 + agi * 0.5 + spirit.hit);
-  const flee = Math.round(8 + level * 1.2 + agi * 1.8 + spirit.flee);
-  const critChance = Math.min(0.65, 0.05 + dex * 0.006 + agi * 0.004 + Math.max(0, luk - 5) * 0.004 + spirit.critPct / 100);
+  const hit = Math.round(78 + level * 2 + dex * 2.2 + agi * 0.5 + spirit.hit + eq.extraDerived.hit + petBonus.hit);
+  const flee = Math.round(8 + level * 1.2 + agi * 1.8 + spirit.flee + eq.extraDerived.flee + petBonus.flee);
+  const critChance = Math.min(
+    0.7,
+    0.05 +
+      dex * 0.006 +
+      agi * 0.004 +
+      Math.max(0, luk - 5) * 0.004 +
+      (spirit.critPct + eq.extraDerived.critPct) / 100,
+  );
   const critMultiplier = 1.65 + Math.max(0, luk - 5) * 0.005 + spirit.critDmgPct / 100;
   const attackCooldownMs = Math.max(360, Math.round(920 - agi * 12 - dex * 5));
-  const mountBonus = fashion?.mountId ? 44 : 0;
-  const moveSpeed = Math.min(365, Math.round(192 + agi * 1.9 + mountBonus));
+  const mountBonus = fashion?.mountId ? 44 + (mountTier?.speedBonus ?? 0) : 0;
+  const moveSpeed = Math.min(410, Math.round(192 + agi * 1.9 + mountBonus));
 
   return {
     maxHp,
@@ -363,6 +478,9 @@ export function applyExpAndLevelUp(
     | 'race'
     | 'collectedSpirits'
     | 'fashion'
+    | 'activePet'
+    | 'mountRank'
+    | 'rebirthCount'
     | 'hp'
     | 'mp'
     | 'maxHp'
@@ -370,7 +488,10 @@ export function applyExpAndLevelUp(
   >,
   gainedExp: number,
 ): { leveledUp: boolean; levelsGained: number } {
-  player.exp += Math.max(0, Math.floor(gainedExp));
+  const rebPenalty = Math.max(0.5, 1 - ((player.rebirthCount ?? 0) * CHARACTER_REBIRTH_EXP_PENALTY_PCT) / 100);
+  const rawGain = Math.max(0, Math.floor(gainedExp));
+  const adjustedGain = rawGain > 0 ? Math.max(1, Math.floor(rawGain * rebPenalty)) : 0;
+  player.exp += adjustedGain;
   let levelsGained = 0;
 
   while (player.exp >= player.expToNext && player.level < 99) {
@@ -390,6 +511,8 @@ export function applyExpAndLevelUp(
     player.collectedSpirits,
     player.race,
     player.fashion,
+    player.activePet,
+    player.mountRank ?? 0,
   );
   player.maxHp = derived.maxHp;
   player.maxMp = derived.maxMp;
@@ -451,6 +574,301 @@ export function attemptUpgrade(
   };
 }
 
+export function createDefaultProfessions(): Record<number, ProfessionProgress> {
+  const result: Record<number, ProfessionProgress> = {};
+  for (const p of ASURA_PROFESSIONS) {
+    result[p.id] = { level: 1, exp: 0 };
+  }
+  return result;
+}
+
+export function professionExpRequired(level: number): number {
+  const lv = Math.max(1, Math.floor(level));
+  return Math.round(25 * lv * lv + 35 * lv);
+}
+
+export function applyProfessionExp(
+  prog: ProfessionProgress,
+  gainedExp: number,
+  maxLevel: number,
+): { leveledUp: boolean; newLevel: number } {
+  let leveledUp = false;
+  prog.exp += Math.max(0, Math.floor(gainedExp));
+  while (prog.level < maxLevel) {
+    const need = professionExpRequired(prog.level);
+    if (prog.exp < need) break;
+    prog.exp -= need;
+    prog.level += 1;
+    leveledUp = true;
+  }
+  if (prog.level >= maxLevel) {
+    prog.exp = 0;
+  }
+  return { leveledUp, newLevel: prog.level };
+}
+
+export function getGatherItemsForNode(profId: number, tierLevel: number): string[] {
+  const matches: string[] = [];
+  for (const [key, sources] of Object.entries(ASURA_GATHER_TABLE)) {
+    if (sources.some((s) => s.profId === profId && s.reqLevel <= tierLevel)) {
+      matches.push(`wiki_${key}`);
+    }
+  }
+  return matches;
+}
+
+export function petExpRequired(level: number): number {
+  const lv = Math.max(1, Math.floor(level));
+  return Math.round(60 * lv * lv + 80 * lv);
+}
+
+export function applyPetExp(pet: ActivePetState, gainedExp: number): { leveledUp: boolean; newLevel: number } {
+  let leveledUp = false;
+  pet.exp += Math.max(0, Math.floor(gainedExp));
+  while (pet.level < 99) {
+    const need = petExpRequired(pet.level);
+    if (pet.exp < need) break;
+    pet.exp -= need;
+    pet.level += 1;
+    leveledUp = true;
+  }
+  return { leveledUp, newLevel: pet.level };
+}
+
+export function attemptGearEnhance(
+  currentTier: number,
+  currentStep: number,
+  rng: () => number = Math.random,
+): { success: boolean; newTier: number; newStep: number; promoted: boolean } {
+  if (currentTier >= 4 && currentStep >= 9) {
+    return { success: false, newTier: 4, newStep: 9, promoted: false };
+  }
+  const rule = ENHANCE_TIER_RULES[Math.max(0, Math.min(4, currentTier))];
+  const isPromote = currentStep >= 9;
+  const ratePct = isPromote ? rule.promoteRatePct : rule.stepRatePct;
+  const success = rng() * 100 <= ratePct;
+  if (!success) {
+    return { success: false, newTier: currentTier, newStep: currentStep, promoted: false };
+  }
+  if (isPromote) {
+    return { success: true, newTier: Math.min(4, currentTier + 1), newStep: 0, promoted: true };
+  }
+  return { success: true, newTier: currentTier, newStep: Math.min(9, currentStep + 1), promoted: false };
+}
+
+export function rollFusionOptions(rng: () => number = Math.random): GearBonusOption[] {
+  const pool: Array<{ stat: GearBonusOption['stat']; label: string; min: number; max: number }> = [
+    { stat: 'atk', label: 'พลังโจมตีกายภาพ', min: 14, max: 36 },
+    { stat: 'matk', label: 'พลังโจมตีเวท', min: 14, max: 36 },
+    { stat: 'def', label: 'พลังป้องกัน', min: 10, max: 26 },
+    { stat: 'mdef', label: 'ต้านทานเวท', min: 10, max: 26 },
+    { stat: 'maxHp', label: 'พลังชีวิตสูงสุด', min: 180, max: 520 },
+    { stat: 'maxMp', label: 'พลังเวทสูงสุด', min: 90, max: 260 },
+    { stat: 'hit', label: 'ความแม่นยำ', min: 12, max: 28 },
+    { stat: 'flee', label: 'อัตราหลบหลีก', min: 10, max: 24 },
+    { stat: 'critPct', label: 'อัตราคริติคอล (%)', min: 2, max: 6 },
+  ];
+  const count = rng() < 0.35 ? 3 : 2;
+  const chosen: GearBonusOption[] = [];
+  const remaining = [...pool];
+  while (chosen.length < count && remaining.length > 0) {
+    const idx = Math.min(remaining.length - 1, Math.max(0, Math.floor(rng() * remaining.length)));
+    const [pick] = remaining.splice(idx, 1);
+    const val = pick.min + Math.floor(rng() * (pick.max - pick.min + 1));
+    chosen.push({ stat: pick.stat, label: pick.label, value: val });
+  }
+  return chosen;
+}
+
+export function attemptGearRebirth(
+  currentRebirth: number,
+  tabletItemId: string,
+  rng: () => number = Math.random,
+): { success: boolean; newRebirth: number; ratePct: number } {
+  if (currentRebirth >= 6) {
+    return { success: false, newRebirth: 6, ratePct: 0 };
+  }
+  const tablet = REBIRTH_TABLET_RULES.find((t) => t.itemId === tabletItemId);
+  const ratePct = tablet ? tablet.ratesPct[currentRebirth] ?? 0 : 0;
+  if (ratePct <= 0) {
+    return { success: false, newRebirth: currentRebirth, ratePct: 0 };
+  }
+  const success = rng() * 100 <= ratePct;
+  return {
+    success,
+    newRebirth: success ? currentRebirth + 1 : currentRebirth,
+    ratePct,
+  };
+}
+
+export function getCharacterRebirthCheck(
+  player: Pick<PlayerState, 'level' | 'gold' | 'race' | 'inventory' | 'rebirthCount'>,
+  mode: 'quest' | 'billa',
+): {
+  ok: boolean;
+  reason?: string;
+  currentRebirth: number;
+  nextRound: number;
+  fee: number;
+  missingItems: string[];
+} {
+  const currentRebirth = Math.max(0, Math.floor(player.rebirthCount ?? 0));
+  if (currentRebirth >= CHARACTER_REBIRTH_MAX) {
+    return {
+      ok: false,
+      reason: `ตัวละครจุติครบสูงสุด ${CHARACTER_REBIRTH_MAX} รอบแล้ว`,
+      currentRebirth,
+      nextRound: CHARACTER_REBIRTH_MAX,
+      fee: 0,
+      missingItems: [],
+    };
+  }
+  const nextRule = CHARACTER_REBIRTH_TIERS[currentRebirth];
+  const fee = mode === 'billa' ? nextRule.billaFee : nextRule.questFee;
+
+  if (player.level < nextRule.reqLevel) {
+    return {
+      ok: false,
+      reason: `ต้องมีเลเวล ${nextRule.reqLevel} ก่อนจึงจะจุติได้ (ปัจจุบัน Lv.${player.level})`,
+      currentRebirth,
+      nextRound: nextRule.round,
+      fee,
+      missingItems: [],
+    };
+  }
+
+  const missingItems: string[] = [];
+  if (mode === 'quest') {
+    const countItem = (id: string) =>
+      player.inventory.reduce((sum, it) => (it.itemId === id ? sum + it.quantity : sum), 0);
+    for (const off of REBIRTH_OFFERINGS) {
+      if (countItem(off.itemId) < 1) {
+        missingItems.push(off.label);
+      }
+    }
+    const seal = REBIRTH_RACE_SEALS[player.race];
+    if (seal && countItem(seal.itemId) < 1) {
+      missingItems.push(seal.label);
+    }
+    if (missingItems.length > 0) {
+      return {
+        ok: false,
+        reason: `ยังขาดเครื่องบูชาแห่งเทพ: ${missingItems.slice(0, 3).join(', ')}${missingItems.length > 3 ? ` และอีก ${missingItems.length - 3} ชิ้น` : ''}`,
+        currentRebirth,
+        nextRound: nextRule.round,
+        fee,
+        missingItems,
+      };
+    }
+  }
+
+  if (player.gold < fee) {
+    return {
+      ok: false,
+      reason: `ต้องใช้เงิน ${fee.toLocaleString()} G สำหรับค่าธรรมเนียมจุติรอบที่ ${nextRule.round}`,
+      currentRebirth,
+      nextRound: nextRule.round,
+      fee,
+      missingItems,
+    };
+  }
+
+  return {
+    ok: true,
+    currentRebirth,
+    nextRound: nextRule.round,
+    fee,
+    missingItems: [],
+  };
+}
+
+export function executeCharacterRebirth(
+  player: PlayerState,
+  mode: 'quest' | 'billa',
+): {
+  ok: boolean;
+  reason?: string;
+  newRebirth: number;
+  bonusPointsAdded: number;
+  totalBonusPoints: number;
+} {
+  const check = getCharacterRebirthCheck(player, mode);
+  if (!check.ok) {
+    return {
+      ok: false,
+      reason: check.reason,
+      newRebirth: check.currentRebirth,
+      bonusPointsAdded: 0,
+      totalBonusPoints: player.rebirthBonusPoints ?? check.currentRebirth * CHARACTER_REBIRTH_BONUS_PER_ROUND,
+    };
+  }
+
+  player.gold -= check.fee;
+
+  if (mode === 'quest') {
+    const consumeOne = (itemId: string) => {
+      for (let i = player.inventory.length - 1; i >= 0; i -= 1) {
+        if (player.inventory[i].itemId !== itemId) continue;
+        player.inventory[i].quantity -= 1;
+        if (player.inventory[i].quantity <= 0) {
+          player.inventory.splice(i, 1);
+        }
+        return;
+      }
+    };
+    for (const off of REBIRTH_OFFERINGS) consumeOne(off.itemId);
+    const seal = REBIRTH_RACE_SEALS[player.race];
+    if (seal) consumeOne(seal.itemId);
+  }
+
+  const nextRebirth = check.nextRound;
+  player.rebirthCount = nextRebirth;
+  player.rebirthBonusPoints = nextRebirth * CHARACTER_REBIRTH_BONUS_PER_ROUND;
+
+  const starterClass: JobId = player.race === 'asura' ? 'apprentice' : 'cadet';
+  const starterDef = CLASSES[starterClass];
+  player.classId = starterClass;
+  player.level = 1;
+  player.exp = 0;
+  player.expToNext = expRequiredForLevel(1);
+  player.baseStats = { ...starterDef.baseStats, luk: starterDef.baseStats.luk ?? 5 };
+  player.statPoints = 3 + player.rebirthBonusPoints;
+  player.skillCooldowns = {};
+
+  // Unequip weapon if starter job cannot wield it (keeping inventory safe)
+  if (player.equipped.weapon) {
+    const wpDef = getItemDef(player.equipped.weapon.itemId);
+    if (wpDef && !canEquipItemForJob(wpDef, starterClass, nextRebirth) && player.inventory.length < 80) {
+      player.inventory.push(player.equipped.weapon);
+      player.equipped.weapon = null;
+    }
+  }
+
+  const derived = calculateDerivedStats(
+    player.baseStats,
+    player.level,
+    player.equipped,
+    player.classId,
+    false,
+    player.collectedSpirits,
+    player.race,
+    player.fashion,
+    player.activePet,
+    player.mountRank ?? 0,
+  );
+  player.maxHp = derived.maxHp;
+  player.maxMp = derived.maxMp;
+  player.hp = player.maxHp;
+  player.mp = player.maxMp;
+
+  return {
+    ok: true,
+    newRebirth: nextRebirth,
+    bonusPointsAdded: CHARACTER_REBIRTH_BONUS_PER_ROUND,
+    totalBonusPoints: player.rebirthBonusPoints,
+  };
+}
+
 export function createStarterPlayer(
   id: string,
   name: string,
@@ -478,6 +896,7 @@ export function createStarterPlayer(
     unlockedJobs.unshift(cls.race === 'human' ? 'cadet' : 'apprentice', ...cls.requiredJobs);
   }
 
+  const professions = createDefaultProfessions();
   const derived = calculateDerivedStats(baseStats, 1, equipped, cls.id, false, [], cls.race, fashion);
   const town = MAPS.town;
 
@@ -502,7 +921,7 @@ export function createStarterPlayer(
     maxHp: derived.maxHp,
     mp: derived.maxMp,
     maxMp: derived.maxMp,
-    gold: 600,
+    gold: 800,
     statPoints: 3,
     baseStats,
     equipped,
@@ -512,6 +931,8 @@ export function createStarterPlayer(
       { uid: `${id}_scroll`, itemId: 'scroll_town', quantity: 2, plusLevel: 0 },
       { uid: `${id}_stone`, itemId: 'stone_upgrade', quantity: 3, plusLevel: 0 },
       { uid: `${id}_amber`, itemId: 'amber_insurance', quantity: 3, plusLevel: 0 },
+      { uid: `${id}_alex`, itemId: 'wiki_2210', quantity: 5, plusLevel: 0 },
+      { uid: `${id}_ether`, itemId: 'wiki_2456', quantity: 2, plusLevel: 0 },
     ],
     quests: [],
     killsTotal: 0,
@@ -520,6 +941,11 @@ export function createStarterPlayer(
     lastAttackAt: 0,
     isMoving: false,
     activeElement: 'ปกติ',
+    professions,
+    activePet: null,
+    mountRank: 0,
+    rebirthCount: 0,
+    rebirthBonusPoints: 0,
   };
 }
 

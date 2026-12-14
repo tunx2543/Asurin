@@ -15,6 +15,7 @@ export interface CharacterSpriteParams {
   weaponPlus?: number;
   lastSwingAt?: number;
   buffActive?: boolean;
+  rebirthCount?: number;
   nowEpoch: number;
   nowPerf: number;
 }
@@ -69,6 +70,42 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     ctx.beginPath();
     ctx.ellipse(0, 14, 24, 10, 0, 0, Math.PI * 2);
     ctx.stroke();
+  }
+
+  // 2b. Character Rebirth Lightning Aura (Blue for 1-5, Red for 6)
+  const reb = p.rebirthCount ?? 0;
+  if (reb > 0) {
+    const isRed = reb >= 6;
+    const pulse = 0.55 + 0.45 * Math.sin(p.nowPerf * 0.01);
+    ctx.save();
+    ctx.strokeStyle = isRed
+      ? `rgba(239, 68, 68, ${0.48 + pulse * 0.36})`
+      : `rgba(56, 189, 248, ${0.42 + pulse * 0.34})`;
+    ctx.lineWidth = isRed ? 2.4 : 1.9;
+    ctx.beginPath();
+    ctx.ellipse(0, 13, 27, 11.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Crackling lightning arcs around the character
+    const arcCount = Math.min(4, 1 + Math.ceil(reb / 2));
+    const phase = Math.floor(p.nowPerf / 110);
+    ctx.strokeStyle = isRed ? '#fca5a5' : '#bae6fd';
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < arcCount; i += 1) {
+      const ang = ((phase * 1.3 + i * 2.1) % (Math.PI * 2));
+      const sx = Math.cos(ang) * 20;
+      const sy = charY + 2 + Math.sin(ang) * 10;
+      const mx = sx * 0.65 + (((i + phase) % 2 === 0 ? 1 : -1) * 5);
+      const my = sy - 14;
+      const ex = sx * 0.85;
+      const ey = sy - 26;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(mx, my);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   // 3. Fashion Mount (behind rider)

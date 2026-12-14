@@ -3,11 +3,28 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { CLASSES, ITEMS, JOBS, MAP_ORDER, MAPS, MONSTERS, QUESTS } from './src/shared/gameData';
+import {
+  ASURA_EXCHANGE_OFFERS,
+  CHARACTER_REBIRTH_MAX,
+  CHARACTER_REBIRTH_TIERS,
+  ENHANCE_TIER_RULES,
+  MOUNT_EVOLUTION_TIERS,
+  REBIRTH_OFFERINGS,
+  REBIRTH_TABLET_RULES,
+  SOUL_GEM_OPTIONS,
+} from './src/shared/asuraSystemsData';
 import { getFashionItem } from './src/shared/fashionData';
+import { CLASSES, JOBS, MAP_ORDER, MAPS, MONSTERS, QUESTS } from './src/shared/gameData';
+import { getRandomRebirthGearIds, getRandomWikiEquipIdsInRange } from './src/shared/itemResolver';
+import { ASURA_PETS } from './src/shared/petsData';
+import { ASURA_CRAFT_RECIPES, ASURA_PROFESSIONS } from './src/shared/professionsData';
 import {
   ELEMENT_OPTIONS,
   applyExpAndLevelUp,
+  applyPetExp,
+  applyProfessionExp,
+  attemptGearEnhance,
+  attemptGearRebirth,
   attemptUpgrade,
   calculateDamage,
   calculateDerivedStats,
@@ -15,14 +32,20 @@ import {
   canDrawSpirit,
   canEquipItemForJob,
   createDefaultFashion,
+  createDefaultProfessions,
   createStarterPlayer,
+  executeCharacterRebirth,
   expRequiredForLevel,
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
+  getGatherItemsForNode,
+  getItemDef,
   inferSkillElement,
   resolveMapPosition,
+  rollFusionOptions,
 } from './src/shared/rules';
+import { buildGatheringNodesForMap } from './src/shared/worldBuilder';
 import type {
   BossStatusEntry,
   ChatMessage,
@@ -30,6 +53,8 @@ import type {
   CombatEffectEvent,
   EquipSlot,
   FloatingTextEvent,
+  GatheringNodeEntity,
+  InventoryItem,
   LootDrop,
   MapId,
   MonsterEntity,
@@ -49,42 +74,11 @@ interface ClientSession {
 }
 
 const sessions = new Map<WebSocket, ClientSession>();
-const monstersByMap: Record<MapId, MonsterEntity[]> = {
-  town: [],
-  meadow: [],
-  forest: [],
-  ruins: [],
-  snowfield: [],
-  volcano: [],
-  boss_sanctum: [],
-};
-const lootByMap: Record<MapId, LootDrop[]> = {
-  town: [],
-  meadow: [],
-  forest: [],
-  ruins: [],
-  snowfield: [],
-  volcano: [],
-  boss_sanctum: [],
-};
-const pendingEffects: Record<MapId, CombatEffectEvent[]> = {
-  town: [],
-  meadow: [],
-  forest: [],
-  ruins: [],
-  snowfield: [],
-  volcano: [],
-  boss_sanctum: [],
-};
-const pendingTexts: Record<MapId, FloatingTextEvent[]> = {
-  town: [],
-  meadow: [],
-  forest: [],
-  ruins: [],
-  snowfield: [],
-  volcano: [],
-  boss_sanctum: [],
-};
+const monstersByMap: Record<MapId, MonsterEntity[]> = {};
+const lootByMap: Record<MapId, LootDrop[]> = {};
+const gatheringNodesByMap: Record<MapId, GatheringNodeEntity[]> = {};
+const pendingEffects: Record<MapId, CombatEffectEvent[]> = {};
+const pendingTexts: Record<MapId, FloatingTextEvent[]> = {};
 
 let uidCounter = 1;
 function nextUid(prefix: string): string {
@@ -96,6 +90,10 @@ function spawnAllMonsters() {
   for (const mapId of Object.keys(MAPS) as MapId[]) {
     const mapDef = MAPS[mapId];
     monstersByMap[mapId] = [];
+    lootByMap[mapId] = [];
+    gatheringNodesByMap[mapId] = buildGatheringNodesForMap(mapDef);
+    pendingEffects[mapId] = [];
+    pendingTexts[mapId] = [];
     for (const spawner of mapDef.monsterSpawns) {
       const mDef = MONSTERS[spawner.monsterId];
       if (!mDef) continue;
@@ -233,11 +231,35 @@ function toPublicPlayer(s: ClientSession): PublicPlayer {
     isMoving: p.isMoving,
     lastSwingAt: s.lastSwingAt,
     buffActive: p.buffUntil > Date.now(),
+    activePet: p.activePet
+      ? { petId: p.activePet.petId, name: p.activePet.name, imgUrl: p.activePet.imgUrl, level: p.activePet.level }
+      : null,
+    mountRank: p.mountRank ?? 0,
+    rebirthCount: p.rebirthCount ?? 0,
   };
 }
 
+function countInventoryItem(player: PlayerState, itemId: string): number {
+  return player.inventory.reduce((sum, it) => (it.itemId === itemId ? sum + it.quantity : sum), 0);
+}
+
+function consumeInventoryItem(player: PlayerState, itemId: string, qty: number): boolean {
+  if (qty <= 0) return true;
+  if (countInventoryItem(player, itemId) < qty) return false;
+  let remaining = qty;
+  for (let i = player.inventory.length - 1; i >= 0 && remaining > 0; i -= 1) {
+    const it = player.inventory[i];
+    if (it.itemId !== itemId) continue;
+    const take = Math.min(remaining, it.quantity);
+    it.quantity -= take;
+    remaining -= take;
+    if (it.quantity <= 0) player.inventory.splice(i, 1);
+  }
+  return true;
+}
+
 function addItemToInventory(player: PlayerState, itemId: string, quantity = 1, plusLevel = 0): boolean {
-  const itemDef = ITEMS[itemId];
+  const itemDef = getItemDef(itemId);
   if (!itemDef) return false;
   const stackable =
     itemDef.category === 'consumable' || itemDef.category === 'material' || itemDef.category === 'scroll';
@@ -250,7 +272,7 @@ function addItemToInventory(player: PlayerState, itemId: string, quantity = 1, p
     }
   }
 
-  if (player.inventory.length >= 32) {
+  if (player.inventory.length >= 80) {
     return false;
   }
 
@@ -273,6 +295,8 @@ function refreshPlayerVitals(player: PlayerState) {
     player.collectedSpirits,
     player.race,
     player.fashion,
+    player.activePet,
+    player.mountRank ?? 0,
   );
   player.maxHp = derived.maxHp;
   player.maxMp = derived.maxMp;
@@ -304,7 +328,7 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     }
   }
 
-  // Grant EXP directly to killer + nearby map players
+  // Grant EXP directly to killer + Pet EXP
   const oldLevel = killer.level;
   const lvlRes = applyExpAndLevelUp(killer, mDef.expReward);
   addFloatingText(mob.mapId, {
@@ -313,6 +337,52 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     text: `+${mDef.expReward} EXP`,
     tone: 'exp',
   });
+
+  if (killer.activePet) {
+    const petExpGain = Math.max(8, Math.round(mDef.expReward * 0.45));
+    const petLvl = applyPetExp(killer.activePet, petExpGain);
+    if (petLvl.leveledUp) {
+      refreshPlayerVitals(killer);
+      addFloatingText(mob.mapId, {
+        x: killer.x - 16,
+        y: killer.y - 44,
+        text: `${killer.activePet.name} Lv.${petLvl.newLevel}!`,
+        tone: 'gold',
+      });
+    }
+  }
+
+  // Profession EXP & Hunting / Skinning drops (9001 ล่าสัตว์, 9004 ลอกหนังสัตว์)
+  if (!killer.professions) killer.professions = createDefaultProfessions();
+  const huntProg = killer.professions[9001] ?? (killer.professions[9001] = { level: 1, exp: 0 });
+  const skinProg = killer.professions[9004] ?? (killer.professions[9004] = { level: 1, exp: 0 });
+  const huntTier = Math.min(5, huntProg.level);
+  const skinTier = Math.min(5, skinProg.level);
+
+  const raceStr = `${mDef.race ?? ''} ${mDef.name}`;
+  if (Math.random() < 0.34) {
+    let meatId = 'wiki_5148';
+    if (/ปลา|ปู|เงือก|น้ำ|กุ้ง|หอย/.test(raceStr)) meatId = 'wiki_5148';
+    else if (/นก|วิหค|ค้างคาว|อินทรี|แร้ง|ผึ้ง|แมลง/.test(raceStr)) meatId = 'wiki_3825';
+    else if (/มังกร|ไวเวิร์น|อสูร/.test(raceStr)) meatId = 'wiki_5149';
+    else {
+      const pool9001 = getGatherItemsForNode(9001, huntTier);
+      if (pool9001.length > 0) meatId = pool9001[Math.floor(Math.random() * pool9001.length)];
+    }
+    if (getItemDef(meatId)) {
+      addItemToInventory(killer, meatId, 1, 0);
+    }
+    applyProfessionExp(huntProg, 12 + Math.floor(mDef.level * 0.6), 5);
+  }
+
+  if (Math.random() < 0.28) {
+    const pool9004 = getGatherItemsForNode(9004, skinTier);
+    const hideId = pool9004.length > 0 ? pool9004[Math.floor(Math.random() * pool9004.length)] : 'wiki_5500';
+    if (getItemDef(hideId)) {
+      addItemToInventory(killer, hideId, 1, 0);
+    }
+    applyProfessionExp(skinProg, 10 + Math.floor(mDef.level * 0.5), 5);
+  }
 
   if (lvlRes.leveledUp) {
     addEffect(mob.mapId, {
@@ -376,6 +446,61 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
       });
     }
   }
+
+  // Asura System & Exchange Drops (Enhance shards, Ether, Soul Gems, Tablets, Coins, Pets)
+  const spawnGroundDrop = (itemId: string, isMvp = false) => {
+    if (!getItemDef(itemId)) return;
+    lootByMap[mob.mapId].push({
+      uid: nextUid('loot'),
+      mapId: mob.mapId,
+      x: mob.x + (Math.random() - 0.5) * 52,
+      y: mob.y + (Math.random() - 0.5) * 52,
+      gold: 0,
+      itemId,
+      plusLevel: 0,
+      isMvp,
+      createdAt: now,
+    });
+  };
+
+  if (Math.random() <= 0.18 * lukFactor) spawnGroundDrop('wiki_2210');
+  if (Math.random() <= 0.1 * lukFactor) spawnGroundDrop('wiki_2456');
+  if (mDef.level >= 22 && Math.random() <= 0.09 * lukFactor) {
+    spawnGroundDrop(Math.random() < 0.55 ? 'wiki_2362' : 'wiki_10941');
+  }
+  if (mDef.level >= 35 && Math.random() <= 0.06 * lukFactor) {
+    spawnGroundDrop(Math.random() < 0.5 ? 'wiki_9994' : 'wiki_10987');
+  }
+
+  if (mDef.isBoss) {
+    const coins = ['wiki_10262', 'wiki_10263', 'wiki_10264', 'wiki_10265', 'wiki_10266'];
+    const coinPick = coins[Math.min(coins.length - 1, Math.floor(mDef.level / 20))];
+    spawnGroundDrop(coinPick, true);
+    spawnGroundDrop(mDef.level >= 40 ? 'wiki_2362' : 'wiki_2210', true);
+    spawnGroundDrop(Math.random() < 0.5 ? 'wiki_10996' : 'wiki_10987', true);
+    const gemDrops = ['wiki_10992', 'wiki_10993', 'wiki_10994'];
+    if (Math.random() <= 0.55) {
+      spawnGroundDrop(gemDrops[Math.floor(Math.random() * gemDrops.length)], true);
+    }
+    if (Math.random() <= 0.45) {
+      spawnGroundDrop(mDef.level >= 60 ? 'wiki_9996' : 'wiki_9995', true);
+    }
+    if (Math.random() <= 0.4) {
+      spawnGroundDrop(mDef.level >= 55 ? 'wiki_10943' : 'wiki_10942', true);
+    }
+    if (Math.random() <= 0.28) {
+      const petDrops = ['wiki_40023', 'wiki_40024', 'wiki_40025', 'wiki_40026', 'wiki_40046', 'wiki_40047'];
+      spawnGroundDrop(petDrops[Math.floor(Math.random() * petDrops.length)], true);
+    }
+    // Character Rebirth Divine Offerings & Race Seals
+    if (Math.random() <= 0.55) {
+      const offering = REBIRTH_OFFERINGS[Math.floor(Math.random() * REBIRTH_OFFERINGS.length)];
+      if (offering) spawnGroundDrop(offering.itemId, true);
+    }
+    if (Math.random() <= 0.35) {
+      spawnGroundDrop(Math.random() < 0.5 ? 'wiki_10259' : 'wiki_10261', true);
+    }
+  }
 }
 
 function hydrateSavedPlayer(saved: Partial<PlayerState>, newId: string): PlayerState | null {
@@ -434,39 +559,70 @@ function hydrateSavedPlayer(saved: Partial<PlayerState>, newId: string): PlayerS
   if (saved.activeElement && ELEMENT_OPTIONS.includes(saved.activeElement)) {
     base.activeElement = saved.activeElement;
   }
+  const sanitizeGearItem = (raw: InventoryItem, prefix: string): InventoryItem => ({
+    uid: nextUid(prefix),
+    itemId: raw.itemId,
+    quantity: Math.max(1, Math.floor(raw.quantity || 1)),
+    plusLevel: Math.max(0, Math.min(16, Math.floor(raw.plusLevel || 0))),
+    enhanceTier: typeof raw.enhanceTier === 'number' ? Math.max(0, Math.min(4, Math.floor(raw.enhanceTier))) : 0,
+    enhanceStep: typeof raw.enhanceStep === 'number' ? Math.max(0, Math.min(9, Math.floor(raw.enhanceStep))) : 0,
+    rebirthLevel: typeof raw.rebirthLevel === 'number' ? Math.max(0, Math.min(6, Math.floor(raw.rebirthLevel))) : 0,
+    fusionOptions: Array.isArray(raw.fusionOptions) ? raw.fusionOptions.slice(0, 3) : undefined,
+    gemSlotType: raw.gemSlotType,
+    gemSlotLevel: typeof raw.gemSlotLevel === 'number' ? Math.max(1, Math.min(3, Math.floor(raw.gemSlotLevel))) : undefined,
+    socketedGem: raw.socketedGem ?? null,
+  });
+
   if (saved.equipped) {
-    if (saved.equipped.weapon && ITEMS[saved.equipped.weapon.itemId]) {
-      base.equipped.weapon = {
-        ...saved.equipped.weapon,
-        plusLevel: Math.max(0, Math.min(16, Math.floor(saved.equipped.weapon.plusLevel || 0))),
-        uid: nextUid('eq'),
-      };
+    if (saved.equipped.weapon && getItemDef(saved.equipped.weapon.itemId)) {
+      base.equipped.weapon = { ...sanitizeGearItem(saved.equipped.weapon, 'eq'), quantity: 1 };
     }
-    if (saved.equipped.armor && ITEMS[saved.equipped.armor.itemId]) {
-      base.equipped.armor = {
-        ...saved.equipped.armor,
-        plusLevel: Math.max(0, Math.min(16, Math.floor(saved.equipped.armor.plusLevel || 0))),
-        uid: nextUid('eq'),
-      };
+    if (saved.equipped.armor && getItemDef(saved.equipped.armor.itemId)) {
+      base.equipped.armor = { ...sanitizeGearItem(saved.equipped.armor, 'eq'), quantity: 1 };
     }
-    if (saved.equipped.accessory && ITEMS[saved.equipped.accessory.itemId]) {
-      base.equipped.accessory = {
-        ...saved.equipped.accessory,
-        plusLevel: Math.max(0, Math.min(16, Math.floor(saved.equipped.accessory.plusLevel || 0))),
-        uid: nextUid('eq'),
-      };
+    if (saved.equipped.accessory && getItemDef(saved.equipped.accessory.itemId)) {
+      base.equipped.accessory = { ...sanitizeGearItem(saved.equipped.accessory, 'eq'), quantity: 1 };
     }
   }
   if (Array.isArray(saved.inventory)) {
     base.inventory = saved.inventory
-      .filter((it) => it && ITEMS[it.itemId] && it.quantity > 0)
-      .slice(0, 32)
-      .map((it) => ({
-        uid: nextUid('inv'),
-        itemId: it.itemId,
-        quantity: Math.floor(it.quantity),
-        plusLevel: Math.max(0, Math.min(16, Math.floor(it.plusLevel || 0))),
-      }));
+      .filter((it) => it && getItemDef(it.itemId) && it.quantity > 0)
+      .slice(0, 80)
+      .map((it) => sanitizeGearItem(it, 'inv'));
+  }
+  if (saved.professions && typeof saved.professions === 'object') {
+    const merged = createDefaultProfessions();
+    for (const p of ASURA_PROFESSIONS) {
+      const savedP = (saved.professions as Record<number, { level?: number; exp?: number }>)[p.id];
+      if (savedP && typeof savedP.level === 'number') {
+        merged[p.id] = {
+          level: Math.max(1, Math.min(p.maxLevel, Math.floor(savedP.level))),
+          exp: Math.max(0, Math.floor(savedP.exp || 0)),
+        };
+      }
+    }
+    base.professions = merged;
+  }
+  if (saved.activePet && typeof saved.activePet.petId === 'number') {
+    const petDef = ASURA_PETS.find((pt) => pt.id === saved.activePet!.petId);
+    if (petDef) {
+      base.activePet = {
+        petId: petDef.id,
+        name: petDef.name,
+        line: petDef.line,
+        imgUrl: petDef.imgUrl,
+        level: Math.max(1, Math.min(99, Math.floor(saved.activePet.level || 1))),
+        exp: Math.max(0, Math.floor(saved.activePet.exp || 0)),
+        hunger: Math.max(0, Math.min(100, Math.floor(saved.activePet.hunger ?? 100))),
+      };
+    }
+  }
+  if (typeof saved.mountRank === 'number') {
+    base.mountRank = Math.max(0, Math.min(4, Math.floor(saved.mountRank)));
+  }
+  if (typeof saved.rebirthCount === 'number') {
+    base.rebirthCount = Math.max(0, Math.min(CHARACTER_REBIRTH_MAX, Math.floor(saved.rebirthCount)));
+    base.rebirthBonusPoints = base.rebirthCount * 33;
   }
   if (Array.isArray(saved.quests)) {
     base.quests = saved.quests.filter((q) => QUESTS.some((qd) => qd.id === q.questId));
@@ -521,6 +677,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         players: mapPlayers,
         monsters: monstersByMap[player.mapId],
         loot: lootByMap[player.mapId],
+        gatheringNodes: gatheringNodesByMap[player.mapId] ?? [],
         onlineCount: Array.from(sessions.values()).filter((s) => s.player).length,
         bossStatuses: cachedBossStatuses,
       },
@@ -582,6 +739,8 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         player.collectedSpirits,
         player.race,
         player.fashion,
+        player.activePet,
+        player.mountRank ?? 0,
       );
       if (now - player.lastAttackAt < derived.attackCooldownMs) return;
       player.lastAttackAt = now;
@@ -699,6 +858,8 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         player.collectedSpirits,
         player.race,
         player.fashion,
+        player.activePet,
+        player.mountRank ?? 0,
       );
 
       if (skill.kind === 'buff') {
@@ -880,7 +1041,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
           } else if (drop.itemId) {
             const added = addItemToInventory(player, drop.itemId, 1, drop.plusLevel ?? 0);
             if (added) {
-              const itemName = ITEMS[drop.itemId]?.name ?? drop.itemId;
+              const itemName = getItemDef(drop.itemId)?.name ?? drop.itemId;
               addFloatingText(player.mapId, {
                 x: player.x,
                 y: player.y - 36,
@@ -897,6 +1058,125 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       break;
     }
 
+    case 'gather_node': {
+      const nodes = gatheringNodesByMap[player.mapId] ?? [];
+      const node = nodes.find((n) => n.uid === msg.nodeUid);
+      if (!node || !node.alive) return;
+      if (Math.hypot(node.x - player.x, node.y - player.y) > 135) {
+        sendTo(ws, { type: 'notice', text: 'เข้าใกล้จุดวัตถุดิบมากกว่านี้อีกนิดเพื่อเก็บเกี่ยว', tone: 'warning' });
+        return;
+      }
+      if (!player.professions) player.professions = createDefaultProfessions();
+      const profDef = ASURA_PROFESSIONS.find((p) => p.id === node.profId);
+      const prog = player.professions[node.profId] ?? (player.professions[node.profId] = { level: 1, exp: 0 });
+      if (prog.level < node.tierLevel) {
+        sendTo(ws, {
+          type: 'notice',
+          text: `ต้องมี ${profDef?.name ?? 'การงาน'} Lv.${node.tierLevel} ขึ้นไป (ปัจจุบัน Lv.${prog.level})`,
+          tone: 'warning',
+        });
+        return;
+      }
+
+      const pool = getGatherItemsForNode(node.profId, node.tierLevel);
+      const fallbackByProf: Record<number, string> = {
+        9002: 'wiki_5012',
+        9003: 'wiki_5200',
+        9005: 'wiki_5321',
+        9006: 'wiki_5600',
+        9007: 'wiki_10114',
+      };
+      const pickId = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : (fallbackByProf[node.profId] ?? 'wiki_5200');
+      const qty = Math.random() < 0.35 ? 2 : 1;
+      if (!addItemToInventory(player, pickId, qty, 0)) {
+        sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็มแล้ว!', tone: 'warning' });
+        return;
+      }
+
+      node.alive = false;
+      node.respawnAt = now + 12000;
+      const itemName = getItemDef(pickId)?.name ?? pickId;
+      const expGain = prog.level <= node.tierLevel ? 28 + node.tierLevel * 14 : 14 + node.tierLevel * 5;
+      const profRes = applyProfessionExp(prog, expGain, profDef?.maxLevel ?? 5);
+
+      addEffect(player.mapId, { kind: 'buff', x: node.x, y: node.y, radius: 52, color: '#34d399' });
+      addFloatingText(player.mapId, {
+        x: node.x,
+        y: node.y - 24,
+        text: `+${qty} ${itemName}`,
+        tone: 'gold',
+      });
+      if (profRes.leveledUp) {
+        sendTo(ws, {
+          type: 'notice',
+          text: `${profDef?.name ?? 'การงาน'} เลื่อนระดับเป็น Lv.${profRes.newLevel}!`,
+          tone: 'success',
+        });
+      }
+      break;
+    }
+
+    case 'craft_recipe': {
+      const recipe = ASURA_CRAFT_RECIPES.find((r) => r.id === msg.recipeId);
+      if (!recipe) return;
+      const count = Math.max(1, Math.min(10, Math.floor(msg.count || 1)));
+      if (!player.professions) player.professions = createDefaultProfessions();
+      const profDef = ASURA_PROFESSIONS.find((p) => p.id === recipe.profId);
+      const prog = player.professions[recipe.profId] ?? (player.professions[recipe.profId] = { level: 1, exp: 0 });
+
+      if (prog.level < recipe.reqLevel) {
+        sendTo(ws, {
+          type: 'notice',
+          text: `ต้องมีสายงาน ${profDef?.name ?? 'คราฟต์'} Lv.${recipe.reqLevel} (ปัจจุบัน Lv.${prog.level})`,
+          tone: 'warning',
+        });
+        return;
+      }
+
+      const totalFee = recipe.fee * count;
+      if (player.gold < totalFee) {
+        sendTo(ws, { type: 'notice', text: `เงินทองไม่พอค่าผลิต (${totalFee} G)`, tone: 'warning' });
+        return;
+      }
+
+      for (const ing of recipe.ingredients) {
+        const ingId = `wiki_${ing.key}`;
+        const need = ing.qty * count;
+        if (countInventoryItem(player, ingId) < need) {
+          const ingName = getItemDef(ingId)?.name ?? ing.key;
+          sendTo(ws, { type: 'notice', text: `วัตถุดิบ ${ingName} ไม่พอ (ต้องการ ${need})`, tone: 'warning' });
+          return;
+        }
+      }
+
+      const outputId = `wiki_${recipe.outputKey}`;
+      if (!getItemDef(outputId)) {
+        sendTo(ws, { type: 'notice', text: 'ไม่พบข้อมูลไอเทมผลลัพธ์', tone: 'warning' });
+        return;
+      }
+
+      if (!addItemToInventory(player, outputId, count, 0)) {
+        sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็มแล้ว!', tone: 'warning' });
+        return;
+      }
+
+      player.gold -= totalFee;
+      for (const ing of recipe.ingredients) {
+        consumeInventoryItem(player, `wiki_${ing.key}`, ing.qty * count);
+      }
+
+      const expGain = (35 + recipe.reqLevel * 18) * count;
+      const profRes = applyProfessionExp(prog, expGain, profDef?.maxLevel ?? 16);
+      const outName = getItemDef(outputId)?.name ?? outputId;
+      addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 68, color: '#fbbf24' });
+      sendTo(ws, {
+        type: 'notice',
+        text: `ผลิต ${outName} ×${count} สำเร็จ!${profRes.leveledUp ? ` (${profDef?.name} Lv.${profRes.newLevel}!)` : ''}`,
+        tone: 'success',
+      });
+      break;
+    }
+
     case 'allocate_stat': {
       if (player.statPoints <= 0) return;
       if (!['str', 'agi', 'vit', 'int', 'dex', 'luk'].includes(msg.stat)) return;
@@ -910,8 +1190,20 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const idx = player.inventory.findIndex((it) => it.uid === msg.itemUid);
       if (idx === -1) return;
       const invItem = player.inventory[idx];
-      const def = ITEMS[invItem.itemId];
+      const def = getItemDef(invItem.itemId);
       if (!def) return;
+
+      if (def.warpMapId && MAPS[def.warpMapId]) {
+        const dest = MAPS[def.warpMapId];
+        player.mapId = def.warpMapId;
+        const pos = resolveMapPosition(def.warpMapId, dest.spawnX, dest.spawnY, 18);
+        player.x = pos.x;
+        player.y = pos.y;
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        sendTo(ws, { type: 'notice', text: `ใช้วาร์ปไปยัง ${dest.name} แล้ว`, tone: 'success' });
+        return;
+      }
 
       if (def.category === 'scroll' && def.id === 'scroll_town') {
         const town = MAPS.town;
@@ -921,6 +1213,67 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
         sendTo(ws, { type: 'notice', text: 'ใช้วาร์ปกลับปราสาทเซาท์เทิร์นฟอร์ทแล้ว', tone: 'success' });
+        return;
+      }
+
+      if (def.petId) {
+        const pet = ASURA_PETS.find((pt) => pt.id === def.petId);
+        if (!pet) return;
+        player.activePet = {
+          petId: pet.id,
+          name: pet.name,
+          line: pet.line,
+          imgUrl: pet.imgUrl,
+          level: 1,
+          exp: 0,
+          hunger: 100,
+        };
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        refreshPlayerVitals(player);
+        addEffect(player.mapId, { kind: 'buff', x: player.x, y: player.y, radius: 75, color: '#f472b6' });
+        sendTo(ws, { type: 'notice', text: `อัญเชิญคู่หู ${pet.name} (${pet.line}) แล้ว!`, tone: 'success' });
+        return;
+      }
+
+      if (def.fashionCategory && def.fashionId !== undefined) {
+        const fKey = `${def.fashionCategory}:${def.fashionId}`;
+        if (!player.ownedFashionKeys.includes(fKey)) {
+          player.ownedFashionKeys.push(fKey);
+        }
+        const catDef = getFashionItem(def.fashionCategory, def.fashionId);
+        if (catDef) {
+          if (def.fashionCategory === 'costume') player.fashion.costumeId = Number(catDef.id);
+          else if (def.fashionCategory === 'helmet') player.fashion.helmetId = Number(catDef.id);
+          else if (def.fashionCategory === 'mask') player.fashion.maskId = Number(catDef.id);
+          else if (def.fashionCategory === 'wing') player.fashion.wingId = Number(catDef.id);
+          else if (def.fashionCategory === 'mount') player.fashion.mountId = Number(catDef.id);
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        refreshPlayerVitals(player);
+        sendTo(ws, { type: 'notice', text: `ปลดล็อกแฟชั่น ${def.name} เข้าห้องลองชุดแล้ว!`, tone: 'success' });
+        return;
+      }
+
+      if (def.isMysteryBox) {
+        const picks =
+          def.id === 'rebirth_set_box'
+            ? getRandomRebirthGearIds(player.rebirthCount || 1, 1)
+            : getRandomWikiEquipIdsInRange(def.boxMinLevel ?? 1, def.boxMaxLevel ?? 99, 1);
+        const rewardId = picks[0] ?? 'wiki_2362';
+        if (!addItemToInventory(player, rewardId, 1, 0)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
+          return;
+        }
+        if (def.id === 'rebirth_set_box') {
+          addItemToInventory(player, 'pot_hp_med', 5, 0);
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        const rewardName = getItemDef(rewardId)?.name ?? rewardId;
+        addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 75, color: '#fbbf24' });
+        sendTo(ws, { type: 'notice', text: `เปิด ${def.name} ได้รับ: ${rewardName}!`, tone: 'success' });
         return;
       }
 
@@ -943,6 +1296,11 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
             tone: 'magic',
           });
         }
+        if (def.buffDurationMs) {
+          player.buffUntil = Math.max(player.buffUntil, now + def.buffDurationMs);
+          refreshPlayerVitals(player);
+          addEffect(player.mapId, { kind: 'buff', x: player.x, y: player.y, radius: 68, color: '#fbbf24' });
+        }
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
       }
@@ -953,10 +1311,20 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const idx = player.inventory.findIndex((it) => it.uid === msg.itemUid);
       if (idx === -1) return;
       const invItem = player.inventory[idx];
-      const def = ITEMS[invItem.itemId];
+      const def = getItemDef(invItem.itemId);
       if (!def || !def.equipSlot) return;
 
-      if (def.equipSlot && !canEquipItemForJob(def, player.classId)) {
+      const rebCount = player.rebirthCount ?? 0;
+      if (def.requiredRebirth && rebCount < def.requiredRebirth) {
+        sendTo(ws, {
+          type: 'notice',
+          text: `ต้องจุติตัวละครอย่างน้อย ${def.requiredRebirth} รอบก่อนจึงจะสวมใส่ ${def.name} ได้`,
+          tone: 'warning',
+        });
+        return;
+      }
+
+      if (def.equipSlot && !canEquipItemForJob(def, player.classId, rebCount)) {
         sendTo(ws, {
           type: 'notice',
           text: `อาชีพ ${CLASSES[player.classId].name} ไม่สามารถสวมใส่ ${def.name} ได้`,
@@ -978,7 +1346,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
 
     case 'buy_item': {
-      const def = ITEMS[msg.itemId];
+      const def = getItemDef(msg.itemId);
       if (!def) return;
       if (player.gold < def.buyPrice) {
         sendTo(ws, { type: 'notice', text: 'เหรียญทองไม่เพียงพอ', tone: 'warning' });
@@ -998,7 +1366,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const idx = player.inventory.findIndex((it) => it.uid === msg.itemUid);
       if (idx === -1) return;
       const invItem = player.inventory[idx];
-      const def = ITEMS[invItem.itemId];
+      const def = getItemDef(invItem.itemId);
       if (!def) return;
 
       player.gold += def.sellPrice;
@@ -1019,10 +1387,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         return;
       }
       const cost = getDebiumUpgradeCost(targetItem.plusLevel);
-      const totalStones = player.inventory.reduce(
-        (sum, it) => (it.itemId === 'stone_upgrade' ? sum + it.quantity : sum),
-        0,
-      );
+      const totalStones = countInventoryItem(player, 'stone_upgrade');
       if (totalStones < cost.stones) {
         sendTo(ws, {
           type: 'notice',
@@ -1037,10 +1402,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       }
 
       const amberNeeded = msg.useAmber ? getDebiumAmberCount(targetItem.plusLevel) : 0;
-      const totalAmbers = player.inventory.reduce(
-        (sum, it) => (it.itemId === 'amber_insurance' ? sum + it.quantity : sum),
-        0,
-      );
+      const totalAmbers = countInventoryItem(player, 'amber_insurance');
       if (amberNeeded > 0 && totalAmbers < amberNeeded) {
         sendTo(ws, {
           type: 'notice',
@@ -1051,34 +1413,18 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       }
 
       player.gold -= cost.gold;
-      let stonesToDeduct = cost.stones;
-      for (let i = player.inventory.length - 1; i >= 0 && stonesToDeduct > 0; i -= 1) {
-        const it = player.inventory[i];
-        if (it.itemId !== 'stone_upgrade') continue;
-        const take = Math.min(stonesToDeduct, it.quantity);
-        it.quantity -= take;
-        stonesToDeduct -= take;
-        if (it.quantity <= 0) player.inventory.splice(i, 1);
-      }
+      consumeInventoryItem(player, 'stone_upgrade', cost.stones);
 
       const useAmberFlag = Boolean(msg.useAmber && amberNeeded > 0);
       if (useAmberFlag) {
-        let amberToDeduct = amberNeeded;
-        for (let i = player.inventory.length - 1; i >= 0 && amberToDeduct > 0; i -= 1) {
-          const it = player.inventory[i];
-          if (it.itemId !== 'amber_insurance') continue;
-          const take = Math.min(amberToDeduct, it.quantity);
-          it.quantity -= take;
-          amberToDeduct -= take;
-          if (it.quantity <= 0) player.inventory.splice(i, 1);
-        }
+        consumeInventoryItem(player, 'amber_insurance', amberNeeded);
       }
 
       const res = attemptUpgrade(targetItem.plusLevel, Math.random, useAmberFlag);
       targetItem.plusLevel = res.newPlus;
       refreshPlayerVitals(player);
 
-      const itemName = ITEMS[targetItem.itemId]?.name ?? 'อุปกรณ์';
+      const itemName = getItemDef(targetItem.itemId)?.name ?? 'อุปกรณ์';
       const rankLabel = res.newPlus > 0 ? ` (${getDebiumRankName(res.newPlus)})` : '';
       const resultMsg = res.success
         ? `ตีบวกสำเร็จ! ${itemName} เลื่อนเป็น +${res.newPlus}${rankLabel}`
@@ -1092,6 +1438,367 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         slot: msg.slot,
         newPlus: res.newPlus,
         message: resultMsg,
+      });
+      break;
+    }
+
+    case 'enhance_slot': {
+      const targetItem = player.equipped[msg.slot];
+      if (!targetItem) {
+        sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
+        return;
+      }
+      const tier = Math.max(0, Math.min(4, targetItem.enhanceTier ?? 0));
+      const step = Math.max(0, Math.min(9, targetItem.enhanceStep ?? 0));
+      if (tier >= 4 && step >= 9) {
+        sendTo(ws, { type: 'notice', text: 'ยกระดับถึงระดับสูงสุด (ระดับ 4 ขั้น 9) แล้ว', tone: 'info' });
+        return;
+      }
+      const rule = ENHANCE_TIER_RULES[tier];
+      const isPromote = step >= 9;
+      const matId = isPromote ? rule.promoteMaterialId : rule.stepMaterialId;
+      const matQty = isPromote ? rule.promoteMaterialQty : rule.stepMaterialQty;
+      const fee = isPromote ? rule.promoteFee : rule.stepFee;
+      const matName = getItemDef(matId)?.name ?? matId;
+
+      if (countInventoryItem(player, matId) < matQty) {
+        sendTo(ws, { type: 'notice', text: `ต้องใช้ ${matName} ×${matQty} สำหรับยกระดับ`, tone: 'warning' });
+        return;
+      }
+      if (player.gold < fee) {
+        sendTo(ws, { type: 'notice', text: `ต้องใช้ทอง ${fee} G`, tone: 'warning' });
+        return;
+      }
+      player.gold -= fee;
+      consumeInventoryItem(player, matId, matQty);
+      const res = attemptGearEnhance(tier, step);
+      targetItem.enhanceTier = res.newTier;
+      targetItem.enhanceStep = res.newStep;
+      refreshPlayerVitals(player);
+
+      sendTo(ws, {
+        type: 'notice',
+        text: res.success
+          ? res.promoted
+            ? `เลื่อนขั้นสำเร็จ! อุปกรณ์ขึ้นสู่ระดับ ${res.newTier} ขั้น 0`
+            : `ยกระดับสำเร็จ! ระดับ ${res.newTier} ขั้น ${res.newStep}`
+          : `ยกระดับไม่สำเร็จ (คงอยู่ที่ระดับ ${res.newTier} ขั้น ${res.newStep})`,
+        tone: res.success ? 'success' : 'warning',
+      });
+      break;
+    }
+
+    case 'fuse_slot': {
+      const targetItem = player.equipped[msg.slot];
+      if (!targetItem) {
+        sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
+        return;
+      }
+      const etherId = countInventoryItem(player, 'wiki_2456') > 0 ? 'wiki_2456' : 'wiki_10996';
+      if (countInventoryItem(player, etherId) < 1) {
+        sendTo(ws, { type: 'notice', text: 'ต้องใช้อีเทอร์ลึกลับ หรือ วิญญาณแห่งฟิวชัน อย่างน้อย 1 ชิ้น', tone: 'warning' });
+        return;
+      }
+      if (player.gold < 200) {
+        sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 200 G สำหรับฟิวชัน', tone: 'warning' });
+        return;
+      }
+      player.gold -= 200;
+      consumeInventoryItem(player, etherId, 1);
+      targetItem.fusionOptions = rollFusionOptions();
+      refreshPlayerVitals(player);
+      sendTo(ws, {
+        type: 'notice',
+        text: `ฟิวชันสำเร็จ! สุ่มออปชันใหม่ ${targetItem.fusionOptions.map((o) => `${o.label}+${o.value}`).join(', ')}`,
+        tone: 'success',
+      });
+      break;
+    }
+
+    case 'rebirth_slot': {
+      const targetItem = player.equipped[msg.slot];
+      if (!targetItem) {
+        sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
+        return;
+      }
+      const currentRb = Math.max(0, targetItem.rebirthLevel ?? 0);
+      if (currentRb >= 6) {
+        sendTo(ws, { type: 'notice', text: 'อุปกรณ์นี้จุติถึงระดับสูงสุด (6 ดาว) แล้ว', tone: 'info' });
+        return;
+      }
+      const tablet = REBIRTH_TABLET_RULES.find((t) => t.itemId === msg.tabletItemId);
+      if (!tablet) return;
+      if (countInventoryItem(player, tablet.itemId) < 1) {
+        sendTo(ws, { type: 'notice', text: `ไม่มี ${tablet.name} ในกระเป๋า`, tone: 'warning' });
+        return;
+      }
+      if ((tablet.ratesPct[currentRb] ?? 0) <= 0) {
+        sendTo(ws, { type: 'notice', text: `${tablet.name} ใช้ไม่ได้กับอุปกรณ์จุติ ${currentRb} ดาว`, tone: 'warning' });
+        return;
+      }
+      if (player.gold < 300) {
+        sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 300 G สำหรับจุติอุปกรณ์', tone: 'warning' });
+        return;
+      }
+
+      player.gold -= 300;
+      consumeInventoryItem(player, tablet.itemId, 1);
+      const res = attemptGearRebirth(currentRb, tablet.itemId);
+      targetItem.rebirthLevel = res.newRebirth;
+      refreshPlayerVitals(player);
+      sendTo(ws, {
+        type: 'notice',
+        text: res.success
+          ? `จุติอุปกรณ์สำเร็จ! ขึ้นสู่ จุติ ${res.newRebirth} ดาว (+${res.newRebirth * 15}% พลังพื้นฐาน)`
+          : `จุติอุปกรณ์ไม่สำเร็จ (${res.ratePct}%) — อุปกรณ์ไม่เสียหาย`,
+        tone: res.success ? 'success' : 'warning',
+      });
+      break;
+    }
+
+    case 'gem_slot': {
+      const targetItem = player.equipped[msg.slot];
+      if (!targetItem) {
+        sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
+        return;
+      }
+
+      if (msg.action === 'drill') {
+        if (countInventoryItem(player, 'wiki_10987') < 1) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ มณีวิญญาณ ×1 เพื่อเจาะช่องใส่มณี', tone: 'warning' });
+          return;
+        }
+        if (player.gold < 250) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 250 G', tone: 'warning' });
+          return;
+        }
+        player.gold -= 250;
+        consumeInventoryItem(player, 'wiki_10987', 1);
+        targetItem.gemSlotType = msg.gemType ?? 'attack';
+        targetItem.gemSlotLevel = Math.max(1, targetItem.gemSlotLevel ?? 1);
+        refreshPlayerVitals(player);
+        sendTo(ws, {
+          type: 'notice',
+          text: `เจาะช่องมณีสาย ${targetItem.gemSlotType} (R${targetItem.gemSlotLevel}) สำเร็จ!`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'upgrade_slot') {
+        const curLv = targetItem.gemSlotLevel ?? 0;
+        if (!targetItem.gemSlotType || curLv <= 0) {
+          sendTo(ws, { type: 'notice', text: 'กรุณาเจาะช่องมณีก่อนยกระดับช่อง', tone: 'warning' });
+          return;
+        }
+        if (curLv >= 3) {
+          sendTo(ws, { type: 'notice', text: 'ช่องมณีถึงระดับสูงสุด (R3) แล้ว', tone: 'info' });
+          return;
+        }
+        if (countInventoryItem(player, 'wiki_10987') < 2) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ มณีวิญญาณ ×2 เพื่ออัปเกรดช่อง', tone: 'warning' });
+          return;
+        }
+        if (player.gold < 500) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 500 G', tone: 'warning' });
+          return;
+        }
+        player.gold -= 500;
+        consumeInventoryItem(player, 'wiki_10987', 2);
+        targetItem.gemSlotLevel = curLv + 1;
+        refreshPlayerVitals(player);
+        sendTo(ws, { type: 'notice', text: `อัปเกรดช่องมณีเป็น R${targetItem.gemSlotLevel} สำเร็จ!`, tone: 'success' });
+      } else if (msg.action === 'socket') {
+        const gType = msg.gemType ?? targetItem.gemSlotType ?? 'attack';
+        const candidates = SOUL_GEM_OPTIONS.filter((o) => o.type === gType);
+        const opt = candidates[msg.gemStatIndex ?? 0] ?? candidates[0];
+        if (!opt) return;
+        if (!targetItem.gemSlotType) {
+          sendTo(ws, { type: 'notice', text: 'กรุณาเจาะช่องมณีก่อนฝังมณี', tone: 'warning' });
+          return;
+        }
+        if (targetItem.gemSlotType !== opt.type) {
+          sendTo(ws, { type: 'notice', text: `ช่องมณีนี้รองรับเฉพาะสาย ${targetItem.gemSlotType}`, tone: 'warning' });
+          return;
+        }
+        if (countInventoryItem(player, opt.gemItemId) < 1) {
+          const gName = getItemDef(opt.gemItemId)?.name ?? opt.name;
+          sendTo(ws, { type: 'notice', text: `ต้องใช้ ${gName} ×1 ในกระเป๋า`, tone: 'warning' });
+          return;
+        }
+        const rank = (msg.rank ?? targetItem.gemSlotLevel ?? 1) as 1 | 2 | 3;
+        consumeInventoryItem(player, opt.gemItemId, 1);
+        targetItem.socketedGem = {
+          type: opt.type,
+          rank,
+          stat: opt.stat,
+          label: opt.label,
+          value: opt.valuesByRank[rank - 1] ?? opt.valuesByRank[0],
+        };
+        refreshPlayerVitals(player);
+        sendTo(ws, {
+          type: 'notice',
+          text: `ฝัง ${opt.name} R${rank} (+${targetItem.socketedGem.value} ${opt.label}) สำเร็จ!`,
+          tone: 'success',
+        });
+      }
+      break;
+    }
+
+    case 'evolve_mount': {
+      if (!player.fashion.mountId) {
+        sendTo(ws, { type: 'notice', text: 'กรุณาสวมใส่สัตว์ขี่ในห้องลองชุดก่อนพัฒนาร่าง', tone: 'warning' });
+        return;
+      }
+      const curRank = player.mountRank ?? 0;
+      const nextTier = MOUNT_EVOLUTION_TIERS.find((t) => t.fromRank === curRank);
+      if (!nextTier) {
+        sendTo(ws, { type: 'notice', text: 'สัตว์ขี่พัฒนาร่างถึงขั้นสูงสุด (ร่าง 4) แล้ว', tone: 'info' });
+        return;
+      }
+      if (
+        countInventoryItem(player, 'wiki_10941') < nextTier.powderB ||
+        countInventoryItem(player, 'wiki_10942') < nextTier.powderA ||
+        countInventoryItem(player, 'wiki_10943') < nextTier.powderS
+      ) {
+        sendTo(ws, {
+          type: 'notice',
+          text: `ต้องใช้ผงตะโก้ B×${nextTier.powderB} A×${nextTier.powderA} S×${nextTier.powderS}`,
+          tone: 'warning',
+        });
+        return;
+      }
+      consumeInventoryItem(player, 'wiki_10941', nextTier.powderB);
+      consumeInventoryItem(player, 'wiki_10942', nextTier.powderA);
+      consumeInventoryItem(player, 'wiki_10943', nextTier.powderS);
+      player.mountRank = nextTier.toRank;
+      refreshPlayerVitals(player);
+      addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 85, color: '#ec4899' });
+      sendTo(ws, {
+        type: 'notice',
+        text: `พัฒนาร่างสัตว์ขี่เป็น ${nextTier.label}! (+${nextTier.speedBonus} ความเร็ว, +${nextTier.statBonusPct}% พลัง)`,
+        tone: 'success',
+      });
+      break;
+    }
+
+    case 'adopt_pet': {
+      const pet = ASURA_PETS.find((p) => p.id === msg.petId);
+      if (!pet) return;
+      const itemId = `wiki_${pet.id}`;
+      if (countInventoryItem(player, itemId) > 0) {
+        consumeInventoryItem(player, itemId, 1);
+      } else if (pet.id === 40023 && player.gold >= 1500) {
+        player.gold -= 1500;
+      } else {
+        sendTo(ws, {
+          type: 'notice',
+          text: `ต้องมี ${pet.name} ในกระเป๋า หรือแลกได้ที่เมนูแลกของ (สำหรับ ${ASURA_PETS[0].name} รับเลี้ยงได้ที่ 1,500 G)`,
+          tone: 'warning',
+        });
+        return;
+      }
+      player.activePet = {
+        petId: pet.id,
+        name: pet.name,
+        line: pet.line,
+        imgUrl: pet.imgUrl,
+        level: 1,
+        exp: 0,
+        hunger: 100,
+      };
+      refreshPlayerVitals(player);
+      addEffect(player.mapId, { kind: 'buff', x: player.x, y: player.y, radius: 72, color: '#f472b6' });
+      sendTo(ws, { type: 'notice', text: `รับเลี้ยงและเรียกคู่หู ${pet.name} สำเร็จ!`, tone: 'success' });
+      break;
+    }
+
+    case 'feed_pet': {
+      if (!player.activePet) {
+        sendTo(ws, { type: 'notice', text: 'ยังไม่มีคู่หูที่เรียกใช้อยู่', tone: 'warning' });
+        return;
+      }
+      if (player.gold < 100) {
+        sendTo(ws, { type: 'notice', text: 'ต้องใช้ทอง 100 G สำหรับซื้ออาหารคู่หู', tone: 'warning' });
+        return;
+      }
+      player.gold -= 100;
+      player.activePet.hunger = 100;
+      const res = applyPetExp(player.activePet, 55);
+      refreshPlayerVitals(player);
+      sendTo(ws, {
+        type: 'notice',
+        text: res.leveledUp
+          ? `ให้อาหาร ${player.activePet.name} สำเร็จ! เลื่อนเป็น Lv.${res.newLevel}!`
+          : `ให้อาหาร ${player.activePet.name} สำเร็จ (+55 Pet EXP, ความอิ่ม 100%)`,
+        tone: 'success',
+      });
+      break;
+    }
+
+    case 'exchange_item': {
+      const offer = ASURA_EXCHANGE_OFFERS.find((o) => o.id === msg.offerId);
+      if (!offer) return;
+      if (countInventoryItem(player, offer.costItemId) < offer.costQty) {
+        const costName = getItemDef(offer.costItemId)?.name ?? offer.costItemId;
+        sendTo(ws, {
+          type: 'notice',
+          text: `ต้องใช้ ${costName} ×${offer.costQty}`,
+          tone: 'warning',
+        });
+        return;
+      }
+      if (!addItemToInventory(player, offer.rewardItemId, offer.rewardQty, 0)) {
+        sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็มแล้ว!', tone: 'warning' });
+        return;
+      }
+      consumeInventoryItem(player, offer.costItemId, offer.costQty);
+      const rewardName = getItemDef(offer.rewardItemId)?.name ?? offer.rewardItemId;
+      sendTo(ws, {
+        type: 'notice',
+        text: `แลกเปลี่ยนสำเร็จ! ได้รับ ${rewardName} ×${offer.rewardQty}`,
+        tone: 'success',
+      });
+      break;
+    }
+
+    case 'character_rebirth': {
+      if (!msg.quizPassed) {
+        sendTo(ws, {
+          type: 'notice',
+          text: 'ต้องผ่านบททดสอบห้องปริศนาของเงาปริศนาก่อนประกอบพิธีจุติ',
+          tone: 'warning',
+        });
+        return;
+      }
+      const mode = msg.mode === 'billa' ? 'billa' : 'quest';
+      const rebRes = executeCharacterRebirth(player, mode);
+      if (!rebRes.ok) {
+        sendTo(ws, {
+          type: 'notice',
+          text: rebRes.reason ?? 'ยังไม่ผ่านเงื่อนไขการจุติตัวละคร',
+          tone: 'warning',
+        });
+        return;
+      }
+      const tierInfo = CHARACTER_REBIRTH_TIERS[rebRes.newRebirth - 1];
+      const isFinalRed = tierInfo?.auraColor === 'red';
+      addItemToInventory(player, 'rebirth_set_box', 1, 0);
+      addEffect(player.mapId, {
+        kind: 'level_up',
+        x: player.x,
+        y: player.y,
+        radius: 120,
+        color: isFinalRed ? '#ef4444' : '#38bdf8',
+      });
+      sendTo(ws, {
+        type: 'notice',
+        text: `ทำพิธีจุติรอบที่ ${rebRes.newRebirth} สำเร็จ! รับ +${rebRes.bonusPointsAdded} แต้มถาวร (รวม +${rebRes.totalBonusPoints}) และกล่องชุดเซ็ตจุติ!`,
+        tone: 'success',
+      });
+      broadcastChat({
+        id: nextUid('chat'),
+        channel: 'world',
+        sender: 'พิธีจุติ',
+        text: `[REBIRTH ★${rebRes.newRebirth}] ${player.name} ก้าวข้ามขีดจำกัด Lv.99 จุติรอบที่ ${rebRes.newRebirth} สำเร็จ! (${tierInfo?.auraLabel ?? ''})`,
+        timestamp: now,
       });
       break;
     }
@@ -1139,11 +1846,11 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
 
     case 'heal_fountain': {
-      if (player.mapId !== 'town') return;
+      if (!MAPS[player.mapId]?.isSafeZone) return;
       refreshPlayerVitals(player);
       player.hp = player.maxHp;
       player.mp = player.maxMp;
-      addEffect('town', { kind: 'heal', x: player.x, y: player.y, radius: 75, color: '#60a5fa' });
+      addEffect(player.mapId, { kind: 'heal', x: player.x, y: player.y, radius: 75, color: '#60a5fa' });
       sendTo(ws, { type: 'notice', text: 'ฟื้นฟู HP และ MP เต็มเปี่ยมแล้ว!', tone: 'success' });
       break;
     }
@@ -1194,7 +1901,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       if (!wasUnlocked) {
         player.unlockedJobs.push(msg.targetJobId);
         // Grant the job's recommended weapon into inventory if not already held
-        if (nextJob.starterWeaponId && ITEMS[nextJob.starterWeaponId]) {
+        if (nextJob.starterWeaponId && getItemDef(nextJob.starterWeaponId)) {
           const alreadyHas =
             player.equipped.weapon?.itemId === nextJob.starterWeaponId ||
             player.inventory.some((it) => it.itemId === nextJob.starterWeaponId);
@@ -1378,15 +2085,57 @@ setInterval(() => {
     cachedBossStatuses = buildBossStatuses(now);
   }
 
-  // Update Monsters & Loot per Map
+  // Update Monsters, Gathering Nodes & Loot per Map
   for (const mapId of Object.keys(MAPS) as MapId[]) {
     const mapPlayers = getPlayersOnMap(mapId);
     const mobs = monstersByMap[mapId];
+    const drops = lootByMap[mapId];
+    const nodes = gatheringNodesByMap[mapId] ?? [];
+
+    for (const node of nodes) {
+      if (!node.alive && now >= node.respawnAt) {
+        node.alive = true;
+      }
+    }
 
     // Expire old loot after 90s
-    const drops = lootByMap[mapId];
-    for (let i = drops.length - 1; i >= 0; i -= 1) {
-      if (now - drops[i].createdAt > 90000) drops.splice(i, 1);
+    if (drops.length > 0) {
+      for (let i = drops.length - 1; i >= 0; i -= 1) {
+        if (now - drops[i].createdAt > 90000) drops.splice(i, 1);
+      }
+    }
+
+    // Fast-path for empty maps: only handle respawns & reset stray mobs
+    if (mapPlayers.length === 0) {
+      pendingEffects[mapId].length = 0;
+      pendingTexts[mapId].length = 0;
+      for (const mob of mobs) {
+        const mDef = MONSTERS[mob.monsterId];
+        if (!mDef) continue;
+        if (!mob.alive && now >= mob.respawnAt) {
+          mob.alive = true;
+          mob.hp = mDef.maxHp;
+          mob.x = mob.homeX;
+          mob.y = mob.homeY;
+          mob.aiState = 'idle';
+          mob.targetPlayerId = null;
+          if (mDef.isBoss && mDef.rank === 'บอส' && MAP_ORDER.includes(mapId)) {
+            broadcastChat({
+              id: nextUid('chat'),
+              channel: 'world',
+              sender: 'BOSS ALERT',
+              text: `[WORLD BOSS] ${mDef.name} (Lv.${mDef.level}) ปรากฏตัวอีกครั้ง ณ ${MAPS[mapId].name}!`,
+              timestamp: now,
+            });
+          }
+        } else if (mob.alive && (mob.x !== mob.homeX || mob.y !== mob.homeY)) {
+          mob.x = mob.homeX;
+          mob.y = mob.homeY;
+          mob.aiState = 'idle';
+          mob.targetPlayerId = null;
+        }
+      }
+      continue;
     }
 
     // Attack token pool: max 4 simultaneous active windups on non-bosses
@@ -1404,7 +2153,7 @@ setInterval(() => {
           mob.y = mob.homeY;
           mob.aiState = 'idle';
           mob.targetPlayerId = null;
-          if (mDef.isBoss && mDef.rank === 'บอส') {
+          if (mDef.isBoss && mDef.rank === 'บอส' && MAP_ORDER.includes(mapId)) {
             broadcastChat({
               id: nextUid('chat'),
               channel: 'world',
@@ -1618,6 +2367,7 @@ setInterval(() => {
             players: publicPlayers,
             monsters: mobs,
             loot: drops,
+            gatheringNodes: nodes,
             onlineCount,
             bossStatuses: cachedBossStatuses,
           },
@@ -1650,6 +2400,8 @@ function applyMonsterHit(
     player.collectedSpirits,
     player.race,
     player.fashion,
+    player.activePet,
+    player.mountRank ?? 0,
   );
   const res = calculateDamage({
     atkPower: mDef.atk,

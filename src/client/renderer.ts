@@ -1,10 +1,11 @@
-import { CLASSES, ITEMS, MAPS, MONSTERS, NPCS } from '../shared/gameData';
-import { createDefaultFashion } from '../shared/rules';
+import { CLASSES, MAPS, MONSTERS, NPCS } from '../shared/gameData';
+import { createDefaultFashion, getItemDef } from '../shared/rules';
 import { drawCharacterSprite } from './characterSprite';
 import type {
   CombatEffectEvent,
   FashionLoadout,
   FloatingTextEvent,
+  GatheringNodeEntity,
   LootDrop,
   MapId,
   MonsterEntity,
@@ -176,6 +177,7 @@ export class WorldRenderer {
       players: PublicPlayer[];
       monsters: MonsterEntity[];
       loot: LootDrop[];
+      gatheringNodes?: GatheringNodeEntity[];
       selectedMonsterUid: string | null;
       quests: QuestProgress[];
       moveTarget: { x: number; y: number } | null;
@@ -295,8 +297,29 @@ export class WorldRenderer {
       });
     }
 
+    for (const node of params.gatheringNodes ?? []) {
+      if (!node.alive) continue;
+      drawList.push({
+        y: node.y,
+        draw: () => this.drawGatheringNode(ctx, node, nowPerf),
+      });
+    }
+
     for (const peer of params.players) {
       if (peer.id === params.self.id) continue;
+      if (peer.activePet) {
+        drawList.push({
+          y: peer.y - 6,
+          draw: () =>
+            this.drawCompanionPet(
+              ctx,
+              peer.x - peer.dirX * 34 - 16,
+              peer.y - peer.dirY * 22 - 8,
+              peer.activePet!,
+              nowPerf,
+            ),
+        });
+      }
       drawList.push({
         y: peer.y,
         draw: () =>
@@ -314,12 +337,27 @@ export class WorldRenderer {
             hp: peer.hp,
             maxHp: peer.maxHp,
             weaponPlus: peer.weaponPlus,
+            rebirthCount: peer.rebirthCount ?? 0,
             isSelf: false,
             lastSwingAt: peer.lastSwingAt,
             buffActive: peer.buffActive,
             nowEpoch,
             nowPerf,
           }),
+      });
+    }
+
+    if (params.self.activePet) {
+      drawList.push({
+        y: params.localY - 6,
+        draw: () =>
+          this.drawCompanionPet(
+            ctx,
+            params.localX - params.localDirX * 34 - 16,
+            params.localY - params.localDirY * 22 - 8,
+            params.self.activePet!,
+            nowPerf,
+          ),
       });
     }
 
@@ -340,6 +378,7 @@ export class WorldRenderer {
           hp: params.self.hp,
           maxHp: params.self.maxHp,
           weaponPlus: params.self.equipped.weapon?.plusLevel ?? 0,
+          rebirthCount: params.self.rebirthCount ?? 0,
           isSelf: true,
           lastSwingAt: params.self.lastAttackAt,
           buffActive: params.self.buffUntil > nowEpoch,
@@ -506,6 +545,34 @@ export class WorldRenderer {
       ctx.beginPath();
       ctx.arc(1200, 900, 210, 0, Math.PI * 2);
       ctx.stroke();
+    } else {
+      // Procedural roads radiating from center toward every connected portal
+      ctx.strokeStyle = mapDef.groundAccent;
+      ctx.lineWidth = 44;
+      ctx.lineCap = 'round';
+      for (const pt of mapDef.portals) {
+        ctx.beginPath();
+        ctx.moveTo(mapDef.spawnX, mapDef.spawnY);
+        ctx.lineTo(pt.x, pt.y);
+        ctx.stroke();
+      }
+      // Subtle ambient terrain accents
+      for (let i = 0; i < 40; i += 1) {
+        const fx = ((i * 293 + mapDef.width) % (mapDef.width - 140)) + 70;
+        const fy = ((i * 197 + mapDef.height) % (mapDef.height - 140)) + 70;
+        ctx.fillStyle = mapDef.isSafeZone
+          ? 'rgba(251, 191, 36, 0.14)'
+          : 'rgba(255, 255, 255, 0.05)';
+        ctx.beginPath();
+        ctx.arc(fx, fy, i % 3 === 0 ? 4 : 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Center medallion
+      ctx.strokeStyle = mapDef.isSafeZone ? 'rgba(251, 191, 36, 0.36)' : 'rgba(148, 163, 184, 0.18)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(mapDef.spawnX, mapDef.spawnY, 88, 0, Math.PI * 2);
+      ctx.stroke();
     }
     ctx.restore();
 
@@ -653,10 +720,11 @@ export class WorldRenderer {
 
     ctx.font = '700 13px "Noto Sans Thai", sans-serif';
     ctx.textAlign = 'center';
+    const labelY = portal.y < 115 ? portal.y + portal.radius + 18 : portal.y - portal.radius - 10;
     ctx.fillStyle = 'rgba(10,12,18,0.92)';
-    ctx.fillText(portal.label, portal.x + 1, portal.y - portal.radius - 9);
+    ctx.fillText(portal.label, portal.x + 1, labelY + 1);
     ctx.fillStyle = '#e0f2fe';
-    ctx.fillText(portal.label, portal.x, portal.y - portal.radius - 10);
+    ctx.fillText(portal.label, portal.x, labelY);
     ctx.restore();
   }
 
@@ -696,7 +764,7 @@ export class WorldRenderer {
       ctx.textAlign = 'center';
       ctx.fillText('G', drop.x, drop.y + bob + 3.5);
     } else if (drop.itemId) {
-      const itemDef = ITEMS[drop.itemId];
+      const itemDef = getItemDef(drop.itemId);
       ctx.fillStyle = itemDef?.color ?? '#38bdf8';
       ctx.strokeStyle = drop.isMvp ? '#fde047' : '#0f172a';
       ctx.lineWidth = drop.isMvp ? 2.5 : 2;
@@ -711,6 +779,94 @@ export class WorldRenderer {
       ctx.fillStyle = drop.isMvp ? '#fde047' : '#f8fafc';
       ctx.fillText(itemDef?.name ?? 'ไอเทม', drop.x, drop.y - 14 + bob);
     }
+    ctx.restore();
+  }
+
+  private drawGatheringNode(ctx: CanvasRenderingContext2D, node: GatheringNodeEntity, nowPerf: number) {
+    const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.004 + node.x * 0.03);
+    const palette: Record<number, { fill: string; stroke: string; glyph: string }> = {
+      9002: { fill: '#15803d', stroke: '#86efac', glyph: 'สมุนไพร' },
+      9003: { fill: '#475569', stroke: '#cbd5e1', glyph: 'แร่' },
+      9005: { fill: '#7e22ce', stroke: '#e9d5ff', glyph: 'อัญมณี' },
+      9006: { fill: '#92400e', stroke: '#fcd34d', glyph: 'ไม้' },
+      9007: { fill: '#ca8a04', stroke: '#fef08a', glyph: 'ผลผลิต' },
+    };
+    const st = palette[node.profId] ?? palette[9003];
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.34)';
+    ctx.beginPath();
+    ctx.ellipse(node.x, node.y + 14, 18, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = `rgba(255,255,255,${0.25 + pulse * 0.35})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, 20 + pulse * 3, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = st.fill;
+    ctx.strokeStyle = st.stroke;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    if (node.profId === 9003 || node.profId === 9005) {
+      ctx.moveTo(node.x, node.y - 16);
+      ctx.lineTo(node.x + 15, node.y - 2);
+      ctx.lineTo(node.x + 10, node.y + 13);
+      ctx.lineTo(node.x - 10, node.y + 13);
+      ctx.lineTo(node.x - 15, node.y - 2);
+      ctx.closePath();
+    } else {
+      ctx.arc(node.x, node.y - 1, 14, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.font = '700 11px "Noto Sans Thai", sans-serif';
+    const label = `[E] ${node.label}`;
+    ctx.fillStyle = 'rgba(10,12,18,0.92)';
+    ctx.fillText(label, node.x + 1, node.y - 22);
+    ctx.fillStyle = st.stroke;
+    ctx.fillText(label, node.x, node.y - 23);
+    ctx.restore();
+  }
+
+  private drawCompanionPet(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    pet: { petId: number; name: string; imgUrl: string; level: number },
+    nowPerf: number,
+  ) {
+    const hover = Math.sin(nowPerf * 0.006 + pet.petId) * 4;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + 14, 12, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const img = this.getMonsterImage(pet.imgUrl);
+    if (img && img.complete && img.naturalWidth > 0) {
+      const h = 34;
+      const w = Math.min(44, h * (img.naturalWidth / Math.max(1, img.naturalHeight)));
+      ctx.drawImage(img, x - w / 2, y + 12 - h + hover, w, h);
+    } else {
+      ctx.fillStyle = '#f472b6';
+      ctx.strokeStyle = '#fbcfe8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y + hover, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.textAlign = 'center';
+    ctx.font = '600 10px "Noto Sans Thai", sans-serif';
+    const label = `${pet.name} Lv.${pet.level}`;
+    ctx.fillStyle = 'rgba(10,12,18,0.9)';
+    ctx.fillText(label, x + 1, y - 24 + hover);
+    ctx.fillStyle = '#fbcfe8';
+    ctx.fillText(label, x, y - 25 + hover);
     ctx.restore();
   }
 
@@ -790,6 +946,12 @@ export class WorldRenderer {
     } else if (npc.role === 'teleporter') {
       badgeText = 'วาร์ปล่าบอส [E]';
       badgeColor = '#38bdf8';
+    } else if (npc.role === 'crafter') {
+      badgeText = 'การงาน & คราฟต์ [E]';
+      badgeColor = '#34d399';
+    } else if (npc.role === 'rebirth') {
+      badgeText = 'พิธีจุติ [E]';
+      badgeColor = '#7dd3fc';
     }
 
     ctx.textAlign = 'center';
@@ -1055,6 +1217,7 @@ export class WorldRenderer {
       isSelf: boolean;
       lastSwingAt: number;
       buffActive: boolean;
+      rebirthCount?: number;
       nowEpoch: number;
       nowPerf: number;
     },
@@ -1081,6 +1244,7 @@ export class WorldRenderer {
       weaponPlus: p.weaponPlus,
       lastSwingAt: p.lastSwingAt,
       buffActive: p.buffActive,
+      rebirthCount: p.rebirthCount ?? 0,
       nowEpoch: p.nowEpoch,
       nowPerf: p.nowPerf,
     });
@@ -1098,10 +1262,11 @@ export class WorldRenderer {
     ctx.textAlign = 'center';
     ctx.font = '700 12px "Noto Sans Thai", sans-serif';
     const plusBadge = p.weaponPlus > 0 ? ` +${p.weaponPlus}` : '';
+    const rebBadge = (p.rebirthCount ?? 0) > 0 ? `[จุติ★${p.rebirthCount}] ` : '';
     ctx.fillStyle = 'rgba(10,12,18,0.92)';
-    ctx.fillText(`Lv.${p.level} ${p.name}${plusBadge}`, 1, 33);
-    ctx.fillStyle = p.isSelf ? '#fef08a' : '#e2e8f0';
-    ctx.fillText(`Lv.${p.level} ${p.name}${plusBadge}`, 0, 32);
+    ctx.fillText(`${rebBadge}Lv.${p.level} ${p.name}${plusBadge}`, 1, 33);
+    ctx.fillStyle = (p.rebirthCount ?? 0) >= 6 ? '#fca5a5' : (p.rebirthCount ?? 0) > 0 ? '#7dd3fc' : p.isSelf ? '#fef08a' : '#e2e8f0';
+    ctx.fillText(`${rebBadge}Lv.${p.level} ${p.name}${plusBadge}`, 0, 32);
     ctx.font = '600 10px "Noto Sans Thai", sans-serif';
     ctx.fillStyle = 'rgba(10,12,18,0.88)';
     ctx.fillText(cls.name, 1, 45);

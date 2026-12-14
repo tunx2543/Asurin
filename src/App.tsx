@@ -53,7 +53,7 @@ export default function App() {
       id: 'init_1',
       channel: 'system',
       sender: 'ระบบ',
-      text: 'ยินดีต้อนรับสู่อสุรินทร์ ออนไลน์! กด [G] แผนที่โลก 250 แมพ, [B] เรดาร์บอสโลก, [Z] ออโต้ล่ามอน, [J] สายอาชีพ, [F] ห้องลองชุด และ [K] สารานุกรม',
+      text: 'ยินดีต้อนรับสู่อสุรินทร์ ออนไลน์! กด [P] การงาน & คราฟต์, [U] เสริมแกร่ง/คู่หู/แลกของ, [G] แผนที่ 257 แมพ, [B] บอสโลก, [J] อาชีพ, [F] ห้องลองชุด และ [K] สารานุกรม',
       timestamp: Date.now(),
     },
   ]);
@@ -178,6 +178,11 @@ export default function App() {
               prevSnap.self.collectedSpirits.length !== snap.self.collectedSpirits.length ||
               prevSnap.self.ownedFashionKeys.length !== snap.self.ownedFashionKeys.length ||
               prevSnap.self.activeElement !== snap.self.activeElement ||
+              prevSnap.self.mountRank !== snap.self.mountRank ||
+              prevSnap.self.rebirthCount !== snap.self.rebirthCount ||
+              prevSnap.self.rebirthBonusPoints !== snap.self.rebirthBonusPoints ||
+              prevSnap.self.activePet?.petId !== snap.self.activePet?.petId ||
+              prevSnap.self.activePet?.level !== snap.self.activePet?.level ||
               prevSnap.onlineCount !== snap.onlineCount ||
               JSON.stringify(prevSnap.self.fashion) !== JSON.stringify(snap.self.fashion);
 
@@ -405,6 +410,9 @@ export default function App() {
     } else if (npc.role === 'stylist') {
       setActiveNpc(null);
       setActiveModal('dressroom');
+    } else if (npc.role === 'crafter') {
+      setActiveNpc(null);
+      setActiveModal('professions');
     } else {
       setActiveModal(null);
       setActiveNpc(npc);
@@ -421,6 +429,15 @@ export default function App() {
     if (nearLoot) {
       soundEngine.playPickup();
       sendMsg({ type: 'pickup', lootUid: nearLoot.uid });
+      return;
+    }
+
+    const nearNode = (snap.gatheringNodes ?? []).find(
+      (n) => n.alive && Math.hypot(n.x - lx, n.y - ly) <= 130,
+    );
+    if (nearNode) {
+      soundEngine.playPickup();
+      sendMsg({ type: 'gather_node', nodeUid: nearNode.uid });
       return;
     }
 
@@ -460,7 +477,7 @@ export default function App() {
 
       const code = e.code;
 
-      if (code === 'Escape' || code === 'KeyP') {
+      if (code === 'Escape') {
         e.preventDefault();
         if (activeNpcRef.current) {
           setActiveNpc(null);
@@ -491,6 +508,18 @@ export default function App() {
       if (code === 'KeyM') {
         soundEngine.muted = !soundEngine.muted;
         setMuted(soundEngine.muted);
+        return;
+      }
+      if (code === 'KeyP') {
+        clearInputs();
+        setActiveNpc(null);
+        setActiveModal((m) => (m === 'professions' ? null : 'professions'));
+        return;
+      }
+      if (code === 'KeyU') {
+        clearInputs();
+        setActiveNpc(null);
+        setActiveModal((m) => (m === 'systems' ? null : 'systems'));
         return;
       }
       if (code === 'KeyJ') {
@@ -737,6 +766,8 @@ export default function App() {
           snap.self.collectedSpirits,
           snap.self.race,
           snap.self.fashion,
+          snap.self.activePet,
+          snap.self.mountRank ?? 0,
         );
         let vx = 0;
         let vy = 0;
@@ -811,6 +842,7 @@ export default function App() {
           players: snap.players,
           monsters: snap.monsters,
           loot: snap.loot,
+          gatheringNodes: snap.gatheringNodes ?? [],
           selectedMonsterUid: selectedMonsterRef.current,
           quests: snap.self.quests,
           moveTarget: moveTargetRef.current,
@@ -848,6 +880,19 @@ export default function App() {
         openNpcInteraction(clickedNpc);
       } else {
         moveTargetRef.current = { x: clickedNpc.x, y: clickedNpc.y + 40 };
+      }
+      return;
+    }
+
+    const clickedNode = (snapshot.gatheringNodes ?? []).find(
+      (n) => n.alive && Math.hypot(n.x - worldPos.x, n.y - worldPos.y) <= 32,
+    );
+    if (clickedNode) {
+      if (Math.hypot(clickedNode.x - localPosRef.current.x, clickedNode.y - localPosRef.current.y) <= 130) {
+        soundEngine.playPickup();
+        sendMsg({ type: 'gather_node', nodeUid: clickedNode.uid });
+      } else {
+        moveTargetRef.current = { x: clickedNode.x, y: clickedNode.y };
       }
       return;
     }
@@ -933,6 +978,7 @@ export default function App() {
             players={snapshot.players}
             monsters={snapshot.monsters}
             loot={snapshot.loot}
+            gatheringNodes={snapshot.gatheringNodes ?? []}
             onlineCount={snapshot.onlineCount}
             bossStatuses={snapshot.bossStatuses ?? []}
             selectedMonster={selectedMonster}
@@ -1008,6 +1054,27 @@ export default function App() {
             onUpgradeSlot={(slot: EquipSlot, useAmber?: boolean) =>
               sendMsg({ type: 'upgrade_equip', slot, useAmber })
             }
+            onCraftRecipe={(recipeId: number, count = 1) => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'craft_recipe', recipeId, count });
+            }}
+            onEnhanceSlot={(slot: EquipSlot) => sendMsg({ type: 'enhance_slot', slot })}
+            onFuseSlot={(slot: EquipSlot) => sendMsg({ type: 'fuse_slot', slot })}
+            onRebirthSlot={(slot: EquipSlot, tabletItemId: string) =>
+              sendMsg({ type: 'rebirth_slot', slot, tabletItemId })
+            }
+            onGemSlot={(payload) => sendMsg({ type: 'gem_slot', ...payload })}
+            onEvolveMount={() => sendMsg({ type: 'evolve_mount' })}
+            onAdoptPet={(petId: number) => sendMsg({ type: 'adopt_pet', petId })}
+            onFeedPet={() => sendMsg({ type: 'feed_pet' })}
+            onExchangeItem={(offerId: string) => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'exchange_item', offerId });
+            }}
+            onCharacterRebirth={(mode: 'quest' | 'billa', quizPassed: boolean) => {
+              soundEngine.playLevelUp();
+              sendMsg({ type: 'character_rebirth', mode, quizPassed });
+            }}
             onAcceptQuest={(questId: string) => {
               soundEngine.playPickup();
               sendMsg({ type: 'quest_accept', questId });

@@ -1,0 +1,1072 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowRightLeft, CheckCircle2, Compass, Crown, Gem, Hammer, HeartHandshake, Sparkles, Star, Swords, X, Zap } from 'lucide-react';
+import {
+  ASURA_EXCHANGE_OFFERS,
+  CHARACTER_REBIRTH_BONUS_PER_ROUND,
+  CHARACTER_REBIRTH_EXP_PENALTY_PCT,
+  CHARACTER_REBIRTH_MAX,
+  CHARACTER_REBIRTH_TIERS,
+  ENHANCE_TIER_RULES,
+  MOUNT_EVOLUTION_TIERS,
+  REBIRTH_OFFERINGS,
+  REBIRTH_QUIZ_QUESTIONS,
+  REBIRTH_RACE_SEALS,
+  REBIRTH_TABLET_RULES,
+  SOUL_GEM_OPTIONS,
+} from '../shared/asuraSystemsData';
+import { ASURA_PETS } from '../shared/petsData';
+import { getCharacterRebirthCheck, getItemDef, getPetBonusSummary, petExpRequired } from '../shared/rules';
+import type { EquipSlot, MapId, PlayerState } from '../shared/types';
+import type { HudModalId } from './GameHUD';
+
+export type SystemsTab = 'enhance' | 'fusion' | 'rebirth' | 'char_rebirth' | 'gems' | 'pets' | 'mounts' | 'exchange';
+
+interface SystemsModalProps {
+  self: PlayerState;
+  initialTab?: SystemsTab;
+  onClose: () => void;
+  onOpenModal?: (modal: HudModalId) => void;
+  onWarpMap?: (mapId: MapId) => void;
+  onCharacterRebirth?: (mode: 'quest' | 'billa', quizPassed: boolean) => void;
+  onEnhanceSlot: (slot: EquipSlot) => void;
+  onFuseSlot: (slot: EquipSlot) => void;
+  onRebirthSlot: (slot: EquipSlot, tabletItemId: string) => void;
+  onGemSlot: (payload: {
+    slot: EquipSlot;
+    action: 'drill' | 'socket' | 'upgrade_slot';
+    gemType?: 'attack' | 'defense' | 'support';
+    rank?: 1 | 2 | 3;
+    gemStatIndex?: number;
+  }) => void;
+  onEvolveMount: () => void;
+  onAdoptPet: (petId: number) => void;
+  onFeedPet: () => void;
+  onExchangeItem: (offerId: string) => void;
+}
+
+const SLOT_LABELS: Record<EquipSlot, string> = {
+  weapon: 'อาวุธ',
+  armor: 'ชุดเกราะ',
+  accessory: 'เครื่องประดับ',
+};
+
+export const SystemsModal: React.FC<SystemsModalProps> = ({
+  self,
+  initialTab = 'enhance',
+  onClose,
+  onOpenModal,
+  onWarpMap,
+  onCharacterRebirth,
+  onEnhanceSlot,
+  onFuseSlot,
+  onRebirthSlot,
+  onGemSlot,
+  onEvolveMount,
+  onAdoptPet,
+  onFeedPet,
+  onExchangeItem,
+}) => {
+  const [tab, setTab] = useState<SystemsTab>(initialTab);
+  const [selectedSlot, setSelectedSlot] = useState<EquipSlot>('weapon');
+  const [selectedTabletId, setSelectedTabletId] = useState<string>('wiki_9994');
+  const [gemTypePick, setGemTypePick] = useState<'attack' | 'defense' | 'support'>('attack');
+  const [gemStatIdx, setGemStatIdx] = useState<number>(0);
+  const [exchangeCat, setExchangeCat] = useState<string>('all');
+  const [rebirthMode, setRebirthMode] = useState<'quest' | 'billa'>('quest');
+  const [quizSeed, setQuizSeed] = useState<number>(0);
+  const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
+  const [quizResult, setQuizResult] = useState<{ submitted: boolean; score: number; passed: boolean }>({
+    submitted: false,
+    score: 0,
+    passed: false,
+  });
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  const quizQuestions = useMemo(() => {
+    const out = [];
+    const total = REBIRTH_QUIZ_QUESTIONS.length;
+    for (let i = 0; i < Math.min(5, total); i += 1) {
+      out.push(REBIRTH_QUIZ_QUESTIONS[(quizSeed + i) % total]);
+    }
+    return out;
+  }, [quizSeed]);
+
+  const invCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const it of self.inventory) {
+      m.set(it.itemId, (m.get(it.itemId) ?? 0) + it.quantity);
+    }
+    return m;
+  }, [self.inventory]);
+
+  const countOf = (itemId: string) => invCounts.get(itemId) ?? 0;
+  const activeEquip = self.equipped[selectedSlot];
+  const activeEquipDef = activeEquip ? getItemDef(activeEquip.itemId) : null;
+
+  const tabs: Array<{ id: SystemsTab; label: string; icon: React.ReactNode }> = [
+    { id: 'enhance', label: 'ยกระดับ', icon: <Hammer className="w-3.5 h-3.5" /> },
+    { id: 'fusion', label: 'ฟิวชัน', icon: <Zap className="w-3.5 h-3.5" /> },
+    { id: 'rebirth', label: 'จุติอุปกรณ์', icon: <Star className="w-3.5 h-3.5" /> },
+    { id: 'char_rebirth', label: 'จุติตัวละคร', icon: <Crown className="w-3.5 h-3.5" /> },
+    { id: 'gems', label: 'มณีวิญญาณ', icon: <Gem className="w-3.5 h-3.5" /> },
+    { id: 'pets', label: 'คู่หู (ผอบ)', icon: <HeartHandshake className="w-3.5 h-3.5" /> },
+    { id: 'mounts', label: 'สัตว์ขี่', icon: <Swords className="w-3.5 h-3.5" /> },
+    { id: 'exchange', label: 'แลกของ', icon: <ArrowRightLeft className="w-3.5 h-3.5" /> },
+  ];
+
+  const slotSelector = (
+    <div className="grid grid-cols-3 gap-2">
+      {(['weapon', 'armor', 'accessory'] as EquipSlot[]).map((slot) => {
+        const eq = self.equipped[slot];
+        const def = eq ? getItemDef(eq.itemId) : null;
+        const selected = selectedSlot === slot;
+        return (
+          <button
+            key={slot}
+            type="button"
+            onClick={() => setSelectedSlot(slot)}
+            className={`text-left p-2.5 rounded-md border cursor-pointer transition-colors ${
+              selected ? 'bg-amber-950/40 border-amber-400' : 'bg-[#0e1119] border-stone-800 hover:border-stone-600'
+            }`}
+          >
+            <div className="text-[11px] text-stone-400">{SLOT_LABELS[slot]}</div>
+            <div className="text-xs font-bold text-amber-200 truncate mt-0.5">
+              {def ? `${def.name}${eq && eq.plusLevel > 0 ? ` +${eq.plusLevel}` : ''}` : 'ยังไม่ได้สวมใส่'}
+            </div>
+            {eq && (
+              <div className="text-[10px] font-mono-num text-stone-400 mt-0.5">
+                ระดับ {eq.enhanceTier ?? 0}.{eq.enhanceStep ?? 0} · จุติ ★{eq.rebirthLevel ?? 0}
+              </div>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/65 p-3 sm:p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="ระบบพัฒนาตัวละครและอุปกรณ์อสุรา"
+        className="w-full max-w-4xl max-h-[90vh] flex flex-col bg-[#151924] border border-[#a17c42] rounded-lg shadow-2xl overflow-hidden"
+      >
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 bg-[#1d212f] border-b border-stone-700">
+          <div>
+            <h2 className="text-base font-bold text-amber-200 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-fuchsia-400" />
+              ระบบพัฒนาอุปกรณ์ คู่หู สัตว์ขี่ และแลกของ (Asura Systems)
+            </h2>
+            <p className="text-xs text-stone-300">
+              เสริมพลังจริงทุกช่องสวมใส่ · ปลุกพลังคู่หู 21 ชนิด · พัฒนาร่างสัตว์ขี่ · แลกไอเทมระดับสูง
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="text-xs font-mono-num font-bold text-amber-300">
+              ทอง: {self.gold.toLocaleString()} G
+            </span>
+            <button
+              type="button"
+              aria-label="ปิดหน้าต่าง"
+              onClick={onClose}
+              className="p-1.5 rounded-md bg-stone-800 hover:bg-stone-700 text-stone-300 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Tab Bar */}
+        <div className="px-4 sm:px-5 py-2.5 bg-[#121621] border-b border-stone-800 flex flex-wrap gap-1.5">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold border flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                tab === t.id
+                  ? 'bg-fuchsia-500 border-fuchsia-300 text-stone-950'
+                  : 'bg-[#0e1119] border-stone-700 text-stone-300 hover:border-stone-500'
+              }`}
+            >
+              {t.icon}
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto rpg-scroll p-4 sm:p-5 space-y-4">
+          {/* 1. ENHANCE */}
+          {tab === 'enhance' && (
+            <div className="space-y-4">
+              {slotSelector}
+              {activeEquip && activeEquipDef ? (() => {
+                const tier = Math.max(0, Math.min(4, activeEquip.enhanceTier ?? 0));
+                const step = Math.max(0, Math.min(9, activeEquip.enhanceStep ?? 0));
+                const rule = ENHANCE_TIER_RULES[tier];
+                const isMax = tier >= 4 && step >= 9;
+                const isPromote = step >= 9;
+                const matId = isPromote ? rule.promoteMaterialId : rule.stepMaterialId;
+                const matQty = isPromote ? rule.promoteMaterialQty : rule.stepMaterialQty;
+                const fee = isPromote ? rule.promoteFee : rule.stepFee;
+                const rate = isPromote ? rule.promoteRatePct : rule.stepRatePct;
+                const matName = getItemDef(matId)?.name ?? matId;
+                const owned = countOf(matId);
+                const canDo = !isMax && owned >= matQty && self.gold >= fee;
+
+                return (
+                  <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-bold text-amber-200">{activeEquipDef.name}</div>
+                        <div className="text-xs text-stone-300">
+                          {rule.label} · ขั้น {step}/9 (เพิ่ม +{tier * 30 + step * 3} พลัง)
+                        </div>
+                      </div>
+                      <span className="font-mono-num text-xs font-bold text-emerald-300">
+                        อัตราสำเร็จ {rate}%
+                      </span>
+                    </div>
+                    <div className="text-xs font-mono-num text-stone-300 flex flex-wrap gap-4">
+                      <span>
+                        วัตถุดิบ: <strong className={owned >= matQty ? 'text-emerald-300' : 'text-rose-400'}>{matName} ({owned}/{matQty})</strong>
+                      </span>
+                      <span>ค่าบริการ: <strong className="text-amber-300">{fee} G</strong></span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!canDo}
+                      onClick={() => onEnhanceSlot(selectedSlot)}
+                      className="px-5 py-2 rounded-md bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                    >
+                      {isMax ? 'ยกระดับถึงขั้นสูงสุดแล้ว' : isPromote ? `เลื่อนระดับ ${tier} → ${tier + 1}` : `ยกระดับขั้น ${step} → ${step + 1}`}
+                    </button>
+                  </div>
+                );
+              })() : (
+                <p className="text-xs text-stone-400 text-center py-6">กรุณาเลือกช่องที่สวมใส่อุปกรณ์แล้ว</p>
+              )}
+            </div>
+          )}
+
+          {/* 2. FUSION */}
+          {tab === 'fusion' && (
+            <div className="space-y-4">
+              {slotSelector}
+              {activeEquip && activeEquipDef ? (() => {
+                const etherCount = countOf('wiki_2456') + countOf('wiki_10996');
+                return (
+                  <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="text-sm font-bold text-amber-200">{activeEquipDef.name} — ออปชันฟิวชัน</div>
+                      <span className="text-xs font-mono-num text-sky-300">อีเทอร์/วิญญาณฟิวชัน: {etherCount} ชิ้น</span>
+                    </div>
+                    {activeEquip.fusionOptions && activeEquip.fusionOptions.length > 0 ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {activeEquip.fusionOptions.map((opt, idx) => (
+                          <div key={idx} className="p-2.5 rounded bg-[#141926] border border-sky-700/50 text-xs">
+                            <div className="text-stone-400">{opt.label}</div>
+                            <div className="font-mono-num font-bold text-sky-300">+{opt.value}</div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-stone-400">ยังไม่มีออปชันฟิวชัน · กดฟิวชันเพื่อสุ่มออปชันโบนัส 2–3 แถว</p>
+                    )}
+                    <button
+                      type="button"
+                      disabled={etherCount < 1 || self.gold < 200}
+                      onClick={() => onFuseSlot(selectedSlot)}
+                      className="px-5 py-2 rounded-md bg-sky-500 hover:bg-sky-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                    >
+                      สุ่มฟิวชันออปชัน (ใช้อีเทอร์ ×1 + 200 G)
+                    </button>
+                  </div>
+                );
+              })() : (
+                <p className="text-xs text-stone-400 text-center py-6">กรุณาเลือกช่องที่สวมใส่อุปกรณ์แล้ว</p>
+              )}
+            </div>
+          )}
+
+          {/* 3. REBIRTH */}
+          {tab === 'rebirth' && (
+            <div className="space-y-4">
+              {slotSelector}
+              {activeEquip && activeEquipDef ? (() => {
+                const rb = Math.max(0, activeEquip.rebirthLevel ?? 0);
+                const chosenTablet = REBIRTH_TABLET_RULES.find((t) => t.itemId === selectedTabletId) ?? REBIRTH_TABLET_RULES[0];
+                const ratePct = rb >= 6 ? 0 : chosenTablet.ratesPct[rb] ?? 0;
+                const canRb = rb < 6 && ratePct > 0 && countOf(chosenTablet.itemId) >= 1 && self.gold >= 300;
+
+                return (
+                  <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-sm font-bold text-amber-200">{activeEquipDef.name}</div>
+                        <div className="text-xs text-stone-300">
+                          ระดับจุติปัจจุบัน: <strong className="text-yellow-300">★ {rb}/6</strong> (+{rb * 15}% พลังพื้นฐานอุปกรณ์)
+                        </div>
+                      </div>
+                      <span className="text-xs font-mono-num text-emerald-300">โอกาสสำเร็จ: {ratePct}%</span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {REBIRTH_TABLET_RULES.map((tabRule) => {
+                        const owned = countOf(tabRule.itemId);
+                        const r = rb >= 6 ? 0 : tabRule.ratesPct[rb] ?? 0;
+                        return (
+                          <button
+                            key={tabRule.itemId}
+                            type="button"
+                            onClick={() => setSelectedTabletId(tabRule.itemId)}
+                            className={`text-left p-2.5 rounded border text-xs cursor-pointer ${
+                              selectedTabletId === tabRule.itemId
+                                ? 'bg-yellow-950/40 border-yellow-400'
+                                : 'bg-[#141926] border-stone-800 hover:border-stone-600'
+                            }`}
+                          >
+                            <div className="font-bold text-amber-100 truncate">{tabRule.name}</div>
+                            <div className="font-mono-num text-[11px] text-stone-300 mt-0.5">
+                              มี {owned} ชิ้น · โอกาส {r}%
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!canRb}
+                      onClick={() => onRebirthSlot(selectedSlot, chosenTablet.itemId)}
+                      className="px-5 py-2 rounded-md bg-yellow-500 hover:bg-yellow-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                    >
+                      {rb >= 6 ? 'จุติถึงขั้นสูงสุด (6 ดาว)' : `จุติอุปกรณ์ด้วย ${chosenTablet.name} (300 G)`}
+                    </button>
+                  </div>
+                );
+              })() : (
+                <p className="text-xs text-stone-400 text-center py-6">กรุณาเลือกช่องที่สวมใส่อุปกรณ์แล้ว</p>
+              )}
+            </div>
+          )}
+
+          {/* 3.5 CHARACTER REBIRTH */}
+          {tab === 'char_rebirth' && (() => {
+            const curRebirth = self.rebirthCount ?? 0;
+            const bonusPoints = self.rebirthBonusPoints ?? curRebirth * CHARACTER_REBIRTH_BONUS_PER_ROUND;
+            const isMax = curRebirth >= CHARACTER_REBIRTH_MAX;
+            const nextRule = !isMax ? CHARACTER_REBIRTH_TIERS[curRebirth] : null;
+            const check = getCharacterRebirthCheck(self, rebirthMode);
+            const raceSeal = REBIRTH_RACE_SEALS[self.race];
+
+            return (
+              <div className="space-y-4">
+                {/* Summary Banner */}
+                <div
+                  className={`p-4 rounded-md border space-y-2.5 ${
+                    curRebirth >= 6
+                      ? 'bg-gradient-to-r from-[#280e14] via-[#17121e] to-[#280e14] border-red-500/80'
+                      : curRebirth > 0
+                        ? 'bg-gradient-to-r from-[#0d1c2e] via-[#131826] to-[#0d1c2e] border-sky-500/75'
+                        : 'bg-[#0e1119] border-amber-700/60'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-bold text-amber-200 flex items-center gap-2">
+                        <Crown className="w-4 h-4 text-sky-400" />
+                        ระบบจุติตัวละคร (Rebirth) —{' '}
+                        <span className={curRebirth >= 6 ? 'text-red-400' : 'text-sky-300'}>
+                          จุติ ★ {curRebirth} / {CHARACTER_REBIRTH_MAX}
+                        </span>
+                      </div>
+                      <p className="text-xs text-stone-300 mt-0.5">
+                        ออร่าปัจจุบัน:{' '}
+                        <strong className={curRebirth >= 6 ? 'text-red-400' : curRebirth > 0 ? 'text-sky-300' : 'text-stone-400'}>
+                          {curRebirth >= 6
+                            ? 'ประจุไฟฟ้าสีแดงเพลิง (ขั้นสูงสุด)'
+                            : curRebirth > 0
+                              ? `ประจุไฟฟ้าสีฟ้า (ขั้น ${curRebirth})`
+                              : 'ยังไม่มีออร่าสายฟ้า (จุติรอบ 1 ปลดล็อกสายฟ้าสีฟ้า)'}
+                        </strong>
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onWarpMap && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onWarpMap('jaturakon_temple_field05');
+                            onClose();
+                          }}
+                          className="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                        >
+                          <Compass className="w-3.5 h-3.5" />
+                          วาร์ปไปวิหารท้าวจตุรกร ชั้น 5
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTab('exchange');
+                          setExchangeCat('upgrade');
+                        }}
+                        className="px-3 py-1.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-200 font-bold text-[11px] cursor-pointer"
+                      >
+                        แลกเครื่องบูชา
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono-num">
+                    <div className="p-2 rounded bg-black/35 border border-stone-800">
+                      <div className="text-[10px] text-stone-400">เลเวลปัจจุบัน</div>
+                      <div className={self.level >= 99 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
+                        Lv.{self.level} / 99
+                      </div>
+                    </div>
+                    <div className="p-2 rounded bg-black/35 border border-stone-800">
+                      <div className="text-[10px] text-stone-400">แต้มโบนัสถาวรสะสม</div>
+                      <div className="text-amber-300 font-bold">+{bonusPoints} PT</div>
+                    </div>
+                    <div className="p-2 rounded bg-black/35 border border-stone-800">
+                      <div className="text-[10px] text-stone-400">ค่าประสบการณ์หลังจุติ</div>
+                      <div className="text-sky-300 font-bold">
+                        {curRebirth === 0 ? 'ปกติ 100%' : `-${curRebirth * CHARACTER_REBIRTH_EXP_PENALTY_PCT}%`}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded bg-black/35 border border-stone-800">
+                      <div className="text-[10px] text-stone-400">ของรางวัลทุกการจุติ</div>
+                      <div className="text-pink-300 font-bold">กล่องเซ็ตจุติ +33 PT</div>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-stone-300 leading-relaxed">
+                    เงื่อนไขจริงอิงอสุรา: เมื่อตัวละครถึง <strong>Lv.99</strong> จะรีเซ็ตกลับเป็น{' '}
+                    <strong>Lv.1 คาเดท / อสุราฝึกหัด</strong> พร้อมแต้ม <strong>+33 PT ถาวรต่อรอบ</strong> และปลดล็อกอุปกรณ์{' '}
+                    <span className="text-sky-300">(จุติ1–6)</span> โดยยังคงอาชีพที่ปลดล็อก, ดวงจิตสะสม, การงาน 20 สาย, คู่หู (ผอบ),
+                    สัตว์ขี่ และไอเทมในกระเป๋าครบถ้วน
+                  </p>
+                </div>
+
+                {/* Active Ritual Panel */}
+                {!isMax && nextRule ? (
+                  <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-bold text-amber-200">{nextRule.title}</div>
+                        <div className="text-xs text-stone-300">
+                          โบนัสที่จะได้รับ: +{CHARACTER_REBIRTH_BONUS_PER_ROUND} PT ถาวร (รวม +{nextRule.totalBonusPoints} PT) ·{' '}
+                          <span className={nextRule.auraColor === 'red' ? 'text-red-400' : 'text-sky-300'}>
+                            {nextRule.auraLabel}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Path Selector */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRebirthMode('quest')}
+                        className={`text-left p-3 rounded border text-xs cursor-pointer transition-colors ${
+                          rebirthMode === 'quest'
+                            ? 'bg-sky-950/45 border-sky-400'
+                            : 'bg-[#141926] border-stone-800 hover:border-stone-600'
+                        }`}
+                      >
+                        <div className="font-bold text-sky-200">สายเควสเงาปริศนา (เครื่องบูชา 6 + ตราเผ่า)</div>
+                        <div className="font-mono-num text-[11px] text-amber-300 mt-0.5">
+                          ค่าทำพิธี: {nextRule.questFee.toLocaleString()} G (ประหยัดทองกว่า 90%)
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setRebirthMode('billa')}
+                        className={`text-left p-3 rounded border text-xs cursor-pointer transition-colors ${
+                          rebirthMode === 'billa'
+                            ? 'bg-amber-950/45 border-amber-400'
+                            : 'bg-[#141926] border-stone-800 hover:border-stone-600'
+                        }`}
+                      >
+                        <div className="font-bold text-amber-200">สายบิลล่าเร่งด่วน (ใช้ทองล้วน ไม่ต้องหาของ)</div>
+                        <div className="font-mono-num text-[11px] text-amber-300 mt-0.5">
+                          ค่าทำพิธี: {nextRule.billaFee.toLocaleString()} G
+                        </div>
+                      </button>
+                    </div>
+
+                    {/* Offerings Checklist when Quest Mode */}
+                    {rebirthMode === 'quest' && (
+                      <div className="space-y-2">
+                        <div className="text-xs font-bold text-stone-200">เครื่องบูชาแห่งเทพที่ต้องเตรียม (อย่างละ 1 ชิ้น):</div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {[
+                            ...REBIRTH_OFFERINGS.map((o) => ({ itemId: o.itemId, label: o.label, hint: o.sourceHint })),
+                            { itemId: raceSeal.itemId, label: raceSeal.label, hint: raceSeal.hint },
+                          ].map((req) => {
+                            const owned = countOf(req.itemId);
+                            const ok = owned >= 1;
+                            return (
+                              <div
+                                key={req.itemId}
+                                className={`p-2 rounded border text-xs flex items-center justify-between gap-2 ${
+                                  ok ? 'bg-emerald-950/25 border-emerald-700/60' : 'bg-[#141926] border-stone-800'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className={`font-semibold truncate ${ok ? 'text-emerald-200' : 'text-stone-200'}`}>
+                                    {req.label}
+                                  </div>
+                                  <div className="text-[10px] text-stone-400 truncate" title={req.hint}>
+                                    {req.hint}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`font-mono-num text-[11px] font-bold shrink-0 ${
+                                    ok ? 'text-emerald-300' : 'text-rose-400'
+                                  }`}
+                                >
+                                  {owned}/1
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Mystery Shadow Quiz */}
+                    <div className="p-3 rounded-md bg-[#141926] border border-violet-700/60 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-bold text-violet-200">
+                            บททดสอบห้องปริศนา — เงาปริศนา (ตอบถูกอย่างน้อย 4/5 ข้อ)
+                          </div>
+                          <div className="text-[11px] text-stone-400">
+                            ผู้เล่นต้องผ่านบททดสอบความรู้แห่งอสุราก่อนประกอบพิธีจุติ
+                          </div>
+                        </div>
+                        {quizResult.passed && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/20 border border-emerald-500/60 text-emerald-300 text-xs font-bold">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            ผ่านบททดสอบ ({quizResult.score}/5)
+                          </span>
+                        )}
+                      </div>
+
+                      {!quizResult.passed && (
+                        <div className="space-y-2.5">
+                          {quizQuestions.map((q, qIdx) => (
+                            <div key={`${quizSeed}_${q.id}`} className="p-2.5 rounded bg-[#0e1119] border border-stone-800 space-y-1.5">
+                              <div className="text-xs font-semibold text-stone-100">
+                                {qIdx + 1}. {q.question}
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                {q.options.map((opt, optIdx) => {
+                                  const selected = quizAnswers[q.id] === optIdx;
+                                  return (
+                                    <button
+                                      key={optIdx}
+                                      type="button"
+                                      onClick={() =>
+                                        setQuizAnswers((prev) => ({
+                                          ...prev,
+                                          [q.id]: optIdx,
+                                        }))
+                                      }
+                                      className={`text-left px-2.5 py-1.5 rounded border text-[11px] cursor-pointer transition-colors ${
+                                        selected
+                                          ? 'bg-violet-600/35 border-violet-400 text-white font-semibold'
+                                          : 'bg-[#141824] border-stone-700 text-stone-300 hover:border-stone-500'
+                                      }`}
+                                    >
+                                      {opt}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            {quizResult.submitted && !quizResult.passed ? (
+                              <span className="text-xs text-rose-400 font-semibold">
+                                ตอบถูก {quizResult.score}/5 ข้อ (ต้องได้ 4/5 ขึ้นไป) — ลองสุ่มชุดคำถามใหม่ได้เลย!
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-stone-400">
+                                ตอบแล้ว {Object.keys(quizAnswers).length}/{quizQuestions.length} ข้อ
+                              </span>
+                            )}
+                            <div className="flex items-center gap-2">
+                              {quizResult.submitted && !quizResult.passed && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setQuizSeed((s) => s + 3);
+                                    setQuizAnswers({});
+                                    setQuizResult({ submitted: false, score: 0, passed: false });
+                                  }}
+                                  className="px-3 py-1.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 text-xs font-semibold cursor-pointer"
+                                >
+                                  สุ่มคำถามใหม่
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={Object.keys(quizAnswers).length < quizQuestions.length}
+                                onClick={() => {
+                                  let correct = 0;
+                                  for (const q of quizQuestions) {
+                                    if (quizAnswers[q.id] === q.answerIndex) correct += 1;
+                                  }
+                                  setQuizResult({
+                                    submitted: true,
+                                    score: correct,
+                                    passed: correct >= 4,
+                                  });
+                                }}
+                                className="px-4 py-1.5 rounded bg-violet-500 hover:bg-violet-400 disabled:bg-stone-800 disabled:text-stone-500 text-white font-bold text-xs cursor-pointer"
+                              >
+                                ส่งคำตอบห้องปริศนา
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Execute Rebirth */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <div className="text-xs text-rose-300">
+                        {!check.ok
+                          ? check.reason
+                          : !quizResult.passed
+                            ? 'กรุณาทำบททดสอบห้องปริศนาให้ผ่าน (≥ 4/5) ก่อนทำพิธี'
+                            : `พร้อมประกอบพิธีจุติรอบที่ ${check.nextRound} (หักค่าธรรมเนียม ${check.fee.toLocaleString()} G)`}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!check.ok || !quizResult.passed || !onCharacterRebirth}
+                        onClick={() => {
+                          if (!onCharacterRebirth) return;
+                          onCharacterRebirth(rebirthMode, quizResult.passed);
+                          setQuizSeed((s) => s + 2);
+                          setQuizAnswers({});
+                          setQuizResult({ submitted: false, score: 0, passed: false });
+                        }}
+                        className={`px-5 py-2.5 rounded-md font-bold text-xs cursor-pointer shrink-0 ${
+                          nextRule.auraColor === 'red'
+                            ? 'bg-red-500 hover:bg-red-400 text-white'
+                            : 'bg-sky-400 hover:bg-sky-300 text-stone-950'
+                        } disabled:bg-stone-800 disabled:text-stone-500`}
+                      >
+                        ประกอบพิธีจุติรอบที่ {nextRule.round}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-md bg-red-950/35 border border-red-500/70 text-center space-y-1">
+                    <div className="text-sm font-bold text-red-300">ตัวละครของคุณจุติครบ 6 รอบสูงสุดแล้ว!</div>
+                    <p className="text-xs text-stone-300">
+                      ได้รับโบนัสถาวรครบ +{CHARACTER_REBIRTH_MAX * CHARACTER_REBIRTH_BONUS_PER_ROUND} PT พร้อมออร่าสายฟ้าสีแดงเพลิงและสิทธิ์สวมใส่อุปกรณ์ (จุติ6) ทุกระดับ
+                    </p>
+                  </div>
+                )}
+
+                {/* 6-Tier Overview Table */}
+                <div className="space-y-2">
+                  <div className="text-xs font-bold text-amber-200">ตารางลำดับการจุติ 1–6 รอบ</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {CHARACTER_REBIRTH_TIERS.map((tier) => {
+                      const done = curRebirth >= tier.round;
+                      const isNext = curRebirth + 1 === tier.round;
+                      return (
+                        <div
+                          key={tier.round}
+                          className={`p-3 rounded-md border text-xs space-y-1 ${
+                            done
+                              ? 'bg-emerald-950/25 border-emerald-600/60'
+                              : isNext
+                                ? 'bg-sky-950/30 border-sky-400/70'
+                                : 'bg-[#0e1119] border-stone-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-amber-100">รอบที่ {tier.round}</span>
+                            <span className={`text-[10px] font-bold ${tier.auraColor === 'red' ? 'text-red-400' : 'text-sky-300'}`}>
+                              {done ? 'สำเร็จแล้ว ✓' : tier.auraColor === 'red' ? 'สายฟ้าแดง' : 'สายฟ้าฟ้า'}
+                            </span>
+                          </div>
+                          <div className="font-mono-num text-[11px] text-amber-300">
+                            โบนัสสะสม +{tier.totalBonusPoints} PT · EXP -{tier.expPenaltyPct}%
+                          </div>
+                          <div className="font-mono-num text-[10px] text-stone-400">
+                            เควส {tier.questFee.toLocaleString()} G · บิลล่า {tier.billaFee.toLocaleString()} G
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* 4. SOUL GEMS */}
+          {tab === 'gems' && (
+            <div className="space-y-4">
+              {slotSelector}
+              {activeEquip && activeEquipDef ? (() => {
+                const slotType = activeEquip.gemSlotType;
+                const slotLv = activeEquip.gemSlotLevel ?? 0;
+                const soulGemCount = countOf('wiki_10987');
+                const matchingOptions = SOUL_GEM_OPTIONS.filter((o) => o.type === (slotType ?? gemTypePick));
+                const pickedOpt = matchingOptions[gemStatIdx] ?? matchingOptions[0];
+                const gemItemCount = pickedOpt ? countOf(pickedOpt.gemItemId) : 0;
+
+                return (
+                  <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-bold text-amber-200">{activeEquipDef.name}</div>
+                        <div className="text-xs text-stone-300">
+                          สถานะช่องมณี:{' '}
+                          {slotType ? (
+                            <strong className="text-violet-300">
+                              สาย {slotType} (ระดับ R{slotLv})
+                            </strong>
+                          ) : (
+                            <span className="text-stone-400">ยังไม่เจาะช่อง</span>
+                          )}
+                          {activeEquip.socketedGem && (
+                            <span className="ml-2 text-emerald-300">
+                              · ฝังอยู่: +{activeEquip.socketedGem.value} {activeEquip.socketedGem.label} (R{activeEquip.socketedGem.rank})
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <span className="text-xs font-mono-num text-violet-300">มณีวิญญาณ (เจาะ/อัปเกรด): {soulGemCount}</span>
+                    </div>
+
+                    {/* Step 1: Drill / Upgrade Slot */}
+                    <div className="p-3 rounded bg-[#141926] border border-stone-800 space-y-2">
+                      <div className="text-xs font-bold text-stone-200">1. เจาะช่อง / ยกระดับช่องมณี</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(['attack', 'defense', 'support'] as const).map((gt) => (
+                          <button
+                            key={gt}
+                            type="button"
+                            onClick={() => {
+                              setGemTypePick(gt);
+                              setGemStatIdx(0);
+                            }}
+                            className={`px-2.5 py-1 rounded text-xs border cursor-pointer ${
+                              gemTypePick === gt
+                                ? 'bg-violet-600 border-violet-300 text-white font-bold'
+                                : 'bg-[#0e1119] border-stone-700 text-stone-300'
+                            }`}
+                          >
+                            {gt === 'attack' ? 'สายโจมตี' : gt === 'defense' ? 'สายป้องกัน' : 'สายสนับสนุน'}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          disabled={soulGemCount < 1 || self.gold < 250}
+                          onClick={() => onGemSlot({ slot: selectedSlot, action: 'drill', gemType: gemTypePick })}
+                          className="px-3 py-1 rounded bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                        >
+                          เจาะ/เปลี่ยนสายช่อง (มณี×1 + 250G)
+                        </button>
+                        {slotType && slotLv < 3 && (
+                          <button
+                            type="button"
+                            disabled={soulGemCount < 2 || self.gold < 500}
+                            onClick={() => onGemSlot({ slot: selectedSlot, action: 'upgrade_slot' })}
+                            className="px-3 py-1 rounded bg-emerald-500 hover:bg-emerald-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                          >
+                            อัปเกรดช่อง R{slotLv} → R{slotLv + 1} (มณี×2 + 500G)
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Step 2: Socket Gem */}
+                    {slotType && (
+                      <div className="p-3 rounded bg-[#141926] border border-stone-800 space-y-2">
+                        <div className="text-xs font-bold text-stone-200">
+                          2. ฝังมณีวิญญาณสาย {slotType} (มีมณีสายนี้ในกระเป๋า: {gemItemCount} เม็ด)
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          {matchingOptions.map((opt, i) => (
+                            <button
+                              key={opt.name}
+                              type="button"
+                              onClick={() => setGemStatIdx(i)}
+                              className={`text-left p-2.5 rounded border text-xs cursor-pointer ${
+                                gemStatIdx === i
+                                  ? 'bg-violet-950/40 border-violet-400'
+                                  : 'bg-[#0e1119] border-stone-800'
+                              }`}
+                            >
+                              <div className="font-bold text-violet-200">{opt.name}</div>
+                              <div className="font-mono-num text-[11px] text-emerald-300">
+                                +{opt.valuesByRank[(slotLv || 1) - 1]} {opt.label} (R{slotLv || 1})
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={gemItemCount < 1}
+                          onClick={() =>
+                            onGemSlot({
+                              slot: selectedSlot,
+                              action: 'socket',
+                              gemType: slotType,
+                              rank: (slotLv || 1) as 1 | 2 | 3,
+                              gemStatIndex: gemStatIdx,
+                            })
+                          }
+                          className="px-4 py-2 rounded-md bg-violet-500 hover:bg-violet-400 disabled:bg-stone-800 disabled:text-stone-500 text-white font-bold text-xs cursor-pointer"
+                        >
+                          ฝังมณีลงอุปกรณ์
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })() : (
+                <p className="text-xs text-stone-400 text-center py-6">กรุณาเลือกช่องที่สวมใส่อุปกรณ์แล้ว</p>
+              )}
+            </div>
+          )}
+
+          {/* 5. PETS (ผอบ) */}
+          {tab === 'pets' && (
+            <div className="space-y-4">
+              {self.activePet ? (() => {
+                const pet = self.activePet;
+                const bonus = getPetBonusSummary(pet);
+                const expNeed = petExpRequired(pet.level);
+                const expPct = Math.min(100, Math.round((pet.exp / expNeed) * 100));
+                return (
+                  <div className="p-4 rounded-md bg-[#121827] border border-pink-500/60 flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      <div className="w-14 h-14 rounded-md bg-[#0b0e15] border border-pink-400/50 flex items-center justify-center overflow-hidden shrink-0">
+                        <img
+                          src={pet.imgUrl}
+                          alt={pet.name}
+                          referrerPolicy="no-referrer"
+                          className="max-w-full max-h-full object-contain"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-sm font-bold text-pink-200">
+                          {pet.name} <span className="font-mono-num text-amber-300">Lv.{pet.level}</span> · {pet.line}
+                        </div>
+                        <div className="text-[11px] font-mono-num text-stone-300">
+                          EXP {pet.exp}/{expNeed} ({expPct}%) · ความอิ่ม {pet.hunger}% · ทักษะปลดล็อก {bonus.unlockedSkills}/3 (Lv.21/41/61)
+                        </div>
+                        <div className="text-[11px] font-mono-num text-emerald-300">
+                          โบนัส: +{bonus.maxHp} HP · +{bonus.atk} ATK · +{bonus.matk} MATK · +{bonus.def} DEF · +{bonus.hit} HIT · +{bonus.flee} FLEE
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={self.gold < 100}
+                      onClick={onFeedPet}
+                      className="px-4 py-2 rounded-md bg-pink-500 hover:bg-pink-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer shrink-0"
+                    >
+                      ให้อาหาร (+55 EXP · 100G)
+                    </button>
+                  </div>
+                );
+              })() : (
+                <div className="p-3 rounded-md bg-[#0e1119] border border-stone-800 text-xs text-stone-300">
+                  ยังไม่มีคู่หู (ผอบ) ที่เรียกใช้อยู่ · รับเลี้ยง <strong>ผอบวุ้นองครักษ์</strong> ได้ทันทีด้านล่าง (1,500 G) หรือแลกผอบจากเหรียญมอนสเตอร์ที่แท็บแลกของ
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {ASURA_PETS.map((pet) => {
+                  const owned = countOf(`wiki_${pet.id}`);
+                  const isActive = self.activePet?.petId === pet.id;
+                  const canAdopt = owned > 0 || (pet.id === 40023 && self.gold >= 1500);
+                  return (
+                    <div key={pet.id} className="p-3 rounded-md bg-[#0e1119] border border-stone-800 flex items-center gap-3">
+                      <div className="w-12 h-12 rounded bg-[#141824] border border-stone-700 flex items-center justify-center shrink-0 overflow-hidden">
+                        <img
+                          src={pet.imgUrl}
+                          alt={pet.name}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="max-w-full max-h-full object-contain"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="text-xs font-bold text-pink-100 truncate">{pet.name}</div>
+                        <div className="text-[10px] text-amber-300">
+                          {pet.line} {owned > 0 ? `· มีในกระเป๋า ${owned}` : ''}
+                        </div>
+                        <div className="text-[10px] text-stone-400 truncate" title={pet.source}>
+                          {pet.source}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isActive || !canAdopt}
+                          onClick={() => onAdoptPet(pet.id)}
+                          className="px-2.5 py-1 rounded bg-pink-500 hover:bg-pink-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-[10px] cursor-pointer"
+                        >
+                          {isActive ? 'กำลังเรียกใช้' : owned > 0 ? 'เรียกคู่หู' : pet.id === 40023 ? 'รับเลี้ยง 1,500G' : 'ต้องมีผอบ'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 6. MOUNTS */}
+          {tab === 'mounts' && (() => {
+            const curRank = self.mountRank ?? 0;
+            const curTier = MOUNT_EVOLUTION_TIERS.find((t) => t.toRank === curRank);
+            const nextTier = MOUNT_EVOLUTION_TIERS.find((t) => t.fromRank === curRank);
+            const powB = countOf('wiki_10941');
+            const powA = countOf('wiki_10942');
+            const powS = countOf('wiki_10943');
+            const canEvolve =
+              Boolean(self.fashion.mountId) &&
+              Boolean(nextTier) &&
+              powB >= (nextTier?.powderB ?? 0) &&
+              powA >= (nextTier?.powderA ?? 0) &&
+              powS >= (nextTier?.powderS ?? 0);
+
+            return (
+              <div className="space-y-4">
+                <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-bold text-amber-200">
+                        พัฒนาร่างสัตว์ขี่ — ปัจจุบัน: {curTier ? curTier.label : 'ร่าง 0 (พื้นฐาน)'}
+                      </div>
+                      <div className="text-xs text-stone-300">
+                        {self.fashion.mountId
+                          ? `สัตว์ขี่ที่สวมใส่อยู่ #${self.fashion.mountId} · โบนัสปัจจุบัน: +${curTier?.speedBonus ?? 0} ความเร็ว, +${curTier?.statBonusPct ?? 0}% พลัง`
+                          : 'ยังไม่ได้สวมใส่สัตว์ขี่ — ไปสวมใส่ได้ที่ห้องลองชุด [F] ก่อนพัฒนาร่าง'}
+                      </div>
+                    </div>
+                    {!self.fashion.mountId && onOpenModal && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenModal('dressroom')}
+                        className="px-3 py-1.5 rounded bg-pink-500 hover:bg-pink-400 text-stone-950 font-bold text-xs cursor-pointer"
+                      >
+                        เปิดห้องลองชุด [F]
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="text-xs font-mono-num text-stone-300 pt-1">
+                    ผงตะโก้ในกระเป๋า: เกรด B = <strong>{powB}</strong> · เกรด A = <strong>{powA}</strong> · เกรด S ={' '}
+                    <strong>{powS}</strong>
+                  </div>
+
+                  {nextTier ? (
+                    <div className="p-3 rounded bg-[#141926] border border-stone-800 space-y-2">
+                      <div className="text-xs font-bold text-emerald-300">
+                        เป้าหมายถัดไป: {nextTier.label} (+{nextTier.speedBonus} ความเร็ว, +{nextTier.statBonusPct}% ATK/MATK/DEF/HP)
+                      </div>
+                      <div className="text-xs font-mono-num text-stone-300">
+                        ใช้ผงตะโก้: B ×{nextTier.powderB} · A ×{nextTier.powderA} · S ×{nextTier.powderS}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!canEvolve}
+                        onClick={onEvolveMount}
+                        className="px-5 py-2 rounded-md bg-pink-500 hover:bg-pink-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                      >
+                        พัฒนาร่างสัตว์ขี่
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-xs font-bold text-amber-300">สัตว์ขี่พัฒนาร่างถึงขั้นสูงสุด (ร่าง 4 ตำนานเทวะ) แล้ว!</p>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* 7. EXCHANGE */}
+          {tab === 'exchange' && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: 'all', label: 'ทั้งหมด' },
+                  { id: 'upgrade', label: 'มณี / จุติ / ฟิวชัน' },
+                  { id: 'pet', label: 'คู่หู (ผอบ)' },
+                  { id: 'mount', label: 'ผงตะโก้สัตว์ขี่' },
+                  { id: 'gear', label: 'กล่องอุปกรณ์' },
+                ].map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setExchangeCat(c.id)}
+                    className={`px-3 py-1 rounded text-xs font-semibold border cursor-pointer ${
+                      exchangeCat === c.id
+                        ? 'bg-amber-500 border-amber-300 text-stone-950 font-bold'
+                        : 'bg-[#0e1119] border-stone-700 text-stone-300'
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {ASURA_EXCHANGE_OFFERS.filter((o) => exchangeCat === 'all' || o.category === exchangeCat).map((offer) => {
+                  const owned = countOf(offer.costItemId);
+                  const costName = getItemDef(offer.costItemId)?.name ?? offer.costItemId;
+                  const canEx = owned >= offer.costQty;
+                  return (
+                    <div
+                      key={offer.id}
+                      className="p-3 rounded-md bg-[#0e1119] border border-stone-800 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-amber-100 truncate">{offer.title}</div>
+                        <div className="text-[11px] text-stone-400">{offer.desc}</div>
+                        <div className="text-[11px] font-mono-num mt-1">
+                          ต้องใช้: <strong className={canEx ? 'text-emerald-300' : 'text-rose-400'}>{costName} ({owned}/{offer.costQty})</strong>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!canEx}
+                        onClick={() => onExchangeItem(offer.id)}
+                        className="px-3.5 py-2 rounded bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs shrink-0 cursor-pointer"
+                      >
+                        แลก
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
