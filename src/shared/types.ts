@@ -74,6 +74,10 @@ export interface SpiritBonus {
   mdef: number;
 }
 
+export type DebiumColorId = 'red' | 'purple' | 'blue' | 'green' | 'yellow' | 'orange' | 'rainbow';
+
+export type GemSlotType = 'attack' | 'defense' | 'support' | 'special';
+
 export interface DerivedStats {
   maxHp: number;
   maxMp: number;
@@ -87,6 +91,10 @@ export interface DerivedStats {
   critMultiplier: number; // 1.65+
   attackCooldownMs: number;
   moveSpeed: number; // px/sec
+  hpRegenBonus?: number;
+  mpRegenBonus?: number;
+  expRatePct?: number;
+  dropRatePct?: number;
 }
 
 export interface SkillDef {
@@ -178,13 +186,26 @@ export interface ItemDef {
 }
 
 export interface GearBonusOption {
-  stat: 'atk' | 'matk' | 'def' | 'mdef' | 'maxHp' | 'maxMp' | 'hit' | 'flee' | 'critPct';
+  stat:
+    | 'atk'
+    | 'matk'
+    | 'def'
+    | 'mdef'
+    | 'maxHp'
+    | 'maxMp'
+    | 'hit'
+    | 'flee'
+    | 'critPct'
+    | 'hpRegen'
+    | 'mpRegen'
+    | 'expRate'
+    | 'dropRate';
   label: string;
   value: number;
 }
 
 export interface SocketedGem {
-  type: 'attack' | 'defense' | 'support';
+  type: GemSlotType;
   rank: 1 | 2 | 3;
   stat: GearBonusOption['stat'];
   label: string;
@@ -196,11 +217,12 @@ export interface InventoryItem {
   itemId: string;
   quantity: number;
   plusLevel: number; // 0..16 for equipment
+  debiumColor?: DebiumColorId;
   enhanceTier?: number; // 0..4
   enhanceStep?: number; // 0..9
   rebirthLevel?: number; // 0..6
   fusionOptions?: GearBonusOption[];
-  gemSlotType?: 'attack' | 'defense' | 'support';
+  gemSlotType?: GemSlotType;
   gemSlotLevel?: number; // 1..3
   socketedGem?: SocketedGem | null;
 }
@@ -222,6 +244,8 @@ export interface FashionItemDef {
   primaryColor: string;
   secondaryColor: string;
   motif: string;
+  imgUrl?: string;
+  forms?: string[];
 }
 
 export interface FashionLoadout {
@@ -391,6 +415,7 @@ export interface PlayerState {
   mountRank?: number;
   rebirthCount?: number;
   rebirthBonusPoints?: number;
+  extractedFusionOptions?: GearBonusOption[];
 }
 
 export interface PublicPlayer {
@@ -408,6 +433,7 @@ export interface PublicPlayer {
   hp: number;
   maxHp: number;
   weaponPlus: number;
+  weaponColor?: DebiumColorId;
   isMoving: boolean;
   lastSwingAt: number;
   buffActive: boolean;
@@ -555,15 +581,30 @@ export type ClientMessage =
   | { type: 'equip_item'; itemUid: string }
   | { type: 'buy_item'; itemId: string }
   | { type: 'sell_item'; itemUid: string }
-  | { type: 'upgrade_equip'; slot: EquipSlot; useAmber?: boolean }
+  | {
+      type: 'upgrade_equip';
+      slot: EquipSlot;
+      useAmber?: boolean;
+      debiumItemId?: string;
+      chanceItemId?: string;
+      protectItemId?: string;
+    }
   | { type: 'enhance_slot'; slot: EquipSlot }
-  | { type: 'fuse_slot'; slot: EquipSlot }
+  | {
+      type: 'fuse_slot';
+      slot: EquipSlot;
+      action?: 'fuse' | 'change' | 'value' | 'extract' | 'imprint';
+      lockedIndices?: number[];
+      useAmber?: boolean;
+    }
+  | { type: 'reset_slot'; slot: EquipSlot; target: 'enhance' | 'refine' | 'fusion' }
+  | { type: 'powder_snack'; itemUid: string; count?: number }
   | { type: 'rebirth_slot'; slot: EquipSlot; tabletItemId: string }
   | {
       type: 'gem_slot';
       slot: EquipSlot;
-      action: 'drill' | 'socket' | 'upgrade_slot';
-      gemType?: 'attack' | 'defense' | 'support';
+      action: 'drill' | 'socket' | 'upgrade_slot' | 'rank_up' | 'chaos' | 'alteration' | 'remove';
+      gemType?: GemSlotType;
       rank?: 1 | 2 | 3;
       gemStatIndex?: number;
     }

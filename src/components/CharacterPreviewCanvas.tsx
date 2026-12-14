@@ -1,14 +1,19 @@
 import React, { useEffect, useRef } from 'react';
+import { getFashionItem } from '../shared/fashionData';
+import type { DebiumColorId, FashionLoadout, JobId, RaceId } from '../shared/types';
 import { drawCharacterSprite } from '../client/characterSprite';
-import type { FashionLoadout, JobId, RaceId } from '../shared/types';
+import { getMountScaleForWorld, getResolvedMountFrame } from '../client/mountSpriteEngine';
 
 interface CharacterPreviewCanvasProps {
   race: RaceId;
   classId: JobId;
   fashion: FashionLoadout;
   weaponPlus?: number;
+  weaponColor?: DebiumColorId;
+  mountRank?: number;
   rebirthCount?: number;
   dirAngle?: number; // radians
+  isMoving?: boolean;
   width?: number;
   height?: number;
   scale?: number;
@@ -19,8 +24,11 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
   classId,
   fashion,
   weaponPlus = 0,
+  weaponColor,
+  mountRank = 0,
   rebirthCount = 0,
   dirAngle = Math.PI / 2,
+  isMoving = false,
   width = 180,
   height = 180,
   scale = 2.2,
@@ -40,29 +48,51 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
 
     let rafId = 0;
     let lastDraw = 0;
-    const minInterval = navigator.webdriver ? 120 : 40;
+    const minInterval = navigator.webdriver ? 120 : 25;
+    const dirX = Math.cos(dirAngle);
+    const dirY = Math.sin(dirAngle);
+    const mount = getFashionItem('mount', fashion.mountId);
 
     const draw = (now: number) => {
       if (now - lastDraw >= minInterval) {
         lastDraw = now;
         ctx.clearRect(0, 0, width, height);
+
+        let effectiveScale = scale;
+        let anchorY = height * 0.64;
+
+        if (mount) {
+          const resolved = getResolvedMountFrame(mount, mountRank, dirX, dirY, isMoving, now);
+          const maxMountH = 104;
+          const mScale = resolved ? getMountScaleForWorld(resolved.mountHeight, maxMountH) : 1;
+          const spriteH = resolved ? resolved.mountHeight * mScale : 60;
+          const seatTop = resolved ? -resolved.seat[1] * mScale + 36 : 70;
+          const totalSpan = Math.max(82, Math.max(spriteH + 18, seatTop + 22));
+          effectiveScale = Math.min(scale, (height * 0.72) / totalSpan);
+          anchorY = height * 0.76;
+        }
+
         // Pedestal glow
         ctx.fillStyle = 'rgba(217, 119, 6, 0.14)';
         ctx.beginPath();
-        ctx.ellipse(width / 2, height * 0.78, 52, 18, 0, 0, Math.PI * 2);
+        ctx.ellipse(width / 2, mount ? height * 0.84 : height * 0.78, 52, 18, 0, 0, Math.PI * 2);
         ctx.fill();
 
         drawCharacterSprite(ctx, {
           x: width / 2,
-          y: height * 0.64,
-          scale,
-          bob: Math.abs(Math.sin(now * 0.003)) * 1.5,
-          dirX: Math.cos(dirAngle),
-          dirY: Math.sin(dirAngle),
+          y: anchorY,
+          scale: effectiveScale,
+          bob: isMoving ? Math.abs(Math.sin(now * 0.008)) * 2 : Math.abs(Math.sin(now * 0.003)) * 1.5,
+          dirX,
+          dirY,
+          isMoving,
+          maxMountHeight: 104,
           race,
           classId,
           fashion,
           weaponPlus,
+          weaponColor,
+          mountRank,
           rebirthCount,
           lastSwingAt: 0,
           buffActive: false,
@@ -75,7 +105,7 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [classId, dirAngle, fashion, height, race, rebirthCount, scale, weaponPlus, width]);
+  }, [classId, dirAngle, fashion, height, isMoving, mountRank, race, rebirthCount, scale, weaponColor, weaponPlus, width]);
 
   return (
     <canvas

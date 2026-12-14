@@ -14,9 +14,11 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { getFashionItem } from '../shared/fashionData';
 import { ASURA_PETS } from '../shared/petsData';
 import { ASURA_CRAFT_RECIPES, ASURA_PROFESSIONS } from '../shared/professionsData';
 import { getItemDef } from '../shared/rules';
+import { MountSpriteThumb } from './MountSpriteThumb';
 import {
   DEBIUM_UPGRADE_TABLE,
   WIKI_BUFFS,
@@ -472,20 +474,24 @@ export const WikiModal: React.FC<WikiModalProps> = ({ onClose, onOpenWorldMap })
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
               {filteredItems.slice(startIdx, endIdx).map((it) => {
                 const reqLv = it.level ?? 0;
+                const mountDef = it.category === 'สัตว์ขี่' ? getFashionItem('mount', it.id) : null;
                 return (
                   <div
                     key={`${it.category}_${it.id}`}
-                    className="p-2.5 rounded-md bg-[#0e1119] border border-stone-800 space-y-1"
+                    className="p-2.5 rounded-md bg-[#0e1119] border border-stone-800 flex items-center gap-2.5"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-amber-100 truncate">{it.name}</span>
-                      <span className="text-[10px] font-mono-num text-stone-500 shrink-0">#{it.id}</span>
-                    </div>
-                    <div className="text-[11px] text-sky-300 truncate">
-                      {it.category} · {it.itemType}
-                    </div>
-                    <div className="text-[10px] text-stone-400 truncate">
-                      Lv.{reqLv} · {it.jobs || 'ทุกอาชีพ'} · น้ำหนัก {it.weight || '—'}
+                    {mountDef && <MountSpriteThumb mount={mountDef} size={40} />}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-amber-100 truncate">{it.name}</span>
+                        <span className="text-[10px] font-mono-num text-stone-500 shrink-0">#{it.id}</span>
+                      </div>
+                      <div className="text-[11px] text-sky-300 truncate">
+                        {it.category} · {it.itemType}
+                      </div>
+                      <div className="text-[10px] text-stone-400 truncate">
+                        Lv.{reqLv} · {it.jobs || 'ทุกอาชีพ'} · น้ำหนัก {it.weight || '—'}
+                      </div>
                     </div>
                   </div>
                 );

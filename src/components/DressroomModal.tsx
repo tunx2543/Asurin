@@ -13,6 +13,7 @@ import {
 } from '../shared/fashionData';
 import type { FashionCategory, FashionItemDef, FashionLoadout, PlayerState } from '../shared/types';
 import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
+import { MountSpriteThumb } from './MountSpriteThumb';
 
 interface DressroomModalProps {
   self: PlayerState;
@@ -42,12 +43,15 @@ export const DressroomModal: React.FC<DressroomModalProps> = ({
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
   const [dirAngle, setDirAngle] = useState(Math.PI / 2);
+  const [previewMoving, setPreviewMoving] = useState(false);
+  const [previewMountRank, setPreviewMountRank] = useState<number | null>(null);
   const [previewOverride, setPreviewOverride] = useState<Partial<FashionLoadout>>({});
 
   const effectiveFashion: FashionLoadout = {
     ...self.fashion,
     ...previewOverride,
   };
+  const effectiveMountRank = previewMountRank ?? (self.mountRank ?? 0);
 
   const maxHairIndex =
     self.race === 'human'
@@ -143,19 +147,20 @@ export const DressroomModal: React.FC<DressroomModalProps> = ({
                 fashion={effectiveFashion}
                 weaponPlus={self.equipped.weapon?.plusLevel ?? 0}
                 weaponColor={self.equipped.weapon?.debiumColor}
-                mountRank={self.mountRank ?? 0}
+                mountRank={effectiveMountRank}
                 rebirthCount={self.rebirthCount ?? 0}
                 dirAngle={dirAngle}
+                isMoving={previewMoving}
                 width={200}
                 height={180}
                 scale={2.35}
               />
 
-              <div className="flex items-center justify-center gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
                 <button
                   type="button"
                   aria-label="หมุนตัวละครซ้าย"
-                  onClick={() => setDirAngle((a) => a - Math.PI / 4)}
+                  onClick={() => setDirAngle((a) => a - Math.PI / 2)}
                   className="px-2.5 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 text-xs flex items-center gap-1 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" /> หมุนซ้าย
@@ -163,18 +168,52 @@ export const DressroomModal: React.FC<DressroomModalProps> = ({
                 <button
                   type="button"
                   aria-label="หมุนตัวละครขวา"
-                  onClick={() => setDirAngle((a) => a + Math.PI / 4)}
+                  onClick={() => setDirAngle((a) => a + Math.PI / 2)}
                   className="px-2.5 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 text-xs flex items-center gap-1 cursor-pointer"
                 >
                   หมุนขวา <RotateCw className="w-3.5 h-3.5" />
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMoving((v) => !v)}
+                  className={`px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
+                    previewMoving
+                      ? 'bg-emerald-500 text-stone-950'
+                      : 'bg-stone-800 hover:bg-stone-700 text-stone-200'
+                  }`}
+                >
+                  {previewMoving ? 'ท่าวิ่ง/ขี่เคลื่อนที่' : 'ท่ายืน'}
+                </button>
               </div>
 
-              {Object.keys(previewOverride).length > 0 && (
+              {effectiveFashion.mountId && (
+                <div className="pt-1 flex flex-wrap items-center justify-center gap-1">
+                  <span className="text-[10px] text-stone-400 mr-1">ดูร่าง:</span>
+                  {[0, 1, 2, 3, 4].map((rk) => (
+                    <button
+                      key={rk}
+                      type="button"
+                      onClick={() => setPreviewMountRank(rk)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                        effectiveMountRank === rk
+                          ? 'bg-pink-500 text-stone-950'
+                          : 'bg-stone-800 hover:bg-stone-700 text-stone-300'
+                      }`}
+                    >
+                      ร่าง {rk}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {(Object.keys(previewOverride).length > 0 || previewMountRank !== null) && (
                 <div className="pt-1 flex items-center justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setPreviewOverride({})}
+                    onClick={() => {
+                      setPreviewOverride({});
+                      setPreviewMountRank(null);
+                    }}
                     className="px-2.5 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 text-[11px] cursor-pointer"
                   >
                     คืนค่าที่สวมใส่อยู่
@@ -376,14 +415,18 @@ export const DressroomModal: React.FC<DressroomModalProps> = ({
                     }`}
                   >
                     <div className="flex items-start gap-2">
-                      <span
-                        className="w-7 h-7 rounded shrink-0 border border-white/20 flex items-center justify-center"
-                        style={{
-                          background: `linear-gradient(135deg, ${item.primaryColor}, ${item.secondaryColor})`,
-                        }}
-                      >
-                        <Sparkles className="w-3.5 h-3.5 text-stone-950/80" />
-                      </span>
+                      {item.category === 'mount' ? (
+                        <MountSpriteThumb mount={item} rank={effectiveMountRank} moving={previewMoving} size={44} />
+                      ) : (
+                        <span
+                          className="w-7 h-7 rounded shrink-0 border border-white/20 flex items-center justify-center"
+                          style={{
+                            background: `linear-gradient(135deg, ${item.primaryColor}, ${item.secondaryColor})`,
+                          }}
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-stone-950/80" />
+                        </span>
+                      )}
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-stone-100 leading-snug line-clamp-2">{item.name}</div>
                         <div className="text-[10px] text-stone-400 truncate">

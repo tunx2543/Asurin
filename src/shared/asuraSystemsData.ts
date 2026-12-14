@@ -89,25 +89,244 @@ export const REBIRTH_TABLET_RULES: RebirthTabletRule[] = [
   { itemId: 'wiki_9999', name: 'แผ่นวิญญาณระดับเทพ', ratesPct: [100, 75, 50, 35, 25, 18] },
 ];
 
+import type { DebiumColorId, GearBonusOption, GemSlotType } from './types';
+
+export interface DebiumColorStoneDef {
+  colorId: DebiumColorId;
+  itemId: string;
+  altWikiId?: number;
+  name: string;
+  hex: string;
+}
+
+export const DEBIUM_COLOR_STONES: DebiumColorStoneDef[] = [
+  { colorId: 'red', itemId: 'stone_upgrade', altWikiId: 10214, name: 'ดีเบียมสีแดง แห่งการทำลาย', hex: '#ef4444' },
+  { colorId: 'purple', itemId: 'wiki_10215', altWikiId: 10215, name: 'ดีเบียมสีม่วง แห่งกาลเวลา', hex: '#a855f7' },
+  { colorId: 'blue', itemId: 'wiki_10216', altWikiId: 10216, name: 'ดีเบียมสีฟ้า แห่งความว่างเปล่า', hex: '#38bdf8' },
+  { colorId: 'green', itemId: 'wiki_10217', altWikiId: 10217, name: 'ดีเบียมสีเขียว แห่งความสมบูรณ์', hex: '#22c55e' },
+  { colorId: 'yellow', itemId: 'wiki_10218', altWikiId: 10218, name: 'ดีเบียมสีเหลือง แห่งความลวง', hex: '#eab308' },
+  { colorId: 'orange', itemId: 'wiki_10219', altWikiId: 10219, name: 'ดีเบียมสีส้ม แห่งมหาโชค', hex: '#f97316' },
+  { colorId: 'rainbow', itemId: 'wiki_10939', altWikiId: 10939, name: 'ดีเบียมสีรุ้ง แห่งแฟชั่น', hex: '#ec4899' },
+];
+
+export interface ModifyChanceScrollDef {
+  itemId: string;
+  name: string;
+  bonusPct: number;
+}
+
+export const MODIFY_CHANCE_SCROLLS: ModifyChanceScrollDef[] = [
+  { itemId: 'wiki_2062', name: 'ใบเพิ่มโอกาส', bonusPct: 5 },
+  { itemId: 'wiki_2065', name: 'ใบเพิ่มโอกาสชั้นดี', bonusPct: 12 },
+  { itemId: 'wiki_2066', name: 'ใบเพิ่มโอกาสชั้นเยี่ยม', bonusPct: 22 },
+  { itemId: 'wiki_2067', name: 'ใบเพิ่มโอกาสของคหบดี', bonusPct: 35 },
+];
+
+export interface ModifyProtectItemDef {
+  itemId: string;
+  name: string;
+  usesTierAmberCount: boolean;
+  saveRatePct: number;
+}
+
+export const MODIFY_PROTECT_ITEMS: ModifyProtectItemDef[] = [
+  { itemId: 'amber_insurance', name: 'อำพันลึกลับ (ประกันดีเบียม)', usesTierAmberCount: true, saveRatePct: 100 },
+  { itemId: 'wiki_2061', name: 'ใบประกันความเสียหาย', usesTierAmberCount: false, saveRatePct: 75 },
+  { itemId: 'wiki_2068', name: 'ใบประกันความเสียหายชั้นดี', usesTierAmberCount: false, saveRatePct: 100 },
+  { itemId: 'wiki_2242', name: 'ค้อนประกันไม่ลดยศ 100%', usesTierAmberCount: false, saveRatePct: 100 },
+];
+
+export const GEM_MODIFY_COSTS = {
+  RANK_MAIN_BY_RANK: [0, 1, 2, 3] as const,
+  RANK_SPIRIT_BY_RANK: [0, 1, 2, 3] as const,
+  CHAOS_MAIN_BY_RANK: [1, 2, 3] as const,
+  CHAOS_SPIRIT_BY_RANK: [1, 1, 2] as const,
+  ALTERATION_MAIN_BY_RANK: [1, 2, 3] as const,
+  ALTERATION_SPIRIT_BY_RANK: [1, 1, 2] as const,
+  REMOVE_MAIN_BY_RANK: [1, 2, 3] as const,
+  REMOVE_SPIRIT_BY_RANK: [1, 1, 2] as const,
+};
+
 export interface SoulGemOption {
-  type: 'attack' | 'defense' | 'support';
+  type: GemSlotType;
   name: string;
   gemItemId: string;
-  stat: 'atk' | 'matk' | 'critPct' | 'def' | 'mdef' | 'maxHp' | 'hit' | 'flee' | 'maxMp';
+  stat: GearBonusOption['stat'];
   label: string;
   valuesByRank: [number, number, number]; // R1, R2, R3
+  minMaxByRank: [[number, number], [number, number], [number, number]];
 }
 
 export const SOUL_GEM_OPTIONS: SoulGemOption[] = [
-  { type: 'attack', name: 'มณีวิญญาณ โจมตี (ATK)', gemItemId: 'wiki_10992', stat: 'atk', label: 'พลังโจมตีกายภาพ', valuesByRank: [28, 38, 48] },
-  { type: 'attack', name: 'มณีวิญญาณ โจมตี (MATK)', gemItemId: 'wiki_10992', stat: 'matk', label: 'พลังโจมตีเวท', valuesByRank: [28, 38, 48] },
-  { type: 'attack', name: 'มณีวิญญาณ โจมตี (CRIT)', gemItemId: 'wiki_10992', stat: 'critPct', label: 'อัตราคริติคอล (%)', valuesByRank: [3, 4, 5] },
-  { type: 'defense', name: 'มณีวิญญาณ ป้องกัน (DEF)', gemItemId: 'wiki_10993', stat: 'def', label: 'พลังป้องกันกายภาพ', valuesByRank: [18, 26, 36] },
-  { type: 'defense', name: 'มณีวิญญาณ ป้องกัน (HP)', gemItemId: 'wiki_10993', stat: 'maxHp', label: 'พลังชีวิตสูงสุด', valuesByRank: [260, 420, 620] },
-  { type: 'defense', name: 'มณีวิญญาณ ป้องกัน (MDEF)', gemItemId: 'wiki_10993', stat: 'mdef', label: 'พลังต้านทานเวท', valuesByRank: [18, 26, 36] },
-  { type: 'support', name: 'มณีวิญญาณ สนับสนุน (HIT)', gemItemId: 'wiki_10994', stat: 'hit', label: 'ความแม่นยำ', valuesByRank: [16, 24, 34] },
-  { type: 'support', name: 'มณีวิญญาณ สนับสนุน (FLEE)', gemItemId: 'wiki_10994', stat: 'flee', label: 'อัตราหลบหลีก', valuesByRank: [14, 21, 30] },
-  { type: 'support', name: 'มณีวิญญาณ สนับสนุน (MP)', gemItemId: 'wiki_10994', stat: 'maxMp', label: 'พลังเวทสูงสุด', valuesByRank: [120, 210, 320] },
+  {
+    type: 'attack',
+    name: 'มณีวิญญาณ โจมตี (ATK)',
+    gemItemId: 'wiki_10992',
+    stat: 'atk',
+    label: 'พลังโจมตีกายภาพ',
+    valuesByRank: [28, 38, 48],
+    minMaxByRank: [
+      [22, 32],
+      [33, 43],
+      [44, 56],
+    ],
+  },
+  {
+    type: 'attack',
+    name: 'มณีวิญญาณ โจมตี (MATK)',
+    gemItemId: 'wiki_10992',
+    stat: 'matk',
+    label: 'พลังโจมตีเวท',
+    valuesByRank: [28, 38, 48],
+    minMaxByRank: [
+      [22, 32],
+      [33, 43],
+      [44, 56],
+    ],
+  },
+  {
+    type: 'attack',
+    name: 'มณีวิญญาณ โจมตี (CRIT)',
+    gemItemId: 'wiki_10992',
+    stat: 'critPct',
+    label: 'อัตราคริติคอล (%)',
+    valuesByRank: [3, 4, 5],
+    minMaxByRank: [
+      [2, 4],
+      [3, 5],
+      [4, 7],
+    ],
+  },
+  {
+    type: 'defense',
+    name: 'มณีวิญญาณ ป้องกัน (DEF)',
+    gemItemId: 'wiki_10993',
+    stat: 'def',
+    label: 'พลังป้องกันกายภาพ',
+    valuesByRank: [18, 26, 36],
+    minMaxByRank: [
+      [14, 22],
+      [22, 30],
+      [31, 42],
+    ],
+  },
+  {
+    type: 'defense',
+    name: 'มณีวิญญาณ ป้องกัน (HP)',
+    gemItemId: 'wiki_10993',
+    stat: 'maxHp',
+    label: 'พลังชีวิตสูงสุด',
+    valuesByRank: [260, 420, 620],
+    minMaxByRank: [
+      [210, 310],
+      [360, 480],
+      [540, 720],
+    ],
+  },
+  {
+    type: 'defense',
+    name: 'มณีวิญญาณ ป้องกัน (MDEF)',
+    gemItemId: 'wiki_10993',
+    stat: 'mdef',
+    label: 'พลังต้านทานเวท',
+    valuesByRank: [18, 26, 36],
+    minMaxByRank: [
+      [14, 22],
+      [22, 30],
+      [31, 42],
+    ],
+  },
+  {
+    type: 'defense',
+    name: 'มณีวิญญาณ ป้องกัน (ฟื้นฟู HP)',
+    gemItemId: 'wiki_10993',
+    stat: 'hpRegen',
+    label: 'ฟื้นฟู HP ต่อวินาที',
+    valuesByRank: [60, 80, 100],
+    minMaxByRank: [
+      [50, 66],
+      [67, 83],
+      [84, 100],
+    ],
+  },
+  {
+    type: 'defense',
+    name: 'มณีวิญญาณ ป้องกัน (ฟื้นฟู MP)',
+    gemItemId: 'wiki_10993',
+    stat: 'mpRegen',
+    label: 'ฟื้นฟู MP ต่อวินาที',
+    valuesByRank: [60, 80, 100],
+    minMaxByRank: [
+      [50, 66],
+      [67, 83],
+      [84, 100],
+    ],
+  },
+  {
+    type: 'support',
+    name: 'มณีวิญญาณ สนับสนุน (HIT)',
+    gemItemId: 'wiki_10994',
+    stat: 'hit',
+    label: 'ความแม่นยำ',
+    valuesByRank: [16, 24, 34],
+    minMaxByRank: [
+      [12, 20],
+      [20, 28],
+      [29, 40],
+    ],
+  },
+  {
+    type: 'support',
+    name: 'มณีวิญญาณ สนับสนุน (FLEE)',
+    gemItemId: 'wiki_10994',
+    stat: 'flee',
+    label: 'อัตราหลบหลีก',
+    valuesByRank: [14, 21, 30],
+    minMaxByRank: [
+      [10, 18],
+      [17, 25],
+      [25, 35],
+    ],
+  },
+  {
+    type: 'support',
+    name: 'มณีวิญญาณ สนับสนุน (MP)',
+    gemItemId: 'wiki_10994',
+    stat: 'maxMp',
+    label: 'พลังเวทสูงสุด',
+    valuesByRank: [120, 210, 320],
+    minMaxByRank: [
+      [95, 145],
+      [175, 245],
+      [270, 380],
+    ],
+  },
+  {
+    type: 'support',
+    name: 'มณีวิญญาณ สนับสนุน (DROP)',
+    gemItemId: 'wiki_10994',
+    stat: 'dropRate',
+    label: 'อัตราดรอปไอเทม (%)',
+    valuesByRank: [30, 38, 46],
+    minMaxByRank: [
+      [25, 32],
+      [33, 41],
+      [42, 50],
+    ],
+  },
+  {
+    type: 'support',
+    name: 'มณีวิญญาณ สนับสนุน (EXP)',
+    gemItemId: 'wiki_10994',
+    stat: 'expRate',
+    label: 'โบนัสค่าประสบการณ์ (%)',
+    valuesByRank: [30, 38, 46],
+    minMaxByRank: [
+      [25, 32],
+      [33, 41],
+      [42, 50],
+    ],
+  },
 ];
 
 export interface MountEvolutionTier {
@@ -219,6 +438,156 @@ export const ASURA_EXCHANGE_OFFERS: ExchangeOfferDef[] = [
     rewardItemId: 'wiki_2362',
     rewardQty: 2,
     desc: 'แลกดีเบียมสีแดง ×2 เป็นอเล็กซานไดรท์ ×2 สำหรับยกระดับอุปกรณ์',
+  },
+  {
+    id: 'ex_amber_to_platinum_debium',
+    title: 'อำพันลึกลับ → ดีเบียมทองคำขาว ×2',
+    category: 'upgrade',
+    costItemId: 'amber_insurance',
+    costQty: 1,
+    rewardItemId: 'wiki_10940',
+    rewardQty: 2,
+    desc: 'ใช้อำพันลึกลับ ×1 แลกดีเบียมทองคำขาว ×2 สำหรับเสริมค่าพลังฟิวชัน',
+  },
+  {
+    id: 'ex_stone_to_purple_debium',
+    title: 'ดีเบียมสีแดง → ดีเบียมสีม่วง',
+    category: 'upgrade',
+    costItemId: 'stone_upgrade',
+    costQty: 2,
+    rewardItemId: 'wiki_10215',
+    rewardQty: 2,
+    desc: 'หลอมดีเบียมสีแดง ×2 เป็นดีเบียมสีม่วง แห่งกาลเวลา ×2 (ออร่าสีม่วง)',
+  },
+  {
+    id: 'ex_stone_to_blue_debium',
+    title: 'ดีเบียมสีแดง → ดีเบียมสีฟ้า',
+    category: 'upgrade',
+    costItemId: 'stone_upgrade',
+    costQty: 2,
+    rewardItemId: 'wiki_10216',
+    rewardQty: 2,
+    desc: 'หลอมดีเบียมสีแดง ×2 เป็นดีเบียมสีฟ้า แห่งความว่างเปล่า ×2 (ออร่าสีฟ้า)',
+  },
+  {
+    id: 'ex_stone_to_green_debium',
+    title: 'ดีเบียมสีแดง → ดีเบียมสีเขียว',
+    category: 'upgrade',
+    costItemId: 'stone_upgrade',
+    costQty: 2,
+    rewardItemId: 'wiki_10217',
+    rewardQty: 2,
+    desc: 'หลอมดีเบียมสีแดง ×2 เป็นดีเบียมสีเขียว แห่งความสมบูรณ์ ×2 (ออร่าสีเขียว)',
+  },
+  {
+    id: 'ex_stone_to_yellow_debium',
+    title: 'ดีเบียมสีแดง → ดีเบียมสีเหลือง',
+    category: 'upgrade',
+    costItemId: 'stone_upgrade',
+    costQty: 2,
+    rewardItemId: 'wiki_10218',
+    rewardQty: 2,
+    desc: 'หลอมดีเบียมสีแดง ×2 เป็นดีเบียมสีเหลือง แห่งความลวง ×2 (ออร่าสีเหลือง)',
+  },
+  {
+    id: 'ex_stone_to_orange_debium',
+    title: 'ดีเบียมสีแดง → ดีเบียมสีส้ม',
+    category: 'upgrade',
+    costItemId: 'stone_upgrade',
+    costQty: 2,
+    rewardItemId: 'wiki_10219',
+    rewardQty: 2,
+    desc: 'หลอมดีเบียมสีแดง ×2 เป็นดีเบียมสีส้ม แห่งมหาโชค ×2 (ออร่าสีส้ม)',
+  },
+  {
+    id: 'ex_amber_to_rainbow_debium',
+    title: 'อำพันลึกลับ → ดีเบียมสีรุ้ง',
+    category: 'upgrade',
+    costItemId: 'amber_insurance',
+    costQty: 1,
+    rewardItemId: 'wiki_10939',
+    rewardQty: 2,
+    desc: 'ใช้อำพันลึกลับ ×1 แลกดีเบียมสีรุ้ง แห่งแฟชั่น ×2 (ออร่าสีรุ้ง)',
+  },
+  {
+    id: 'ex_crystal_to_chance_good',
+    title: 'ผลึกจตุรกร → ใบเพิ่มโอกาสชั้นดี',
+    category: 'upgrade',
+    costItemId: 'mat_crystal',
+    costQty: 2,
+    rewardItemId: 'wiki_2065',
+    rewardQty: 1,
+    desc: 'ใช้ผลึกวิญญาณจตุรกร ×2 แลกใบเพิ่มโอกาสชั้นดี (+12% ตีบวก)',
+  },
+  {
+    id: 'ex_amber_to_chance_rich',
+    title: 'อำพันลึกลับ → ใบเพิ่มโอกาสของคหบดี',
+    category: 'upgrade',
+    costItemId: 'amber_insurance',
+    costQty: 2,
+    rewardItemId: 'wiki_2067',
+    rewardQty: 1,
+    desc: 'ใช้อำพันลึกลับ ×2 แลกใบเพิ่มโอกาสของคหบดี (+35% ตีบวก)',
+  },
+  {
+    id: 'ex_amber_to_hammer_100',
+    title: 'อำพันลึกลับ → ค้อนประกันไม่ลดยศ 100%',
+    category: 'upgrade',
+    costItemId: 'amber_insurance',
+    costQty: 2,
+    rewardItemId: 'wiki_2242',
+    rewardQty: 1,
+    desc: 'ใช้อำพันลึกลับ ×2 แลกค้อนประกันไม่ลดยศ 100% (ใช้ได้ทุกระดับตีบวก)',
+  },
+  {
+    id: 'ex_volcano_spirit_rank',
+    title: 'เหรียญภูเขาไฟ → วิญญาณแห่งความเป็นไปได้',
+    category: 'upgrade',
+    costItemId: 'wiki_10262',
+    costQty: 2,
+    rewardItemId: 'wiki_10988',
+    rewardQty: 2,
+    desc: 'ใช้เหรียญรูปภูเขาไฟ ×2 แลกวิญญาณแห่งความเป็นไปได้ ×2 (เลื่อนขั้นมณี R1→R3)',
+  },
+  {
+    id: 'ex_wave_spirit_chaos',
+    title: 'เหรียญคลื่น → วิญญาณแห่งความยุ่งเหยิง',
+    category: 'upgrade',
+    costItemId: 'wiki_10263',
+    costQty: 2,
+    rewardItemId: 'wiki_10989',
+    rewardQty: 2,
+    desc: 'ใช้เหรียญรูปคลื่น ×2 แลกวิญญาณแห่งความยุ่งเหยิง ×2 (สุ่มเปลี่ยนชนิดมณี)',
+  },
+  {
+    id: 'ex_forest_spirit_alt',
+    title: 'เหรียญป่าดงดิบ → วิญญาณแห่งการเปลี่ยนแปลง',
+    category: 'upgrade',
+    costItemId: 'wiki_10265',
+    costQty: 2,
+    rewardItemId: 'wiki_10990',
+    rewardQty: 2,
+    desc: 'ใช้เหรียญรูปป่าดงดิบ ×2 แลกวิญญาณแห่งการเปลี่ยนแปลง ×2 (สุ่มค่าพลังมณีใหม่)',
+  },
+  {
+    id: 'ex_bone_spirit_keep',
+    title: 'เหรียญกระดูกสัตว์ → วิญญาณแห่งการคงรูป',
+    category: 'upgrade',
+    costItemId: 'wiki_10264',
+    costQty: 2,
+    rewardItemId: 'wiki_10991',
+    rewardQty: 2,
+    desc: 'ใช้เหรียญรูปกระดูกสัตว์ ×2 แลกวิญญาณแห่งการคงรูป ×2 (ล็อกฟิวชัน / ถอดมณี)',
+  },
+  {
+    id: 'ex_abyss_spirit_fusion',
+    title: 'เหรียญถ้ำใต้บาดาล → วิญญาณแห่งฟิวชัน',
+    category: 'upgrade',
+    costItemId: 'wiki_10266',
+    costQty: 2,
+    rewardItemId: 'wiki_10996',
+    rewardQty: 2,
+    desc: 'ใช้เหรียญรูปถ้ำใต้บาดาล ×2 แลกวิญญาณแห่งฟิวชัน ×2 (ถอดสกัดออปชันฟิวชัน)',
   },
   {
     id: 'ex_crystal_to_powder_b',

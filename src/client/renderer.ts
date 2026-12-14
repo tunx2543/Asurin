@@ -3,6 +3,7 @@ import { createDefaultFashion, getItemDef } from '../shared/rules';
 import { drawCharacterSprite } from './characterSprite';
 import type {
   CombatEffectEvent,
+  DebiumColorId,
   FashionLoadout,
   FloatingTextEvent,
   GatheringNodeEntity,
@@ -48,6 +49,7 @@ export class WorldRenderer {
   private trauma = 0;
   private walkDistances = new Map<string, number>();
   private lastPositions = new Map<string, { x: number; y: number }>();
+  private lastMovedAt = new Map<string, number>();
   private monsterImgCache = new Map<string, HTMLImageElement>();
 
   private getMonsterImage(url?: string): HTMLImageElement | null {
@@ -337,6 +339,8 @@ export class WorldRenderer {
             hp: peer.hp,
             maxHp: peer.maxHp,
             weaponPlus: peer.weaponPlus,
+            weaponColor: peer.weaponColor,
+            mountRank: peer.mountRank ?? 0,
             rebirthCount: peer.rebirthCount ?? 0,
             isSelf: false,
             lastSwingAt: peer.lastSwingAt,
@@ -378,6 +382,8 @@ export class WorldRenderer {
           hp: params.self.hp,
           maxHp: params.self.maxHp,
           weaponPlus: params.self.equipped.weapon?.plusLevel ?? 0,
+          weaponColor: params.self.equipped.weapon?.debiumColor,
+          mountRank: params.self.mountRank ?? 0,
           rebirthCount: params.self.rebirthCount ?? 0,
           isSelf: true,
           lastSwingAt: params.self.lastAttackAt,
@@ -1214,6 +1220,8 @@ export class WorldRenderer {
       hp: number;
       maxHp: number;
       weaponPlus: number;
+      weaponColor?: DebiumColorId;
+      mountRank?: number;
       isSelf: boolean;
       lastSwingAt: number;
       buffActive: boolean;
@@ -1226,6 +1234,10 @@ export class WorldRenderer {
     const prev = this.lastPositions.get(p.id) ?? { x: p.x, y: p.y };
     const distMoved = Math.hypot(p.x - prev.x, p.y - prev.y);
     this.lastPositions.set(p.id, { x: p.x, y: p.y });
+    if (distMoved > 0.2) {
+      this.lastMovedAt.set(p.id, p.nowPerf);
+    }
+    const isMoving = p.nowPerf - (this.lastMovedAt.get(p.id) ?? -1000) < 160;
     const prevWalk = this.walkDistances.get(p.id) ?? 0;
     const nextWalk = distMoved > 0.2 ? prevWalk + distMoved * 0.14 : prevWalk;
     this.walkDistances.set(p.id, nextWalk);
@@ -1238,10 +1250,13 @@ export class WorldRenderer {
       bob,
       dirX: p.dirX,
       dirY: p.dirY,
+      isMoving,
       race: p.race,
       classId: p.classId,
       fashion: p.fashion,
       weaponPlus: p.weaponPlus,
+      weaponColor: p.weaponColor,
+      mountRank: p.mountRank ?? 0,
       lastSwingAt: p.lastSwingAt,
       buffActive: p.buffActive,
       rebirthCount: p.rebirthCount ?? 0,

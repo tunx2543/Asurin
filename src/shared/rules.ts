@@ -252,6 +252,10 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
     hit: 0,
     flee: 0,
     critPct: 0,
+    hpRegen: 0,
+    mpRegen: 0,
+    expRate: 0,
+    dropRate: 0,
   };
   let atk = 0;
   let matk = 0;
@@ -427,6 +431,10 @@ export function calculateDerivedStats(
     critMultiplier,
     attackCooldownMs,
     moveSpeed,
+    hpRegenBonus: eq.extraDerived.hpRegen,
+    mpRegenBonus: eq.extraDerived.mpRegen,
+    expRatePct: eq.extraDerived.expRate,
+    dropRatePct: eq.extraDerived.dropRate,
   };
 }
 
@@ -562,15 +570,26 @@ export function attemptUpgrade(
   currentPlus: number,
   rng: () => number = Math.random,
   useAmber = false,
-): { success: boolean; newPlus: number } {
+  bonusRatePct = 0,
+  protectSaveRatePct = 0,
+): { success: boolean; newPlus: number; savedByProtect: boolean } {
   if (currentPlus >= 16) {
-    return { success: false, newPlus: 16 };
+    return { success: false, newPlus: 16, savedByProtect: false };
   }
-  const rate = getUpgradeSuccessRate(currentPlus);
+  const rate = Math.min(1, getUpgradeSuccessRate(currentPlus) + Math.max(0, bonusRatePct) / 100);
   const success = rng() <= rate;
+  if (success) {
+    return {
+      success: true,
+      newPlus: currentPlus + 1,
+      savedByProtect: false,
+    };
+  }
+  const savedByProtect = useAmber || (protectSaveRatePct > 0 && rng() * 100 <= protectSaveRatePct);
   return {
-    success,
-    newPlus: success ? currentPlus + 1 : useAmber ? currentPlus : Math.max(0, currentPlus - 1),
+    success: false,
+    newPlus: savedByProtect ? currentPlus : Math.max(0, currentPlus - 1),
+    savedByProtect,
   };
 }
 
@@ -656,21 +675,22 @@ export function attemptGearEnhance(
   return { success: true, newTier: currentTier, newStep: Math.min(9, currentStep + 1), promoted: false };
 }
 
+const FUSION_OPTION_POOL: Array<{ stat: GearBonusOption['stat']; label: string; min: number; max: number }> = [
+  { stat: 'atk', label: 'พลังโจมตีกายภาพ', min: 14, max: 36 },
+  { stat: 'matk', label: 'พลังโจมตีเวท', min: 14, max: 36 },
+  { stat: 'def', label: 'พลังป้องกัน', min: 10, max: 26 },
+  { stat: 'mdef', label: 'ต้านทานเวท', min: 10, max: 26 },
+  { stat: 'maxHp', label: 'พลังชีวิตสูงสุด', min: 180, max: 520 },
+  { stat: 'maxMp', label: 'พลังเวทสูงสุด', min: 90, max: 260 },
+  { stat: 'hit', label: 'ความแม่นยำ', min: 12, max: 28 },
+  { stat: 'flee', label: 'อัตราหลบหลีก', min: 10, max: 24 },
+  { stat: 'critPct', label: 'อัตราคริติคอล (%)', min: 2, max: 6 },
+];
+
 export function rollFusionOptions(rng: () => number = Math.random): GearBonusOption[] {
-  const pool: Array<{ stat: GearBonusOption['stat']; label: string; min: number; max: number }> = [
-    { stat: 'atk', label: 'พลังโจมตีกายภาพ', min: 14, max: 36 },
-    { stat: 'matk', label: 'พลังโจมตีเวท', min: 14, max: 36 },
-    { stat: 'def', label: 'พลังป้องกัน', min: 10, max: 26 },
-    { stat: 'mdef', label: 'ต้านทานเวท', min: 10, max: 26 },
-    { stat: 'maxHp', label: 'พลังชีวิตสูงสุด', min: 180, max: 520 },
-    { stat: 'maxMp', label: 'พลังเวทสูงสุด', min: 90, max: 260 },
-    { stat: 'hit', label: 'ความแม่นยำ', min: 12, max: 28 },
-    { stat: 'flee', label: 'อัตราหลบหลีก', min: 10, max: 24 },
-    { stat: 'critPct', label: 'อัตราคริติคอล (%)', min: 2, max: 6 },
-  ];
   const count = rng() < 0.35 ? 3 : 2;
   const chosen: GearBonusOption[] = [];
-  const remaining = [...pool];
+  const remaining = [...FUSION_OPTION_POOL];
   while (chosen.length < count && remaining.length > 0) {
     const idx = Math.min(remaining.length - 1, Math.max(0, Math.floor(rng() * remaining.length)));
     const [pick] = remaining.splice(idx, 1);
@@ -678,6 +698,78 @@ export function rollFusionOptions(rng: () => number = Math.random): GearBonusOpt
     chosen.push({ stat: pick.stat, label: pick.label, value: val });
   }
   return chosen;
+}
+
+export function changeFusionOptions(
+  currentOpts: GearBonusOption[],
+  lockedIndices: number[],
+  rng: () => number = Math.random,
+): GearBonusOption[] {
+  const lockedSet = new Set(lockedIndices);
+  const usedStats = new Set(currentOpts.filter((_, i) => lockedSet.has(i)).map((o) => o.stat));
+  const pool = FUSION_OPTION_POOL.filter((p) => !usedStats.has(p.stat));
+
+  return currentOpts.map((opt, idx) => {
+    if (lockedSet.has(idx) || pool.length === 0) return { ...opt };
+    const pickIdx = Math.min(pool.length - 1, Math.max(0, Math.floor(rng() * pool.length)));
+    const [pick] = pool.splice(pickIdx, 1);
+    const val = pick.min + Math.floor(rng() * (pick.max - pick.min + 1));
+    return { stat: pick.stat, label: pick.label, value: val };
+  });
+}
+
+export function upgradeFusionValues(
+  currentOpts: GearBonusOption[],
+  useAmber = false,
+  rng: () => number = Math.random,
+): { success: boolean; cleared: boolean; options: GearBonusOption[] } {
+  const success = rng() < 0.68;
+  if (!success) {
+    if (useAmber) {
+      return { success: false, cleared: false, options: currentOpts.map((o) => ({ ...o })) };
+    }
+    return { success: false, cleared: true, options: [] };
+  }
+  const boosted = currentOpts.map((opt) => {
+    const delta = Math.max(1, Math.round(opt.value * (0.15 + rng() * 0.15)));
+    return { ...opt, value: opt.value + delta };
+  });
+  return { success: true, cleared: false, options: boosted };
+}
+
+const SNACK_POWDER_GRADES: Record<number, 4 | 5 | 6> = {
+  2249: 4, 2250: 5, 2251: 5, 2252: 4, 2253: 5, 2254: 4, 2255: 4, 2256: 5, 2257: 4, 2258: 4,
+  2285: 6, 2286: 6, 2287: 4, 2288: 5, 2289: 5, 2290: 4, 2291: 5,
+  2337: 6, 2338: 6, 2339: 4, 2342: 6, 2343: 6, 2344: 4, 2345: 5, 2347: 4, 2348: 6, 2349: 6,
+  2350: 6, 2351: 5, 2352: 5, 2353: 4, 2354: 4, 2355: 5, 2356: 6, 2357: 4,
+  2500: 4, 2507: 4, 2508: 5,
+  2702: 6, 2703: 4, 2704: 4, 2705: 4, 2706: 5, 2707: 4, 2708: 5, 2709: 6, 2710: 6, 2711: 4,
+  2712: 4, 2713: 4, 2714: 4, 2715: 4, 2716: 5, 2717: 4, 2718: 4, 2719: 5, 2720: 6, 2721: 4,
+  2722: 4, 2723: 4, 2724: 4, 2725: 4, 2726: 4, 2727: 5, 2728: 5, 2729: 5, 2730: 5, 2731: 5,
+  2732: 4, 2733: 5, 2734: 5, 2735: 4, 2736: 4, 2737: 5, 2738: 5, 2739: 5, 2740: 4, 2741: 5,
+  2742: 4, 2743: 4, 2744: 5, 2745: 4, 2746: 5, 2747: 5, 2748: 5, 2749: 6, 2750: 4, 2751: 6,
+  2752: 6, 2753: 6, 2754: 6, 2755: 5, 2756: 5, 2757: 5, 2758: 6, 2759: 6, 2760: 5, 2761: 6,
+  2762: 4, 2763: 6, 2764: 6, 2765: 6, 2766: 5, 2767: 5, 2768: 6, 2769: 6, 2770: 5, 2771: 5,
+  2772: 6, 2773: 5, 2774: 6, 2775: 5, 2776: 5, 2777: 5, 2778: 6, 2779: 6, 2780: 6, 2781: 6,
+  2782: 6, 2783: 6, 2784: 6, 2785: 6, 2786: 6, 2787: 6, 2789: 6, 2790: 4, 2793: 6, 2795: 6,
+  20122: 6, 20123: 6, 20124: 6, 20125: 6, 20126: 6, 20128: 6, 20129: 6, 20130: 6, 20131: 6, 20133: 6,
+};
+
+export function getPowderForSnackItemId(
+  itemId: string,
+): { powderItemId: string; grade: 'B' | 'A' | 'S'; qty: number } | null {
+  if (itemId.startsWith('wiki_')) {
+    const numId = Number(itemId.slice(5).split('|')[0]);
+    const rawGrade = SNACK_POWDER_GRADES[numId];
+    if (rawGrade === 6) return { powderItemId: 'wiki_10943', grade: 'S', qty: 1 };
+    if (rawGrade === 5) return { powderItemId: 'wiki_10942', grade: 'A', qty: 2 };
+    if (rawGrade === 4) return { powderItemId: 'wiki_10941', grade: 'B', qty: 2 };
+  }
+  const def = getItemDef(itemId);
+  if (def && (def.name.includes('ขนมตะโก้') || def.name.includes('ขนมจำแลงคู่หู'))) {
+    return { powderItemId: 'wiki_10941', grade: 'B', qty: 2 };
+  }
+  return null;
 }
 
 export function attemptGearRebirth(

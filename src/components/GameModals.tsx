@@ -16,6 +16,7 @@ import type {
   EquipSlot,
   FashionCategory,
   FashionLoadout,
+  GemSlotType,
   JobId,
   MapId,
   NpcDef,
@@ -44,15 +45,28 @@ interface GameModalsProps {
   onEquipItem: (uid: string) => void;
   onSellItem: (uid: string) => void;
   onBuyItem: (itemId: string) => void;
-  onUpgradeSlot: (slot: EquipSlot, useAmber?: boolean) => void;
+  onUpgradeSlot: (payload: {
+    slot: EquipSlot;
+    useAmber?: boolean;
+    debiumItemId?: string;
+    chanceItemId?: string;
+    protectItemId?: string;
+  }) => void;
   onCraftRecipe: (recipeId: number, count?: number) => void;
   onEnhanceSlot: (slot: EquipSlot) => void;
-  onFuseSlot: (slot: EquipSlot) => void;
+  onFuseSlot: (payload: {
+    slot: EquipSlot;
+    action?: 'fuse' | 'change' | 'value' | 'extract' | 'imprint';
+    lockedIndices?: number[];
+    useAmber?: boolean;
+  }) => void;
+  onResetSlot?: (slot: EquipSlot, target: 'enhance' | 'refine' | 'fusion') => void;
+  onPowderSnack?: (itemUid: string, count?: number) => void;
   onRebirthSlot: (slot: EquipSlot, tabletItemId: string) => void;
   onGemSlot: (payload: {
     slot: EquipSlot;
-    action: 'drill' | 'socket' | 'upgrade_slot';
-    gemType?: 'attack' | 'defense' | 'support';
+    action: 'drill' | 'socket' | 'upgrade_slot' | 'rank_up' | 'chaos' | 'alteration' | 'remove';
+    gemType?: GemSlotType;
     rank?: 1 | 2 | 3;
     gemStatIndex?: number;
   }) => void;
@@ -101,6 +115,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onCraftRecipe,
   onEnhanceSlot,
   onFuseSlot,
+  onResetSlot,
+  onPowderSnack,
   onRebirthSlot,
   onGemSlot,
   onEvolveMount,
@@ -328,8 +344,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
         onOpenModal={onOpenModal}
         onWarpMap={onWarpMap}
         onCharacterRebirth={onCharacterRebirth}
+        onUpgradeSlot={onUpgradeSlot}
         onEnhanceSlot={onEnhanceSlot}
         onFuseSlot={onFuseSlot}
+        onResetSlot={onResetSlot}
+        onPowderSnack={onPowderSnack}
         onRebirthSlot={onRebirthSlot}
         onGemSlot={onGemSlot}
         onEvolveMount={onEvolveMount}
@@ -598,7 +617,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                           self.gold < cost.gold ||
                           (needAmber && amberCount < amberCost)
                         }
-                        onClick={() => onUpgradeSlot(slot, needAmber)}
+                        onClick={() => onUpgradeSlot({ slot, useAmber: needAmber })}
                         className="flex items-center gap-1.5 px-4 py-2 rounded-md bg-orange-500 hover:bg-orange-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer shrink-0"
                       >
                         <Hammer className="w-3.5 h-3.5" />

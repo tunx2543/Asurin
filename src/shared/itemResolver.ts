@@ -46,6 +46,15 @@ function categoryColor(cat: string, itemType: string): string {
   return '#a3e635';
 }
 
+const WIKI_FALLBACK_ITEMS: Record<number, { name: string; category: string; itemType: string; buyPrice: number; sellPrice: number }> = {
+  2062: { name: 'ใบเพิ่มโอกาส', category: 'ของทั่วไป', itemType: 'ใบเพิ่มโอกาส (+5%)', buyPrice: 300, sellPrice: 80 },
+  2067: { name: 'ใบเพิ่มโอกาสของคหบดี', category: 'ของทั่วไป', itemType: 'ใบเพิ่มโอกาส (+35%)', buyPrice: 1800, sellPrice: 450 },
+  2242: { name: 'ค้อนประกันไม่ลดยศ 100%', category: 'ของทั่วไป', itemType: 'ประกันดีเบียม 100%', buyPrice: 2200, sellPrice: 550 },
+  2281: { name: 'อำพันลึกลับ', category: 'ของทั่วไป', itemType: 'ประกันดีเบียม', buyPrice: 900, sellPrice: 250 },
+  10991: { name: 'วิญญาณแห่งการคงรูป', category: 'ของทั่วไป', itemType: 'วิญญาณปรับแต่ง', buyPrice: 1200, sellPrice: 300 },
+  10995: { name: 'มณีวิญญาณ พิเศษ', category: 'ของทั่วไป', itemType: 'มณีวิญญาณ', buyPrice: 1500, sellPrice: 400 },
+};
+
 export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
   if (!itemId.startsWith('wiki_')) return undefined;
   const cached = RESOLVED_CACHE.get(itemId);
@@ -55,13 +64,14 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
   const craftMeta = ASURA_CRAFT_ITEMS[rawKey];
   const numericPart = Number(rawKey.split('|')[0]);
   const wikiEntry = Number.isFinite(numericPart) ? WIKI_BY_ID.get(numericPart) : undefined;
+  const fallbackEntry = Number.isFinite(numericPart) ? WIKI_FALLBACK_ITEMS[numericPart] : undefined;
 
-  if (!craftMeta && !wikiEntry) return undefined;
+  if (!craftMeta && !wikiEntry && !fallbackEntry) return undefined;
 
   const wikiId = wikiEntry?.id ?? craftMeta?.id ?? numericPart;
-  const name = craftMeta?.name || wikiEntry?.name || `ไอเทม #${wikiId}`;
-  const wikiCat = wikiEntry?.category || (craftMeta?.type === 'ของใช้' ? 'ของใช้' : 'ของทั่วไป');
-  const itemType = wikiEntry?.itemType || craftMeta?.type || 'ของทั่วไป';
+  const name = craftMeta?.name || wikiEntry?.name || fallbackEntry?.name || `ไอเทม #${wikiId}`;
+  const wikiCat = wikiEntry?.category || fallbackEntry?.category || (craftMeta?.type === 'ของใช้' ? 'ของใช้' : 'ของทั่วไป');
+  const itemType = wikiEntry?.itemType || fallbackEntry?.itemType || craftMeta?.type || 'ของทั่วไป';
   const lv = Math.max(1, wikiEntry?.level ?? 15);
   const jobsLabel = wikiEntry?.jobs && wikiEntry.jobs !== 'ทุกอาชีพ' ? ` (${wikiEntry.jobs})` : '';
 

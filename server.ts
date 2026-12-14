@@ -2946,6 +2946,105 @@ async function startServer() {
     });
   });
 
+  interface DressCoreCachePayload {
+    ver: string;
+    drawn_full: string[];
+    sheets: Record<string, string>;
+    meta: { rides: Record<string, unknown> };
+  }
+  let dressCoreCache: DressCoreCachePayload | null = null;
+  let dressCoreInflight: Promise<DressCoreCachePayload> | null = null;
+  const dressAtlasCache = new Map<string, { contentType: string; data: Buffer }>();
+
+  app.get('/api/asura-dress/core', async (_req, res) => {
+    if (dressCoreCache) {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.json(dressCoreCache);
+      return;
+    }
+    try {
+      if (!dressCoreInflight) {
+        dressCoreInflight = fetch('https://asura-wiki.online/dressdata/core', {
+          signal: AbortSignal.timeout(8000),
+        })
+          .then(async (r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const raw = (await r.json()) as {
+              ver?: string;
+              drawn_full?: string[];
+              sheets?: Record<string, string>;
+              meta?: { rides?: Record<string, unknown> };
+            };
+            const rideSheets: Record<string, string> = {};
+            for (const [k, v] of Object.entries(raw.sheets ?? {})) {
+              if (k.startsWith('ride:')) rideSheets[k] = v;
+            }
+            dressCoreCache = {
+              ver: raw.ver ?? '1',
+              drawn_full: raw.drawn_full ?? [],
+              sheets: rideSheets,
+              meta: { rides: raw.meta?.rides ?? {} },
+            };
+            return dressCoreCache;
+          })
+          .finally(() => {
+            dressCoreInflight = null;
+          });
+      }
+      const result = await dressCoreInflight;
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.json(result);
+    } catch {
+      res.status(502).json({ error: 'Failed to load dress core metadata' });
+    }
+  });
+
+  app.get('/api/asura-dress/atlas/:kind/:file', async (req, res) => {
+    const kind = String(req.params.kind || '').trim();
+    const file = String(req.params.file || '').trim();
+    if (!['ride', 'body', 'hair', 'helmet', 'mask', 'wing'].includes(kind)) {
+      res.status(400).json({ error: 'Invalid atlas kind' });
+      return;
+    }
+    if (!/^[a-z0-9_.-]+\.(json|png)$/i.test(file)) {
+      res.status(400).json({ error: 'Invalid atlas file' });
+      return;
+    }
+
+    const cacheKey = `${kind}/${file}`;
+    const cached = dressAtlasCache.get(cacheKey);
+    if (cached) {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Content-Type', cached.contentType);
+      res.send(cached.data);
+      return;
+    }
+
+    try {
+      const upstream = await fetch(
+        `https://asura-wiki.online/assets/img/dress-atlas/${kind}/${encodeURIComponent(file)}`,
+        { signal: AbortSignal.timeout(8000) },
+      );
+      if (!upstream.ok) {
+        res.status(upstream.status).json({ error: 'Upstream atlas not found' });
+        return;
+      }
+      const arrBuf = await upstream.arrayBuffer();
+      const buf = Buffer.from(arrBuf);
+      const contentType = file.endsWith('.json') ? 'application/json; charset=utf-8' : 'image/png';
+      if (dressAtlasCache.size >= 800) {
+        const firstKey = dressAtlasCache.keys().next().value;
+        if (firstKey) dressAtlasCache.delete(firstKey);
+      }
+      dressAtlasCache.set(cacheKey, { contentType, data: buf });
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Content-Type', contentType);
+      res.send(buf);
+    } catch {
+      res.status(502).json({ error: 'Failed to fetch atlas asset' });
+    }
+  });
+
   const wikiMapCache = new Map<
     string,
     {

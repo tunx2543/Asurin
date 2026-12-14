@@ -12,6 +12,7 @@ import {
   canAdvanceJob,
   canDrawSpirit,
   canEquipItemForJob,
+  changeFusionOptions,
   createStarterPlayer,
   executeCharacterRebirth,
   expRequiredForLevel,
@@ -23,18 +24,24 @@ import {
   getGatherItemsForNode,
   getItemDef,
   getPetBonusSummary,
+  getPowderForSnackItemId,
   inferSkillElement,
   resolveMapPosition,
   rollFusionOptions,
+  upgradeFusionValues,
 } from './rules';
 import { getRandomRebirthGearIds } from './itemResolver';
 import {
   ASURA_EXCHANGE_OFFERS,
   CHARACTER_REBIRTH_BONUS_PER_ROUND,
   CHARACTER_REBIRTH_MAX,
+  DEBIUM_COLOR_STONES,
+  MODIFY_CHANCE_SCROLLS,
+  MODIFY_PROTECT_ITEMS,
   MOUNT_EVOLUTION_TIERS,
   REBIRTH_OFFERINGS,
   REBIRTH_RACE_SEALS,
+  SOUL_GEM_OPTIONS,
 } from './asuraSystemsData';
 import { JOBS, JOB_ORDER, MAP_ORDER, MAPS, MONSTERS } from './gameData';
 import { ASURA_PETS } from './petsData';
@@ -564,9 +571,96 @@ test('Character Rebirth enforces Lv.99, quest/billa paths, +33 permanent stats, 
   assert.ok(r6Def);
   assert.ok((r6Def.requiredRebirth ?? 0) >= 1);
   const reqN = r6Def.requiredRebirth!;
-  const targetJob = r6Def.allowedClasses?.[0] ?? 'berserker';
+  const targetJob =
+    r6Def.allowedClasses?.[0] ??
+    (r6Def.weaponArchetype === 'magic' ? 'caster' : r6Def.weaponArchetype === 'ranged' ? 'ranger' : 'berserker');
   assert.equal(canEquipItemForJob(r6Def, targetJob, Math.max(0, reqN - 1)), false);
   assert.equal(canEquipItemForJob(r6Def, targetJob, reqN), true);
+});
+
+test('Asura Modify system resolves fallback items, chance/protect upgrades, 5-mode fusion, snack powder grades, and gem regen/drop/exp bonuses', () => {
+  for (const id of ['wiki_2062', 'wiki_2067', 'wiki_2242', 'wiki_2281', 'wiki_10991', 'wiki_10995']) {
+    const def = getItemDef(id);
+    assert.ok(def, `Expected fallback ItemDef for ${id}`);
+  }
+  assert.equal(DEBIUM_COLOR_STONES.length, 7);
+  assert.equal(MODIFY_CHANCE_SCROLLS.length, 4);
+  assert.equal(MODIFY_PROTECT_ITEMS.length, 4);
+
+  // Chance scroll bonus + Protect save rate
+  const boosted = attemptUpgrade(5, () => 0.55, false, 35, 0);
+  assert.equal(boosted.success, true);
+  assert.equal(boosted.newPlus, 6);
+
+  const protectedFail = attemptUpgrade(5, () => 0.99, false, 0, 100);
+  assert.equal(protectedFail.success, false);
+  assert.equal(protectedFail.savedByProtect, true);
+  assert.equal(protectedFail.newPlus, 5);
+
+  // Fusion change respects lockedIndices & value respects amber protection
+  const initialOpts = [
+    { stat: 'atk' as const, label: 'พลังโจมตีกายภาพ', value: 20 },
+    { stat: 'def' as const, label: 'พลังป้องกัน', value: 15 },
+    { stat: 'maxHp' as const, label: 'พลังชีวิตสูงสุด', value: 300 },
+  ];
+  const rerolled = changeFusionOptions(initialOpts, [0, 2], () => 0.1);
+  assert.deepEqual(rerolled[0], initialOpts[0]);
+  assert.deepEqual(rerolled[2], initialOpts[2]);
+  assert.notEqual(rerolled[1].stat, initialOpts[1].stat);
+
+  const valBoosted = upgradeFusionValues(initialOpts, false, () => 0.1);
+  assert.equal(valBoosted.success, true);
+  assert.ok(valBoosted.options[0].value > initialOpts[0].value);
+
+  const valProtectedFail = upgradeFusionValues(initialOpts, true, () => 0.99);
+  assert.equal(valProtectedFail.success, false);
+  assert.equal(valProtectedFail.cleared, false);
+  assert.equal(valProtectedFail.options.length, 3);
+
+  // Snack -> Tako powder grades from wiki
+  assert.deepEqual(getPowderForSnackItemId('wiki_2249'), { powderItemId: 'wiki_10941', grade: 'B', qty: 2 });
+  assert.deepEqual(getPowderForSnackItemId('wiki_2250'), { powderItemId: 'wiki_10942', grade: 'A', qty: 2 });
+  assert.deepEqual(getPowderForSnackItemId('wiki_2285'), { powderItemId: 'wiki_10943', grade: 'S', qty: 1 });
+  assert.deepEqual(getPowderForSnackItemId('wiki_20122'), { powderItemId: 'wiki_10943', grade: 'S', qty: 1 });
+
+  // Soul Gem regen / exp / drop derived stats
+  const gemPlayer = createStarterPlayer('gem_1', 'มณีเทพ', 'caster');
+  const expOpt = SOUL_GEM_OPTIONS.find((o) => o.stat === 'expRate');
+  const hpRegenOpt = SOUL_GEM_OPTIONS.find((o) => o.stat === 'hpRegen');
+  assert.ok(expOpt && hpRegenOpt);
+  gemPlayer.equipped.weapon!.gemSlotType = 'support';
+  gemPlayer.equipped.weapon!.gemSlotLevel = 3;
+  gemPlayer.equipped.weapon!.socketedGem = {
+    type: 'support',
+    rank: 3,
+    stat: 'expRate',
+    label: expOpt.label,
+    value: expOpt.valuesByRank[2],
+  };
+  gemPlayer.equipped.accessory = {
+    uid: 'acc_gem',
+    itemId: 'acc_jade_ring',
+    quantity: 1,
+    plusLevel: 0,
+    gemSlotType: 'defense',
+    gemSlotLevel: 2,
+    socketedGem: {
+      type: 'defense',
+      rank: 2,
+      stat: 'hpRegen',
+      label: hpRegenOpt.label,
+      value: hpRegenOpt.valuesByRank[1],
+    },
+  };
+  const dStats = calculateDerivedStats(gemPlayer.baseStats, 10, gemPlayer.equipped, 'caster');
+  assert.equal(dStats.expRatePct, expOpt.valuesByRank[2]);
+  assert.equal(dStats.hpRegenBonus, hpRegenOpt.valuesByRank[1]);
+
+  // All Exchange offers resolve valid cost & reward definitions
+  for (const offer of ASURA_EXCHANGE_OFFERS) {
+    assert.ok(getItemDef(offer.costItemId), `Missing cost item ${offer.costItemId} in offer ${offer.id}`);
+    assert.ok(getItemDef(offer.rewardItemId), `Missing reward item ${offer.rewardItemId} in offer ${offer.id}`);
+  }
 });
 
 

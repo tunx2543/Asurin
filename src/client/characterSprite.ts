@@ -1,6 +1,11 @@
 import { getFashionItem } from '../shared/fashionData';
 import { JOBS } from '../shared/gameData';
-import type { FashionLoadout, JobId, RaceId } from '../shared/types';
+import type { DebiumColorId, FashionLoadout, JobId, RaceId } from '../shared/types';
+import {
+  getMountGifImage,
+  getMountScaleForWorld,
+  getResolvedMountFrame,
+} from './mountSpriteEngine';
 
 export interface CharacterSpriteParams {
   x: number;
@@ -9,10 +14,14 @@ export interface CharacterSpriteParams {
   bob?: number;
   dirX: number;
   dirY: number;
+  isMoving?: boolean;
+  maxMountHeight?: number;
   race: RaceId;
   classId: JobId;
   fashion: FashionLoadout;
   weaponPlus?: number;
+  weaponColor?: DebiumColorId;
+  mountRank?: number;
   lastSwingAt?: number;
   buffActive?: boolean;
   rebirthCount?: number;
@@ -32,8 +41,45 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
   const mount = getFashionItem('mount', p.fashion.mountId);
   const aura = getFashionItem('aura', p.fashion.auraId);
 
-  const rideLift = mount ? 8 : 0;
-  const charY = -bob - rideLift;
+  const isMoving = Boolean(p.isMoving);
+  const mountFrame = mount
+    ? getResolvedMountFrame(mount, p.mountRank ?? 0, p.dirX, p.dirY, isMoving, p.nowPerf)
+    : null;
+  const fallbackMountGif = mount && !mountFrame ? getMountGifImage(mount.imgUrl) : null;
+
+  const mountGroundY = 12;
+  const mountScale = mountFrame
+    ? getMountScaleForWorld(mountFrame.mountHeight, p.maxMountHeight ?? 132)
+    : 1;
+
+  let synthBobY = 0;
+  let synthSX = 1;
+  let synthSY = 1;
+  let synthRot = 0;
+  if (mount && (mountFrame?.needsSynthAnim || !mountFrame)) {
+    if (isMoving) {
+      synthBobY = -Math.abs(Math.sin(p.nowPerf * 0.015)) * 3.4;
+      synthSX = 1 + Math.cos(p.nowPerf * 0.03) * 0.04;
+      synthSY = 1 - Math.cos(p.nowPerf * 0.03) * 0.04;
+      const flipSign = mountFrame ? (mountFrame.mirror ? -1 : 1) : (p.dirX < 0 ? -1 : 1);
+      synthRot = Math.sin(p.nowPerf * 0.015) * 0.05 * flipSign;
+    } else {
+      synthBobY = Math.sin(p.nowPerf * 0.005) * 1.5;
+      synthSX = 1 + Math.sin(p.nowPerf * 0.005) * 0.024;
+      synthSY = 1 - Math.sin(p.nowPerf * 0.005) * 0.024;
+    }
+  }
+
+  let riderOffsetX = 0;
+  let charY = -bob;
+  if (mountFrame) {
+    const sx = (mountFrame.mirror ? -mountFrame.seat[0] : mountFrame.seat[0]) * mountScale;
+    const sy = mountGroundY + mountFrame.seat[1] * mountScale + synthBobY;
+    riderOffsetX = sx;
+    charY = sy - 12;
+  } else if (mount) {
+    charY = -16 + synthBobY;
+  }
 
   ctx.save();
   ctx.translate(p.x, p.y);
@@ -42,7 +88,7 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
   // 1. Ground Shadow
   ctx.fillStyle = 'rgba(0,0,0,0.42)';
   ctx.beginPath();
-  ctx.ellipse(0, 16, mount ? 22 : 15, mount ? 8 : 6, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 16, mount ? 24 : 15, mount ? 9 : 6, 0, 0, Math.PI * 2);
   ctx.fill();
 
   // 2. Fashion Aura or Buff Aura
@@ -108,40 +154,88 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     ctx.restore();
   }
 
-  // 3. Fashion Mount (behind rider)
+  // 3. Real Mount Sprite (from Asura Wiki dress-atlas) + Rank Aura + Synthesized Animation when single-frame
   if (mount) {
-    const bounce = Math.sin(p.nowPerf * 0.008) * 1.5;
-    ctx.save();
-    ctx.translate(0, 8 + bounce);
-    ctx.fillStyle = mount.primaryColor;
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 2;
-    if (mount.motif === 'mech_mount') {
+    const mRank = Math.max(0, Math.min(4, p.mountRank ?? 0));
+    if (mRank >= 1) {
+      const rankColors = [
+        '',
+        'rgba(56,189,248,0.55)',
+        'rgba(168,85,247,0.62)',
+        'rgba(245,158,11,0.72)',
+        'rgba(253,224,71,0.88)',
+      ];
+      ctx.save();
+      ctx.strokeStyle = rankColors[mRank];
+      ctx.lineWidth = 1.6 + mRank * 0.35;
       ctx.beginPath();
-      ctx.roundRect(-19, -4, 38, 15, 7);
-      ctx.fill();
+      ctx.ellipse(0, 15, 25 + mRank * 2, 10 + mRank * 0.9, 0, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.fillStyle = mount.secondaryColor;
-      ctx.beginPath();
-      ctx.arc(-11, 9, 5, 0, Math.PI * 2);
-      ctx.arc(11, 9, 5, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      // Beast / Dragon mount
-      ctx.beginPath();
-      ctx.ellipse(0, 2, 20, 10, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      // Mount head facing dirX
-      const faceSign = (p.dirX || 1) >= 0 ? 1 : -1;
-      ctx.fillStyle = mount.secondaryColor;
-      ctx.beginPath();
-      ctx.arc(faceSign * 16, -4, 7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      if (mRank >= 3) {
+        for (let i = 0; i < mRank; i += 1) {
+          const ang = p.nowPerf * 0.003 + (i * Math.PI * 2) / mRank;
+          ctx.fillStyle = mRank >= 4 ? '#fef08a' : '#fbbf24';
+          ctx.beginPath();
+          ctx.arc(Math.cos(ang) * (24 + mRank * 2), 13 + Math.sin(ang) * 8, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
     }
-    ctx.restore();
+
+    if (isMoving) {
+      const len = Math.hypot(p.dirX, p.dirY) || 1;
+      const backX = -p.dirX / len;
+      const backY = -p.dirY / len;
+      ctx.save();
+      for (let i = 0; i < 3; i += 1) {
+        const phase = ((p.nowPerf * 0.005 + i * 0.33) % 1);
+        const px = backX * (14 + phase * 18) + Math.sin(i * 2.4 + p.nowPerf * 0.01) * 4;
+        const py = 14 + backY * (6 + phase * 8) - phase * 5;
+        ctx.fillStyle = `rgba(226, 232, 240, ${(1 - phase) * 0.38})`;
+        ctx.beginPath();
+        ctx.arc(px, py, 2.2 + phase * 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    if (mountFrame) {
+      const r = mountFrame.baseRec;
+      ctx.save();
+      ctx.translate(0, mountGroundY + synthBobY);
+      if (mountFrame.mirror) ctx.scale(-1, 1);
+      if (synthRot !== 0) ctx.rotate(synthRot);
+      ctx.scale(mountScale * synthSX, mountScale * synthSY);
+      ctx.drawImage(
+        mountFrame.baseImg,
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        r.ox - mountFrame.refx,
+        r.oy - mountFrame.refy,
+        r.w,
+        r.h,
+      );
+      ctx.restore();
+    } else if (fallbackMountGif && fallbackMountGif.complete && fallbackMountGif.naturalWidth > 0) {
+      const aspect = fallbackMountGif.naturalWidth / Math.max(1, fallbackMountGif.naturalHeight);
+      const drawH = Math.min(68, Math.max(42, fallbackMountGif.naturalHeight));
+      const drawW = Math.min(96, drawH * aspect);
+      ctx.save();
+      ctx.translate(0, mountGroundY + synthBobY);
+      if (p.dirX < 0) ctx.scale(-1, 1);
+      if (synthRot !== 0) ctx.rotate(synthRot);
+      ctx.scale(synthSX, synthSY);
+      ctx.drawImage(fallbackMountGif, -drawW / 2, -drawH + 6, drawW, drawH);
+      ctx.restore();
+    }
   }
+
+  // Rider layer (anchored on mount seat when mounted)
+  ctx.save();
+  if (riderOffsetX !== 0) ctx.translate(riderOffsetX, 0);
 
   // 4. Wings / Back Item (drawn behind body)
   if (wing) {
@@ -419,7 +513,7 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     }
   }
 
-  // 10. Weapon + Swing animation + +N aura
+  // 10. Weapon + Swing animation + +N Debium color aura
   const wPlus = p.weaponPlus ?? 0;
   const lastSwing = p.lastSwingAt ?? 0;
   const swingProgress = Math.min(1, (p.nowEpoch - lastSwing) / 220);
@@ -430,12 +524,39 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
   const handY = charY - 2 + Math.sin(facingAngle) * 3 + Math.cos(facingAngle) * 4;
   const idleTilt = swingProgress >= 1 && Math.abs(p.dirX) < 0.25 && p.dirY > 0 ? -0.38 : 0;
 
+  let debiumAura: string | null = null;
+  let debiumBlade: string | null = null;
+  if (p.weaponColor === 'rainbow') {
+    const hue = (p.nowPerf * 0.16) % 360;
+    debiumAura = `hsla(${hue}, 92%, 58%, 0.72)`;
+    debiumBlade = `hsl(${hue}, 95%, 82%)`;
+  } else if (p.weaponColor === 'red') {
+    debiumAura = 'rgba(239, 68, 68, 0.72)';
+    debiumBlade = '#fca5a5';
+  } else if (p.weaponColor === 'purple') {
+    debiumAura = 'rgba(168, 85, 247, 0.72)';
+    debiumBlade = '#e9d5ff';
+  } else if (p.weaponColor === 'blue') {
+    debiumAura = 'rgba(56, 189, 248, 0.72)';
+    debiumBlade = '#bae6fd';
+  } else if (p.weaponColor === 'green') {
+    debiumAura = 'rgba(34, 197, 94, 0.72)';
+    debiumBlade = '#bbf7d0';
+  } else if (p.weaponColor === 'yellow') {
+    debiumAura = 'rgba(234, 179, 8, 0.72)';
+    debiumBlade = '#fef08a';
+  } else if (p.weaponColor === 'orange') {
+    debiumAura = 'rgba(249, 115, 22, 0.72)';
+    debiumBlade = '#fed7aa';
+  }
+
   ctx.save();
   ctx.translate(handX, handY);
   ctx.rotate(facingAngle + idleTilt + swingAngle);
   if (wPlus >= 1) {
     ctx.strokeStyle =
-      wPlus >= 14
+      debiumAura ??
+      (wPlus >= 14
         ? 'rgba(244,63,94,0.7)'
         : wPlus >= 10
           ? 'rgba(168,85,247,0.6)'
@@ -443,16 +564,26 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
             ? 'rgba(249,115,22,0.55)'
             : wPlus >= 4
               ? 'rgba(251,191,36,0.45)'
-              : 'rgba(56,189,248,0.45)';
+              : 'rgba(56,189,248,0.45)');
     ctx.lineWidth = wPlus >= 12 ? 10 : 8;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.lineTo(wLen, 0);
     ctx.stroke();
+
+    if (wPlus >= 7 || p.weaponColor === 'rainbow') {
+      const sparkOffset = ((p.nowPerf * 0.03) % wLen);
+      ctx.fillStyle = debiumBlade ?? '#fde047';
+      ctx.beginPath();
+      ctx.arc(sparkOffset, -3, 1.8, 0, Math.PI * 2);
+      ctx.arc(wLen - sparkOffset * 0.6, 3, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   ctx.strokeStyle =
-    wPlus >= 14
+    (wPlus >= 1 ? debiumBlade : null) ??
+    (wPlus >= 14
       ? '#fda4af'
       : wPlus >= 10
         ? '#e9d5ff'
@@ -460,7 +591,7 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
           ? '#fde047'
           : job.isMagicBasic
             ? job.accentColor
-            : '#e2e8f0';
+            : '#e2e8f0');
   ctx.lineWidth = job.isMagicBasic ? 3 : 4.2;
   ctx.lineCap = 'round';
   ctx.beginPath();
@@ -468,12 +599,37 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
   ctx.lineTo(wLen, 0);
   ctx.stroke();
   if (job.isMagicBasic) {
-    ctx.fillStyle = job.accentColor;
+    ctx.fillStyle = (wPlus >= 1 && debiumBlade) ? debiumBlade : job.accentColor;
     ctx.beginPath();
     ctx.arc(wLen, 0, 4, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
+
+  // End rider layer
+  ctx.restore();
+
+  // 11. Mount Foreground Overlay (head/cockpit/wings overlapping rider)
+  if (mountFrame?.overlayRec && mountFrame.overlayImg) {
+    const ov = mountFrame.overlayRec;
+    ctx.save();
+    ctx.translate(0, mountGroundY + synthBobY);
+    if (mountFrame.mirror) ctx.scale(-1, 1);
+    if (synthRot !== 0) ctx.rotate(synthRot);
+    ctx.scale(mountScale * synthSX, mountScale * synthSY);
+    ctx.drawImage(
+      mountFrame.overlayImg,
+      ov.x,
+      ov.y,
+      ov.w,
+      ov.h,
+      ov.ox - mountFrame.refx,
+      ov.oy - mountFrame.refy,
+      ov.w,
+      ov.h,
+    );
+    ctx.restore();
+  }
 
   ctx.restore();
 }
