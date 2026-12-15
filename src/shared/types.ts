@@ -379,6 +379,27 @@ export interface MonsterDef {
   drops: Array<{ itemId: string; chance: number }>;
 }
 
+export type BuildingStyle =
+  | 'castle'
+  | 'wooden_house'
+  | 'stone_house'
+  | 'shop'
+  | 'blacksmith'
+  | 'storage'
+  | 'gacha'
+  | 'shrine'
+  | 'inn'
+  | 'guild_hall'
+  | 'temple';
+
+export interface MapRoadDef {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  kind: 'stone' | 'dirt' | 'bridge' | 'carpet' | 'river';
+}
+
 export interface RectObstacle {
   x: number;
   y: number;
@@ -386,6 +407,7 @@ export interface RectObstacle {
   h: number;
   kind: 'wall' | 'pillar' | 'water' | 'tree' | 'rock' | 'shrine' | 'void';
   label?: string;
+  buildingStyle?: BuildingStyle;
 }
 
 export interface PortalDef {
@@ -406,7 +428,20 @@ export interface NpcDef {
   mapId: MapId;
   x: number;
   y: number;
-  role: 'quest' | 'shop' | 'blacksmith' | 'healer' | 'jobmaster' | 'stylist' | 'teleporter' | 'crafter' | 'rebirth' | 'exchange';
+  role:
+    | 'quest'
+    | 'shop'
+    | 'blacksmith'
+    | 'healer'
+    | 'jobmaster'
+    | 'stylist'
+    | 'teleporter'
+    | 'crafter'
+    | 'rebirth'
+    | 'exchange'
+    | 'storage'
+    | 'gacha'
+    | 'mayor';
   greeting: string;
   color: string;
   wikiImgUrl?: string;
@@ -425,6 +460,7 @@ export interface MapDef {
   spawnX: number;
   spawnY: number;
   obstacles: RectObstacle[];
+  roads?: MapRoadDef[];
   portals: PortalDef[];
   monsterSpawns: Array<{ monsterId: string; x: number; y: number; count: number; spread: number }>;
 }
@@ -448,8 +484,117 @@ export interface ActivePetState {
   rentalId?: string;
 }
 
+export interface HotbarEntry {
+  kind: 'skill' | 'item';
+  refId: string;
+}
+
+export interface PartyMemberView {
+  id: string;
+  name: string;
+  classId: JobId;
+  level: number;
+  hp: number;
+  maxHp: number;
+  mp: number;
+  maxMp: number;
+  mapId: MapId;
+  online: boolean;
+}
+
+export interface PartyInfo {
+  id: string;
+  leaderId: string;
+  members: PartyMemberView[];
+}
+
+export interface GuildMemberView {
+  id: string;
+  name: string;
+  classId: JobId;
+  level: number;
+  role: 'leader' | 'officer' | 'member';
+  online: boolean;
+  mapId?: MapId;
+}
+
+export interface GuildInfo {
+  id: string;
+  name: string;
+  tag: string;
+  leaderId: string;
+  leaderName: string;
+  level: number;
+  treasuryGold: number;
+  notice: string;
+  members: GuildMemberView[];
+}
+
+export interface TradeOfferView {
+  playerId: string;
+  playerName: string;
+  gold: number;
+  items: InventoryItem[];
+  locked: boolean;
+  confirmed: boolean;
+}
+
+export interface TradeSessionView {
+  id: string;
+  selfOffer: TradeOfferView;
+  partnerOffer: TradeOfferView;
+}
+
+export interface StorageVaultView {
+  items: InventoryItem[];
+  gold: number;
+  maxSlots: number;
+}
+
+export interface GachaRewardResult {
+  itemId: string;
+  itemName: string;
+  rarity: 'common' | 'rare' | 'epic' | 'legend';
+  quantity: number;
+}
+
+export interface SavedCharacterSummary {
+  characterId: string;
+  accountKey: string;
+  name: string;
+  race: RaceId;
+  classId: JobId;
+  level: number;
+  mapId: MapId;
+  gold: number;
+  rebirthCount: number;
+  guildName?: string | null;
+  fashion: FashionLoadout;
+  updatedAt: number;
+}
+
+export interface KeybindConfig {
+  attack: string;
+  interact: string;
+  autoHunt: string;
+  slots: string[]; // length 8 -> Keycodes for slots 1..8
+}
+
+export interface ClientSettings {
+  cameraZoom: number; // 0.7 .. 1.6
+  hudScale: number; // 0.85 .. 1.15
+  showTouchControls: 'auto' | 'on' | 'off';
+  graphicsQuality: 'high' | 'medium';
+  showDamageNumbers: boolean;
+  showOtherNames: boolean;
+  keybinds: KeybindConfig;
+}
+
 export interface PlayerState {
   id: string;
+  characterId?: string;
+  accountKey?: string;
+  updatedAt?: number;
   name: string;
   race: RaceId;
   classId: JobId;
@@ -470,7 +615,17 @@ export interface PlayerState {
   mp: number;
   maxMp: number;
   gold: number;
+  cashGems?: number;
   statPoints: number;
+  skillPoints?: number;
+  skillLevels?: Record<string, number>;
+  hotbarBindings?: Array<HotbarEntry | null>;
+  title?: string;
+  unlockedTitles?: string[];
+  guildId?: string | null;
+  guildName?: string | null;
+  partyId?: string | null;
+  isGm?: boolean;
   baseStats: BaseStats;
   equipped: EquippedGear;
   inventory: InventoryItem[];
@@ -480,6 +635,8 @@ export interface PlayerState {
   buffUntil: number;
   activeBuffProfile?: BuffProfileId | null;
   lastAttackAt: number;
+  lastHurtAt?: number;
+  lastCastAt?: number;
   isMoving: boolean;
   activeElement?: WeaponElement;
   professions?: Record<number, ProfessionProgress>;
@@ -509,12 +666,19 @@ export interface PublicPlayer {
   weaponColor?: DebiumColorId;
   isMoving: boolean;
   lastSwingAt: number;
+  lastHurtAt?: number;
+  lastCastAt?: number;
   lastAttackVfx?: SkillVfxStyle;
   buffActive: boolean;
   buffProfile?: BuffProfileId | null;
   activePet?: { petId: number; name: string; imgUrl: string; level: number } | null;
   mountRank?: number;
   rebirthCount?: number;
+  title?: string;
+  guildId?: string | null;
+  guildName?: string | null;
+  partyId?: string | null;
+  isGm?: boolean;
 }
 
 export interface MonsterEntity {
@@ -605,7 +769,7 @@ export interface FloatingTextEvent {
 
 export interface ChatMessage {
   id: string;
-  channel: 'world' | 'map' | 'system';
+  channel: 'world' | 'map' | 'party' | 'guild' | 'system';
   sender: string;
   text: string;
   timestamp: number;
@@ -638,6 +802,10 @@ export interface WorldSnapshot {
   gatheringNodes?: GatheringNodeEntity[];
   onlineCount: number;
   bossStatuses?: BossStatusEntry[];
+  party?: PartyInfo | null;
+  guild?: GuildInfo | null;
+  storage?: StorageVaultView;
+  trade?: TradeSessionView | null;
 }
 
 export type ClientMessage =
@@ -649,6 +817,8 @@ export type ClientMessage =
       fashion?: Partial<FashionLoadout>;
       trialLv45?: boolean;
       savedPlayer?: Partial<PlayerState>;
+      accountKey?: string;
+      characterId?: string;
     }
   | { type: 'move'; x: number; y: number; dirX: number; dirY: number; isMoving: boolean }
   | { type: 'attack'; targetMonsterUid?: string; dirX: number; dirY: number }
@@ -657,6 +827,10 @@ export type ClientMessage =
   | { type: 'gather_node'; nodeUid: string }
   | { type: 'craft_recipe'; recipeId: number; count?: number }
   | { type: 'allocate_stat'; stat: StatKey }
+  | { type: 'upgrade_skill'; skillId: string }
+  | { type: 'set_hotbar'; slotIndex: number; entry: HotbarEntry | null }
+  | { type: 'set_title'; title: string }
+  | { type: 'save_character' }
   | { type: 'use_item'; itemUid: string }
   | { type: 'equip_item'; itemUid: string }
   | { type: 'buy_item'; itemId: string }
@@ -707,8 +881,39 @@ export type ClientMessage =
   | { type: 'trial_boost' }
   | { type: 'equip_fashion'; fashion: Partial<FashionLoadout> }
   | { type: 'buy_fashion'; category: FashionCategory; itemId: number | string; equipNow?: boolean }
+  | {
+      type: 'storage_action';
+      action: 'deposit_item' | 'withdraw_item' | 'deposit_gold' | 'withdraw_gold';
+      itemUid?: string;
+      goldAmount?: number;
+    }
+  | { type: 'gacha_roll'; bannerId: 'normal' | 'premium'; count?: 1 | 5 }
+  | { type: 'buy_premium'; offerId: string }
+  | {
+      type: 'party_action';
+      action: 'create' | 'invite' | 'accept' | 'decline' | 'leave' | 'kick';
+      targetPlayerId?: string;
+    }
+  | {
+      type: 'guild_action';
+      action: 'create' | 'invite' | 'accept' | 'decline' | 'leave' | 'kick' | 'deposit_gold' | 'set_notice';
+      name?: string;
+      tag?: string;
+      targetPlayerId?: string;
+      guildId?: string;
+      goldAmount?: number;
+      notice?: string;
+    }
+  | {
+      type: 'trade_action';
+      action: 'request' | 'accept' | 'decline' | 'add_item' | 'remove_item' | 'set_gold' | 'lock' | 'confirm' | 'cancel';
+      targetPlayerId?: string;
+      itemUid?: string;
+      goldAmount?: number;
+    }
+  | { type: 'gm_command'; command: string }
   | { type: 'respawn' }
-  | { type: 'chat'; channel: 'world' | 'map'; text: string };
+  | { type: 'chat'; channel: 'world' | 'map' | 'party' | 'guild'; text: string };
 
 export type ServerMessage =
   | { type: 'welcome'; snapshot: WorldSnapshot }
@@ -716,4 +921,10 @@ export type ServerMessage =
   | { type: 'effects'; effects: CombatEffectEvent[]; texts: FloatingTextEvent[] }
   | { type: 'chat'; message: ChatMessage }
   | { type: 'notice'; text: string; tone?: 'info' | 'success' | 'warning' | 'error' }
-  | { type: 'upgrade_result'; success: boolean; slot: EquipSlot; newPlus: number; message: string };
+  | { type: 'upgrade_result'; success: boolean; slot: EquipSlot; newPlus: number; message: string }
+  | { type: 'gacha_result'; bannerId: 'normal' | 'premium'; results: GachaRewardResult[] }
+  | { type: 'party_invite'; partyId: string; inviterId: string; inviterName: string }
+  | { type: 'guild_invite'; guildId: string; guildName: string; inviterName: string }
+  | { type: 'trade_invite'; fromPlayerId: string; fromPlayerName: string }
+  | { type: 'saved_ack'; characterId: string; savedAt: number };
+

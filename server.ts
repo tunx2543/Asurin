@@ -9,14 +9,18 @@ import {
   CHARACTER_REBIRTH_TIERS,
   DEBIUM_COLOR_STONES,
   ENHANCE_TIER_RULES,
+  GACHA_BANNERS,
   GEM_MODIFY_COSTS,
   MODIFY_CHANCE_SCROLLS,
   MODIFY_PROTECT_ITEMS,
   MOUNT_EVOLUTION_TIERS,
+  PLAYER_TITLE_LIST,
+  PREMIUM_SHOP_ITEMS,
   REBIRTH_OFFERINGS,
   REBIRTH_TABLET_RULES,
   SOUL_GEM_OPTIONS,
 } from './src/shared/asuraSystemsData';
+import { serverDb } from './src/server/database';
 import { getFashionItem } from './src/shared/fashionData';
 import { CLASSES, JOBS, MAP_ORDER, MAPS, MONSTERS, QUESTS } from './src/shared/gameData';
 import { getRandomRebirthGearIds, getRandomWikiEquipIdsInRange } from './src/shared/itemResolver';
@@ -37,6 +41,7 @@ import {
   canEquipItemForJob,
   changeFusionOptions,
   createDefaultFashion,
+  createDefaultHotbar,
   createDefaultProfessions,
   createStarterPlayer,
   ensurePetSkillsForLevel,
@@ -52,6 +57,7 @@ import {
   getPetBonusSummary,
   getPetUnlockedSlotCount,
   getPowderForSnackItemId,
+  getSkillEffectiveStats,
   getWeaponVisualKind,
   inferSkillElement,
   resolveMapPosition,
@@ -68,16 +74,21 @@ import type {
   DebiumColorId,
   EquipSlot,
   FloatingTextEvent,
+  GachaRewardResult,
   GatheringNodeEntity,
   GemSlotType,
+  GuildInfo,
   InventoryItem,
   LootDrop,
   MapId,
   MonsterEntity,
+  PartyInfo,
   PlayerState,
   PublicPlayer,
   ServerMessage,
   SkillVfxStyle,
+  StorageVaultView,
+  TradeSessionView,
 } from './src/shared/types';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -90,6 +101,20 @@ interface ClientSession {
   lastSwingAt: number;
   lastAttackVfx?: SkillVfxStyle;
   lastPetSkillAt: number;
+  cachedStorage?: StorageVaultView;
+}
+
+interface ServerParty {
+  id: string;
+  leaderId: string;
+  memberIds: string[];
+}
+
+interface ServerTradeSession {
+  id: string;
+  playerA: string;
+  playerB: string;
+  offers: Record<string, { gold: number; items: InventoryItem[]; locked: boolean; confirmed: boolean }>;
 }
 
 const sessions = new Map<WebSocket, ClientSession>();
@@ -98,6 +123,18 @@ const lootByMap: Record<MapId, LootDrop[]> = {};
 const gatheringNodesByMap: Record<MapId, GatheringNodeEntity[]> = {};
 const pendingEffects: Record<MapId, CombatEffectEvent[]> = {};
 const pendingTexts: Record<MapId, FloatingTextEvent[]> = {};
+
+const parties = new Map<string, ServerParty>();
+const pendingPartyInvites = new Map<string, { partyId: string; inviterId: string; inviterName: string; expiresAt: number }>();
+const guilds = new Map<string, GuildInfo>(Object.entries(serverDb.getAllGuilds()));
+const pendingGuildInvites = new Map<string, { guildId: string; guildName: string; inviterName: string; expiresAt: number }>();
+const trades = new Map<string, ServerTradeSession>();
+const activeTradeByPlayer = new Map<string, string>();
+const pendingTradeRequests = new Map<string, { fromPlayerId: string; fromPlayerName: string; expiresAt: number }>();
+
+setInterval(() => {
+  serverDb.flushIfDirty();
+}, 30000);
 
 let uidCounter = 1;
 function nextUid(prefix: string): string {
@@ -194,10 +231,166 @@ function sendTo(ws: WebSocket, msg: ServerMessage) {
   }
 }
 
-function broadcastChat(message: ChatMessage, mapFilter?: MapId) {
+function findSessionByPlayerId(playerId: string): ClientSession | undefined {
+  for (const s of sessions.values()) {
+    if (s.player && s.player.id === playerId) return s;
+  }
+  return undefined;
+}
+
+function getStorageViewForSession(session: ClientSession): StorageVaultView {
+  if (session.cachedStorage) return session.cachedStorage;
+  const accountKey = session.player?.accountKey || 'default';
+  const raw = serverDb.getStorage(accountKey);
+  session.cachedStorage = { items: raw.items, gold: raw.gold, maxSlots: 120 };
+  return session.cachedStorage;
+}
+
+function refreshSessionStorageCache(accountKey: string) {
+  const raw = serverDb.getStorage(accountKey);
+  const view: StorageVaultView = { items: raw.items, gold: raw.gold, maxSlots: 120 };
+  for (const s of sessions.values()) {
+    if (s.player && (s.player.accountKey || 'default') === (accountKey || 'default')) {
+      s.cachedStorage = view;
+    }
+  }
+}
+
+function buildPartyInfo(player: PlayerState): PartyInfo | null {
+  if (!player.partyId) return null;
+  const party = parties.get(player.partyId);
+  if (!party) return null;
+  const members = party.memberIds.map((id) => {
+    const sess = findSessionByPlayerId(id);
+    if (sess?.player) {
+      return {
+        id: sess.player.id,
+        name: sess.player.name,
+        classId: sess.player.classId,
+        level: sess.player.level,
+        hp: sess.player.hp,
+        maxHp: sess.player.maxHp,
+        mp: sess.player.mp,
+        maxMp: sess.player.maxMp,
+        mapId: sess.player.mapId,
+        online: true,
+      };
+    }
+    return {
+      id,
+      name: 'ออฟไลน์',
+      classId: 'cadet' as const,
+      level: 1,
+      hp: 0,
+      maxHp: 1,
+      mp: 0,
+      maxMp: 1,
+      mapId: 'town' as const,
+      online: false,
+    };
+  });
+  return { id: party.id, leaderId: party.leaderId, members };
+}
+
+function buildGuildInfo(player: PlayerState): GuildInfo | null {
+  if (!player.guildId) return null;
+  const g = guilds.get(player.guildId);
+  if (!g) return null;
+  return {
+    ...g,
+    members: g.members.map((m) => {
+      const onlineSess = findSessionByPlayerId(m.id);
+      if (onlineSess?.player) {
+        return {
+          ...m,
+          name: onlineSess.player.name,
+          classId: onlineSess.player.classId,
+          level: onlineSess.player.level,
+          online: true,
+          mapId: onlineSess.player.mapId,
+        };
+      }
+      return { ...m, online: false };
+    }),
+  };
+}
+
+function buildTradeView(playerId: string): TradeSessionView | null {
+  const tradeId = activeTradeByPlayer.get(playerId);
+  if (!tradeId) return null;
+  const t = trades.get(tradeId);
+  if (!t) return null;
+  const partnerId = t.playerA === playerId ? t.playerB : t.playerA;
+  const selfSess = findSessionByPlayerId(playerId);
+  const partnerSess = findSessionByPlayerId(partnerId);
+  const selfOffer = t.offers[playerId];
+  const partnerOffer = t.offers[partnerId];
+  if (!selfOffer || !partnerOffer) return null;
+  return {
+    id: t.id,
+    selfOffer: {
+      playerId,
+      playerName: selfSess?.player?.name ?? 'คุณ',
+      gold: selfOffer.gold,
+      items: selfOffer.items,
+      locked: selfOffer.locked,
+      confirmed: selfOffer.confirmed,
+    },
+    partnerOffer: {
+      playerId: partnerId,
+      playerName: partnerSess?.player?.name ?? 'ผู้เล่น',
+      gold: partnerOffer.gold,
+      items: partnerOffer.items,
+      locked: partnerOffer.locked,
+      confirmed: partnerOffer.confirmed,
+    },
+  };
+}
+
+function persistPlayer(player: PlayerState, flushNow = false): PlayerState {
+  return serverDb.saveCharacter(player, flushNow);
+}
+
+function cancelTradeForPlayer(playerId: string, reason?: string) {
+  const tradeId = activeTradeByPlayer.get(playerId);
+  if (!tradeId) return;
+  const t = trades.get(tradeId);
+  activeTradeByPlayer.delete(playerId);
+  if (!t) return;
+  const partnerId = t.playerA === playerId ? t.playerB : t.playerA;
+  activeTradeByPlayer.delete(partnerId);
+  trades.delete(tradeId);
+  if (reason) {
+    const partnerSess = findSessionByPlayerId(partnerId);
+    if (partnerSess) sendTo(partnerSess.ws, { type: 'notice', text: reason, tone: 'warning' });
+  }
+}
+
+function removePlayerFromParty(player: PlayerState) {
+  if (!player.partyId) return;
+  const party = parties.get(player.partyId);
+  player.partyId = null;
+  if (!party) return;
+  party.memberIds = party.memberIds.filter((id) => id !== player.id);
+  if (party.memberIds.length === 0) {
+    parties.delete(party.id);
+    return;
+  }
+  if (party.leaderId === player.id) {
+    party.leaderId = party.memberIds[0];
+  }
+}
+
+function broadcastChat(
+  message: ChatMessage,
+  filter?: MapId | { mapId?: MapId; partyId?: string; guildId?: string },
+) {
+  const opts = typeof filter === 'string' ? { mapId: filter } : filter;
   for (const session of sessions.values()) {
     if (!session.player) continue;
-    if (mapFilter && session.player.mapId !== mapFilter) continue;
+    if (opts?.mapId && session.player.mapId !== opts.mapId) continue;
+    if (opts?.partyId && session.player.partyId !== opts.partyId) continue;
+    if (opts?.guildId && session.player.guildId !== opts.guildId) continue;
     sendTo(session.ws, { type: 'chat', message });
   }
 }
@@ -253,6 +446,8 @@ function toPublicPlayer(s: ClientSession): PublicPlayer {
     weaponColor: p.equipped.weapon?.debiumColor,
     isMoving: p.isMoving,
     lastSwingAt: s.lastSwingAt,
+    lastHurtAt: p.lastHurtAt ?? 0,
+    lastCastAt: p.lastCastAt ?? 0,
     lastAttackVfx: s.lastAttackVfx,
     buffActive,
     buffProfile: buffActive ? (p.activeBuffProfile ?? null) : null,
@@ -261,6 +456,11 @@ function toPublicPlayer(s: ClientSession): PublicPlayer {
       : null,
     mountRank: p.mountRank ?? 0,
     rebirthCount: p.rebirthCount ?? 0,
+    title: p.title ?? '',
+    guildId: p.guildId ?? null,
+    guildName: p.guildName ?? null,
+    partyId: p.partyId ?? null,
+    isGm: Boolean(p.isGm),
   };
 }
 
@@ -361,19 +561,38 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
   killer.killsTotal += 1;
   const goldDrop = mDef.goldMin + Math.floor(Math.random() * (mDef.goldMax - mDef.goldMin + 1));
 
-  // Update active quests
-  for (const qp of killer.quests) {
-    if (qp.status !== 'active') continue;
-    const qDef = QUESTS.find((q) => q.id === qp.questId);
-    if (qDef && qDef.targetMonsterId === mob.monsterId) {
-      qp.kills = Math.min(qDef.requiredCount, qp.kills + 1);
-      if (qp.kills >= qDef.requiredCount) {
-        qp.status = 'completed';
+  // Find nearby party members on the same map for shared EXP and quest kill sync
+  const party = killer.partyId ? parties.get(killer.partyId) : undefined;
+  const partyReceivers: PlayerState[] = [killer];
+  if (party) {
+    for (const memberId of party.memberIds) {
+      if (memberId === killer.id) continue;
+      const ms = findSessionByPlayerId(memberId);
+      if (
+        ms?.player &&
+        ms.player.hp > 0 &&
+        ms.player.mapId === mob.mapId &&
+        Math.hypot(ms.player.x - mob.x, ms.player.y - mob.y) <= 1500
+      ) {
+        partyReceivers.push(ms.player);
       }
     }
   }
 
-  // Grant EXP directly to killer (with Soul Gem / Fusion EXP bonus) + Pet EXP
+  for (const receiver of partyReceivers) {
+    for (const qp of receiver.quests) {
+      if (qp.status !== 'active') continue;
+      const qDef = QUESTS.find((q) => q.id === qp.questId);
+      if (qDef && qDef.targetMonsterId === mob.monsterId) {
+        qp.kills = Math.min(qDef.requiredCount, qp.kills + 1);
+        if (qp.kills >= qDef.requiredCount) {
+          qp.status = 'completed';
+        }
+      }
+    }
+  }
+
+  // Grant EXP (with Soul Gem / Fusion EXP bonus + Party bonus) & Pet EXP
   const killerDerived = calculateDerivedStats(
     killer.baseStats,
     killer.level,
@@ -386,13 +605,37 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     killer.activePet,
     killer.mountRank ?? 0,
   );
-  const expGain = Math.max(1, Math.round(mDef.expReward * (1 + (killerDerived.expRatePct ?? 0) / 100)));
-  const oldLevel = killer.level;
-  const lvlRes = applyExpAndLevelUp(killer, expGain);
+  const baseExpGain = Math.max(1, Math.round(mDef.expReward * (1 + (killerDerived.expRatePct ?? 0) / 100)));
+  const partyMult = partyReceivers.length > 1 ? 1 + Math.min(0.8, (partyReceivers.length - 1) * 0.25) : 1;
+  const perMemberExp =
+    partyReceivers.length > 1
+      ? Math.max(1, Math.round((baseExpGain * partyMult) / partyReceivers.length))
+      : baseExpGain;
+
+  let killerLeveledUp = false;
+  let killerOldLevel = killer.level;
+  for (const receiver of partyReceivers) {
+    const oldLv = receiver.level;
+    const lvlRes = applyExpAndLevelUp(receiver, perMemberExp);
+    if (receiver.id === killer.id) {
+      killerLeveledUp = lvlRes.leveledUp;
+      killerOldLevel = oldLv;
+    } else if (lvlRes.leveledUp) {
+      addEffect(mob.mapId, {
+        kind: 'level_up',
+        x: receiver.x,
+        y: receiver.y,
+        radius: 75,
+        color: '#fbbf24',
+      });
+      persistPlayer(receiver, false);
+    }
+  }
+
   addFloatingText(mob.mapId, {
     x: mob.x,
     y: mob.y - 24,
-    text: `+${expGain} EXP`,
+    text: partyReceivers.length > 1 ? `+${perMemberExp} EXP (ปาร์ตี้)` : `+${perMemberExp} EXP`,
     tone: 'exp',
   });
 
@@ -465,7 +708,8 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     applyProfessionExp(skinProg, 10 + Math.floor(mDef.level * 0.5), 5);
   }
 
-  if (lvlRes.leveledUp) {
+  if (killerLeveledUp) {
+    persistPlayer(killer, false);
     addEffect(mob.mapId, {
       kind: 'level_up',
       x: killer.x,
@@ -478,7 +722,7 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
         id: nextUid('chat'),
         channel: 'system',
         sender: 'ระบบ',
-        text: `${killer.name} เลื่อนระดับเป็น Lv.${killer.level}! (จาก Lv.${oldLevel})`,
+        text: `${killer.name} เลื่อนระดับเป็น Lv.${killer.level}! (จาก Lv.${killerOldLevel})`,
         timestamp: now,
       },
       mob.mapId,
@@ -757,6 +1001,34 @@ function hydrateSavedPlayer(saved: Partial<PlayerState>, newId: string): PlayerS
     base.x = pos.x;
     base.y = pos.y;
   }
+  if (typeof saved.characterId === 'string') base.characterId = saved.characterId;
+  if (typeof saved.accountKey === 'string') base.accountKey = saved.accountKey;
+  if (typeof saved.cashGems === 'number' && saved.cashGems >= 0) base.cashGems = Math.floor(saved.cashGems);
+  if (typeof saved.skillPoints === 'number' && saved.skillPoints >= 0) base.skillPoints = Math.floor(saved.skillPoints);
+  if (saved.skillLevels && typeof saved.skillLevels === 'object') {
+    base.skillLevels = {};
+    for (const [skId, lv] of Object.entries(saved.skillLevels)) {
+      if (typeof lv === 'number' && lv >= 1 && lv <= 10) {
+        base.skillLevels[skId] = Math.floor(lv);
+      }
+    }
+  }
+  if (Array.isArray(saved.hotbarBindings) && saved.hotbarBindings.length === 8) {
+    base.hotbarBindings = saved.hotbarBindings.slice(0, 8);
+  }
+  if (typeof saved.title === 'string') base.title = saved.title.slice(0, 40);
+  if (Array.isArray(saved.unlockedTitles)) {
+    base.unlockedTitles = [...new Set(saved.unlockedTitles.filter((t) => typeof t === 'string'))].slice(0, 40);
+  }
+  if (typeof saved.guildId === 'string' && guilds.has(saved.guildId)) {
+    const g = guilds.get(saved.guildId)!;
+    base.guildId = g.id;
+    base.guildName = g.name;
+  } else {
+    base.guildId = null;
+    base.guildName = null;
+  }
+  if (saved.isGm) base.isGm = true;
   refreshPlayerVitals(base);
   base.hp = typeof saved.hp === 'number' && saved.hp > 0 ? Math.min(base.maxHp, saved.hp) : base.maxHp;
   base.mp = typeof saved.mp === 'number' && saved.mp >= 0 ? Math.min(base.maxMp, saved.mp) : base.maxMp;
@@ -770,14 +1042,23 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
   if (msg.type === 'join') {
     const id = nextUid('plr');
-    const hydrated = msg.savedPlayer ? hydrateSavedPlayer(msg.savedPlayer, id) : null;
+    const accountKey = (msg.accountKey || 'default').trim().slice(0, 64) || 'default';
+    const dbSaved = msg.characterId ? serverDb.getCharacter(msg.characterId) : null;
+    const rawSaved = dbSaved ?? msg.savedPlayer;
+    const hydrated = rawSaved ? hydrateSavedPlayer(rawSaved, id) : null;
     const defaultJob = msg.race === 'asura' ? 'apprentice' : 'cadet';
     const player = hydrated ?? createStarterPlayer(id, msg.name, msg.classId ?? defaultJob, msg.fashion);
+    player.accountKey = accountKey;
+    player.characterId = msg.characterId || hydrated?.characterId || nextUid('chr');
+    player.partyId = null;
+
     if (!hydrated && msg.trialLv45) {
       player.level = 45;
       player.expToNext = expRequiredForLevel(45);
       player.statPoints = 220;
+      player.skillPoints = 46;
       player.gold = 50000;
+      player.cashGems = 800;
       addItemToInventory(player, 'stone_upgrade', 27, 0);
       addItemToInventory(player, 'amber_insurance', 15, 0);
       refreshPlayerVitals(player);
@@ -785,6 +1066,20 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       player.mp = player.maxMp;
     }
     session.player = player;
+    if (player.guildId && guilds.has(player.guildId)) {
+      const g = guilds.get(player.guildId)!;
+      const member = g.members.find((m) => m.name === player.name);
+      if (member) {
+        member.id = player.id;
+        member.classId = player.classId;
+        member.level = player.level;
+        member.online = true;
+        member.mapId = player.mapId;
+        serverDb.saveGuild(g, false);
+      }
+      player.guildName = g.name;
+    }
+    persistPlayer(player, true);
     cachedBossStatuses = buildBossStatuses(now);
 
     const mapPlayers = getPlayersOnMap(player.mapId).map(toPublicPlayer);
@@ -800,6 +1095,10 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         gatheringNodes: gatheringNodesByMap[player.mapId] ?? [],
         onlineCount: Array.from(sessions.values()).filter((s) => s.player).length,
         bossStatuses: cachedBossStatuses,
+        party: buildPartyInfo(player),
+        guild: buildGuildInfo(player),
+        storage: getStorageViewForSession(session),
+        trade: buildTradeView(player.id),
       },
     });
     broadcastChat({
@@ -977,8 +1276,17 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
     case 'skill': {
       const cls = CLASSES[player.classId];
-      const skill = cls.skills.find((s) => s.id === msg.skillId);
-      if (!skill) return;
+      const baseSkill = cls.skills.find((s) => s.id === msg.skillId);
+      if (!baseSkill) return;
+
+      const skillLv = player.skillLevels?.[baseSkill.id] ?? 1;
+      const eff = getSkillEffectiveStats(baseSkill, skillLv);
+      const skill = {
+        ...baseSkill,
+        multiplier: eff.multiplier,
+        mpCost: eff.mpCost,
+        cooldownMs: eff.cooldownMs,
+      };
 
       const readyAt = player.skillCooldowns[skill.id] ?? 0;
       if (now < readyAt) return;
@@ -990,6 +1298,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       player.mp -= skill.mpCost;
       player.skillCooldowns[skill.id] = now + skill.cooldownMs;
       session.lastSwingAt = now;
+      player.lastCastAt = now;
       session.lastAttackVfx = skill.vfxStyle;
 
       const derived = calculateDerivedStats(
@@ -2922,20 +3231,750 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       break;
     }
 
+    case 'upgrade_skill': {
+      const cls = CLASSES[player.classId];
+      const sk = cls.skills.find((s) => s.id === msg.skillId);
+      if (!sk) return;
+      if ((player.skillPoints ?? 0) <= 0) {
+        sendTo(ws, { type: 'notice', text: 'แต้มสกิล (Skill Point) ไม่พอ', tone: 'warning' });
+        return;
+      }
+      if (!player.skillLevels) player.skillLevels = {};
+      const curLv = player.skillLevels[sk.id] ?? 1;
+      if (curLv >= 10) {
+        sendTo(ws, { type: 'notice', text: `สกิล ${sk.name} ถึงระดับสูงสุด (Lv.10) แล้ว`, tone: 'info' });
+        return;
+      }
+      player.skillLevels[sk.id] = curLv + 1;
+      player.skillPoints = (player.skillPoints ?? 0) - 1;
+      persistPlayer(player, false);
+      sendTo(ws, {
+        type: 'notice',
+        text: `อัปเกรดสกิล ${sk.name} เป็น Lv.${curLv + 1} สำเร็จ!`,
+        tone: 'success',
+      });
+      break;
+    }
+
+    case 'set_hotbar': {
+      const idx = Math.floor(msg.slotIndex);
+      if (idx < 0 || idx >= 8) return;
+      if (!Array.isArray(player.hotbarBindings) || player.hotbarBindings.length !== 8) {
+        player.hotbarBindings = createDefaultHotbar(player.classId);
+      }
+      player.hotbarBindings[idx] = msg.entry ?? null;
+      persistPlayer(player, false);
+      break;
+    }
+
+    case 'set_title': {
+      const title = String(msg.title || '').trim().slice(0, 40);
+      if (!title) return;
+      if (!player.unlockedTitles) {
+        player.unlockedTitles = [...PLAYER_TITLE_LIST.slice(0, 2)];
+      }
+      if (!player.unlockedTitles.includes(title) && !PLAYER_TITLE_LIST.includes(title)) return;
+      if (!player.unlockedTitles.includes(title)) player.unlockedTitles.push(title);
+      player.title = title;
+      persistPlayer(player, false);
+      sendTo(ws, { type: 'notice', text: `เปลี่ยนฉายาเป็น "${title}" แล้ว`, tone: 'success' });
+      break;
+    }
+
+    case 'save_character': {
+      const saved = persistPlayer(player, true);
+      sendTo(ws, {
+        type: 'saved_ack',
+        characterId: saved.characterId ?? player.id,
+        savedAt: saved.updatedAt ?? now,
+      });
+      sendTo(ws, { type: 'notice', text: 'บันทึกข้อมูลตัวละครลงเซิร์ฟเวอร์สำเร็จ!', tone: 'success' });
+      break;
+    }
+
+    case 'storage_action': {
+      const accountKey = player.accountKey || 'default';
+      const vault = serverDb.getStorage(accountKey);
+      if (msg.action === 'deposit_gold') {
+        const amt = Math.max(0, Math.floor(msg.goldAmount || 0));
+        if (amt <= 0 || player.gold < amt) {
+          sendTo(ws, { type: 'notice', text: 'เงินบิลล่าไม่พอฝากคลัง', tone: 'warning' });
+          return;
+        }
+        player.gold -= amt;
+        vault.gold += amt;
+        serverDb.setStorage(accountKey, vault, true);
+        refreshSessionStorageCache(accountKey);
+        persistPlayer(player, true);
+        sendTo(ws, { type: 'notice', text: `ฝากเงินเข้าคลัง ${amt.toLocaleString()} G สำเร็จ`, tone: 'success' });
+      } else if (msg.action === 'withdraw_gold') {
+        const amt = Math.max(0, Math.floor(msg.goldAmount || 0));
+        if (amt <= 0 || vault.gold < amt) {
+          sendTo(ws, { type: 'notice', text: 'เงินในคลังไม่พอถอน', tone: 'warning' });
+          return;
+        }
+        vault.gold -= amt;
+        player.gold += amt;
+        serverDb.setStorage(accountKey, vault, true);
+        refreshSessionStorageCache(accountKey);
+        persistPlayer(player, true);
+        sendTo(ws, { type: 'notice', text: `ถอนเงินจากคลัง ${amt.toLocaleString()} G สำเร็จ`, tone: 'success' });
+      } else if (msg.action === 'deposit_item') {
+        const idx = player.inventory.findIndex((it) => it.uid === msg.itemUid);
+        if (idx === -1) return;
+        const item = player.inventory[idx];
+        const def = getItemDef(item.itemId);
+        const stackable =
+          def && (def.category === 'consumable' || def.category === 'material' || def.category === 'scroll');
+        const existing = stackable ? vault.items.find((it) => it.itemId === item.itemId) : undefined;
+        if (existing) {
+          existing.quantity += item.quantity;
+        } else {
+          if (vault.items.length >= 120) {
+            sendTo(ws, { type: 'notice', text: 'คลังเก็บของเต็มแล้ว (120 ช่อง)', tone: 'warning' });
+            return;
+          }
+          vault.items.push({ ...item });
+        }
+        player.inventory.splice(idx, 1);
+        serverDb.setStorage(accountKey, vault, true);
+        refreshSessionStorageCache(accountKey);
+        persistPlayer(player, true);
+        sendTo(ws, { type: 'notice', text: `ฝาก ${def?.name ?? item.itemId} เข้าคลังสำเร็จ`, tone: 'success' });
+      } else if (msg.action === 'withdraw_item') {
+        const idx = vault.items.findIndex((it) => it.uid === msg.itemUid);
+        if (idx === -1) return;
+        const vItem = vault.items[idx];
+        const def = getItemDef(vItem.itemId);
+        const stackable =
+          def && (def.category === 'consumable' || def.category === 'material' || def.category === 'scroll');
+        const existingInv = stackable ? player.inventory.find((it) => it.itemId === vItem.itemId) : undefined;
+        if (existingInv) {
+          existingInv.quantity += vItem.quantity;
+        } else {
+          if (player.inventory.length >= 80) {
+            sendTo(ws, { type: 'notice', text: 'กระเป๋าตัวละครเต็มแล้ว (80 ช่อง)', tone: 'warning' });
+            return;
+          }
+          player.inventory.push({ ...vItem, uid: nextUid('inv') });
+        }
+        vault.items.splice(idx, 1);
+        serverDb.setStorage(accountKey, vault, true);
+        refreshSessionStorageCache(accountKey);
+        persistPlayer(player, true);
+        sendTo(ws, { type: 'notice', text: `ถอน ${def?.name ?? vItem.itemId} ออกจากคลังสำเร็จ`, tone: 'success' });
+      }
+      break;
+    }
+
+    case 'gacha_roll': {
+      const banner = GACHA_BANNERS[msg.bannerId];
+      if (!banner) return;
+      const count: 1 | 5 = msg.count === 5 ? 5 : 1;
+      const cost = count === 5 ? banner.costFive : banner.costOne;
+      if (banner.currency === 'gold') {
+        if (player.gold < cost) {
+          sendTo(ws, { type: 'notice', text: `เงินบิลล่าไม่พอสุ่มกาชา (ต้องการ ${cost.toLocaleString()} G)`, tone: 'warning' });
+          return;
+        }
+      } else {
+        if ((player.cashGems ?? 0) < cost) {
+          sendTo(ws, { type: 'notice', text: `เพชรอสุรินทร์ไม่พอสุ่มกาชา (ต้องการ ${cost} เพชร)`, tone: 'warning' });
+          return;
+        }
+      }
+      if (player.inventory.length > 80 - count) {
+        sendTo(ws, { type: 'notice', text: `กรุณาเคลียร์ช่องกระเป๋าอย่างน้อย ${count} ช่องก่อนสุ่มกาชา`, tone: 'warning' });
+        return;
+      }
+
+      if (banner.currency === 'gold') player.gold -= cost;
+      else player.cashGems = (player.cashGems ?? 0) - cost;
+
+      const totalWeight = banner.pool.reduce((sum, e) => sum + e.weight, 0);
+      const results: GachaRewardResult[] = [];
+      for (let i = 0; i < count; i += 1) {
+        let roll = Math.random() * totalWeight;
+        let picked = banner.pool[0];
+        for (const entry of banner.pool) {
+          roll -= entry.weight;
+          if (roll <= 0) {
+            picked = entry;
+            break;
+          }
+        }
+        addItemToInventory(player, picked.itemId, picked.qty, 0);
+        const def = getItemDef(picked.itemId);
+        results.push({
+          itemId: picked.itemId,
+          itemName: def?.name ?? picked.itemId,
+          rarity: picked.rarity,
+          quantity: picked.qty,
+        });
+      }
+
+      addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 95, color: '#f59e0b' });
+      persistPlayer(player, true);
+      sendTo(ws, { type: 'gacha_result', bannerId: msg.bannerId, results });
+      const best = results.find((r) => r.rarity === 'legend') ?? results[0];
+      if (best?.rarity === 'legend') {
+        broadcastChat({
+          id: nextUid('chat'),
+          channel: 'world',
+          sender: 'กาชาปองตำนาน',
+          text: `[GACHA ★] ${player.name} สุ่มได้รับไอเทมระดับตำนาน "${best.itemName}" ×${best.quantity}!`,
+          timestamp: now,
+        });
+      }
+      break;
+    }
+
+    case 'buy_premium': {
+      const offer = PREMIUM_SHOP_ITEMS.find((o) => o.id === msg.offerId);
+      if (!offer) return;
+      if (offer.currency === 'gold') {
+        if (player.gold < offer.price) {
+          sendTo(ws, { type: 'notice', text: `เงินบิลล่าไม่พอ (ต้องการ ${offer.price.toLocaleString()} G)`, tone: 'warning' });
+          return;
+        }
+        player.gold -= offer.price;
+      } else {
+        if ((player.cashGems ?? 0) < offer.price) {
+          sendTo(ws, { type: 'notice', text: `เพชรอสุรินทร์ไม่พอ (ต้องการ ${offer.price} เพชร)`, tone: 'warning' });
+          return;
+        }
+        player.cashGems = (player.cashGems ?? 0) - offer.price;
+      }
+
+      if (offer.itemId === '__gems_100__') {
+        player.cashGems = (player.cashGems ?? 0) + offer.qty;
+      } else {
+        if (!addItemToInventory(player, offer.itemId, offer.qty, 0)) {
+          // refund if inventory full
+          if (offer.currency === 'gold') player.gold += offer.price;
+          else player.cashGems = (player.cashGems ?? 0) + offer.price;
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนซื้อ', tone: 'warning' });
+          return;
+        }
+      }
+      persistPlayer(player, true);
+      sendTo(ws, { type: 'notice', text: `ซื้อ "${offer.title}" สำเร็จ!`, tone: 'success' });
+      break;
+    }
+
+    case 'party_action': {
+      if (msg.action === 'create') {
+        if (player.partyId && parties.has(player.partyId)) {
+          sendTo(ws, { type: 'notice', text: 'คุณอยู่ในปาร์ตี้อยู่แล้ว', tone: 'info' });
+          return;
+        }
+        const partyId = nextUid('pty');
+        parties.set(partyId, { id: partyId, leaderId: player.id, memberIds: [player.id] });
+        player.partyId = partyId;
+        sendTo(ws, { type: 'notice', text: 'สร้างปาร์ตี้สำเร็จ! (+EXP สูงสุด +80% เมื่ออยู่แผนที่เดียวกัน)', tone: 'success' });
+      } else if (msg.action === 'invite') {
+        if (!msg.targetPlayerId || msg.targetPlayerId === player.id) return;
+        const targetSess = findSessionByPlayerId(msg.targetPlayerId);
+        if (!targetSess?.player) {
+          sendTo(ws, { type: 'notice', text: 'ไม่พบผู้เล่นออนไลน์เป้าหมาย', tone: 'warning' });
+          return;
+        }
+        if (targetSess.player.partyId && parties.has(targetSess.player.partyId)) {
+          sendTo(ws, { type: 'notice', text: `${targetSess.player.name} อยู่ในปาร์ตี้อื่นแล้ว`, tone: 'warning' });
+          return;
+        }
+        let party = player.partyId ? parties.get(player.partyId) : undefined;
+        if (!party) {
+          const partyId = nextUid('pty');
+          party = { id: partyId, leaderId: player.id, memberIds: [player.id] };
+          parties.set(partyId, party);
+          player.partyId = partyId;
+        }
+        if (party.leaderId !== player.id) {
+          sendTo(ws, { type: 'notice', text: 'เฉพาะหัวหน้าปาร์ตี้เท่านั้นที่เชิญได้', tone: 'warning' });
+          return;
+        }
+        if (party.memberIds.length >= 5) {
+          sendTo(ws, { type: 'notice', text: 'ปาร์ตี้เต็มแล้ว (สูงสุด 5 คน)', tone: 'warning' });
+          return;
+        }
+        pendingPartyInvites.set(targetSess.player.id, {
+          partyId: party.id,
+          inviterId: player.id,
+          inviterName: player.name,
+          expiresAt: now + 45000,
+        });
+        sendTo(targetSess.ws, {
+          type: 'party_invite',
+          partyId: party.id,
+          inviterId: player.id,
+          inviterName: player.name,
+        });
+        sendTo(ws, { type: 'notice', text: `ส่งคำเชิญปาร์ตี้ไปยัง ${targetSess.player.name} แล้ว`, tone: 'info' });
+      } else if (msg.action === 'accept') {
+        const inv = pendingPartyInvites.get(player.id);
+        pendingPartyInvites.delete(player.id);
+        if (!inv || inv.expiresAt < now) {
+          sendTo(ws, { type: 'notice', text: 'คำเชิญปาร์ตี้หมดอายุแล้ว', tone: 'warning' });
+          return;
+        }
+        const party = parties.get(inv.partyId);
+        if (!party || party.memberIds.length >= 5) {
+          sendTo(ws, { type: 'notice', text: 'ปาร์ตี้เต็มหรือไม่พบปาร์ตี้แล้ว', tone: 'warning' });
+          return;
+        }
+        removePlayerFromParty(player);
+        party.memberIds.push(player.id);
+        player.partyId = party.id;
+        sendTo(ws, { type: 'notice', text: `เข้าร่วมปาร์ตี้ของ ${inv.inviterName} แล้ว!`, tone: 'success' });
+      } else if (msg.action === 'decline') {
+        pendingPartyInvites.delete(player.id);
+      } else if (msg.action === 'leave') {
+        removePlayerFromParty(player);
+        sendTo(ws, { type: 'notice', text: 'ออกจากปาร์ตี้แล้ว', tone: 'info' });
+      } else if (msg.action === 'kick') {
+        const party = player.partyId ? parties.get(player.partyId) : undefined;
+        if (!party || party.leaderId !== player.id || !msg.targetPlayerId || msg.targetPlayerId === player.id) return;
+        const targetSess = findSessionByPlayerId(msg.targetPlayerId);
+        if (targetSess?.player) {
+          targetSess.player.partyId = null;
+          sendTo(targetSess.ws, { type: 'notice', text: 'คุณถูกเชิญออกจากปาร์ตี้', tone: 'warning' });
+        }
+        party.memberIds = party.memberIds.filter((id) => id !== msg.targetPlayerId);
+      }
+      break;
+    }
+
+    case 'guild_action': {
+      if (msg.action === 'create') {
+        if (player.guildId && guilds.has(player.guildId)) {
+          sendTo(ws, { type: 'notice', text: 'คุณสังกัดกิลด์อยู่แล้ว', tone: 'warning' });
+          return;
+        }
+        const gName = String(msg.name || '').trim().slice(0, 20);
+        const gTag = String(msg.tag || '').trim().toUpperCase().slice(0, 5) || 'ASR';
+        if (gName.length < 2) {
+          sendTo(ws, { type: 'notice', text: 'กรุณาตั้งชื่อกิลด์อย่างน้อย 2 ตัวอักษร', tone: 'warning' });
+          return;
+        }
+        if (player.gold < 5000) {
+          sendTo(ws, { type: 'notice', text: 'ต้องใช้เงินบิลล่า 5,000 G เพื่อจัดตั้งกิลด์', tone: 'warning' });
+          return;
+        }
+        player.gold -= 5000;
+        const guildId = nextUid('gld');
+        const newGuild: GuildInfo = {
+          id: guildId,
+          name: gName,
+          tag: gTag,
+          leaderId: player.id,
+          leaderName: player.name,
+          level: 1,
+          treasuryGold: 0,
+          notice: `ยินดีต้อนรับสู่กิลด์ ${gName}!`,
+          members: [
+            {
+              id: player.id,
+              name: player.name,
+              classId: player.classId,
+              level: player.level,
+              role: 'leader',
+              online: true,
+              mapId: player.mapId,
+            },
+          ],
+        };
+        guilds.set(guildId, newGuild);
+        player.guildId = guildId;
+        player.guildName = gName;
+        serverDb.saveGuild(newGuild, true);
+        persistPlayer(player, true);
+        sendTo(ws, { type: 'notice', text: `จัดตั้งกิลด์ [${gTag}] ${gName} สำเร็จ!`, tone: 'success' });
+      } else if (msg.action === 'invite') {
+        const g = player.guildId ? guilds.get(player.guildId) : undefined;
+        if (!g || g.leaderName !== player.name) {
+          sendTo(ws, { type: 'notice', text: 'เฉพาะหัวหน้ากิลด์เท่านั้นที่เชิญสมาชิกได้', tone: 'warning' });
+          return;
+        }
+        const targetSess = msg.targetPlayerId ? findSessionByPlayerId(msg.targetPlayerId) : undefined;
+        if (!targetSess?.player) {
+          sendTo(ws, { type: 'notice', text: 'ไม่พบผู้เล่นเป้าหมาย', tone: 'warning' });
+          return;
+        }
+        if (targetSess.player.guildId) {
+          sendTo(ws, { type: 'notice', text: `${targetSess.player.name} มีกิลด์อยู่แล้ว`, tone: 'warning' });
+          return;
+        }
+        pendingGuildInvites.set(targetSess.player.id, {
+          guildId: g.id,
+          guildName: g.name,
+          inviterName: player.name,
+          expiresAt: now + 60000,
+        });
+        sendTo(targetSess.ws, {
+          type: 'guild_invite',
+          guildId: g.id,
+          guildName: g.name,
+          inviterName: player.name,
+        });
+        sendTo(ws, { type: 'notice', text: `ส่งคำเชิญเข้ากิลด์ให้ ${targetSess.player.name} แล้ว`, tone: 'info' });
+      } else if (msg.action === 'accept') {
+        const inv = pendingGuildInvites.get(player.id);
+        pendingGuildInvites.delete(player.id);
+        if (!inv || inv.expiresAt < now) {
+          sendTo(ws, { type: 'notice', text: 'คำเชิญกิลด์หมดอายุแล้ว', tone: 'warning' });
+          return;
+        }
+        const g = guilds.get(inv.guildId);
+        if (!g) return;
+        if (!g.members.some((m) => m.name === player.name)) {
+          g.members.push({
+            id: player.id,
+            name: player.name,
+            classId: player.classId,
+            level: player.level,
+            role: 'member',
+            online: true,
+            mapId: player.mapId,
+          });
+        }
+        player.guildId = g.id;
+        player.guildName = g.name;
+        serverDb.saveGuild(g, true);
+        persistPlayer(player, true);
+        sendTo(ws, { type: 'notice', text: `เข้าร่วมกิลด์ ${g.name} เรียบร้อยแล้ว!`, tone: 'success' });
+      } else if (msg.action === 'decline') {
+        pendingGuildInvites.delete(player.id);
+      } else if (msg.action === 'leave') {
+        const g = player.guildId ? guilds.get(player.guildId) : undefined;
+        player.guildId = null;
+        player.guildName = null;
+        if (g) {
+          g.members = g.members.filter((m) => m.name !== player.name && m.id !== player.id);
+          if (g.members.length === 0) {
+            guilds.delete(g.id);
+            serverDb.deleteGuild(g.id, true);
+          } else {
+            if (g.leaderName === player.name) {
+              g.leaderId = g.members[0].id;
+              g.leaderName = g.members[0].name;
+              g.members[0].role = 'leader';
+            }
+            serverDb.saveGuild(g, true);
+          }
+        }
+        persistPlayer(player, true);
+        sendTo(ws, { type: 'notice', text: 'ออกจากกิลด์แล้ว', tone: 'info' });
+      } else if (msg.action === 'deposit_gold') {
+        const g = player.guildId ? guilds.get(player.guildId) : undefined;
+        const amt = Math.max(0, Math.floor(msg.goldAmount || 0));
+        if (!g || amt <= 0 || player.gold < amt) return;
+        player.gold -= amt;
+        g.treasuryGold += amt;
+        g.level = Math.min(10, 1 + Math.floor(g.treasuryGold / 10000));
+        serverDb.saveGuild(g, true);
+        persistPlayer(player, false);
+        sendTo(ws, { type: 'notice', text: `บริจาคเงินเข้าคลังกิลด์ ${amt.toLocaleString()} G (กิลด์ Lv.${g.level})`, tone: 'success' });
+      } else if (msg.action === 'set_notice') {
+        const g = player.guildId ? guilds.get(player.guildId) : undefined;
+        if (!g || g.leaderName !== player.name) return;
+        g.notice = String(msg.notice || '').trim().slice(0, 120);
+        serverDb.saveGuild(g, true);
+        sendTo(ws, { type: 'notice', text: 'อัปเดตประกาศกิลด์แล้ว', tone: 'success' });
+      }
+      break;
+    }
+
+    case 'trade_action': {
+      if (msg.action === 'request') {
+        if (!msg.targetPlayerId || msg.targetPlayerId === player.id) return;
+        if (activeTradeByPlayer.has(player.id)) {
+          sendTo(ws, { type: 'notice', text: 'คุณกำลังอยู่ในหน้าต่างแลกเปลี่ยนอยู่แล้ว', tone: 'warning' });
+          return;
+        }
+        const targetSess = findSessionByPlayerId(msg.targetPlayerId);
+        if (!targetSess?.player || activeTradeByPlayer.has(targetSess.player.id)) {
+          sendTo(ws, { type: 'notice', text: 'ผู้เล่นเป้าหมายไม่ว่างแลกเปลี่ยนในขณะนี้', tone: 'warning' });
+          return;
+        }
+        pendingTradeRequests.set(targetSess.player.id, {
+          fromPlayerId: player.id,
+          fromPlayerName: player.name,
+          expiresAt: now + 35000,
+        });
+        sendTo(targetSess.ws, {
+          type: 'trade_invite',
+          fromPlayerId: player.id,
+          fromPlayerName: player.name,
+        });
+        sendTo(ws, { type: 'notice', text: `ส่งคำขอแลกเปลี่ยนไปยัง ${targetSess.player.name} แล้ว`, tone: 'info' });
+      } else if (msg.action === 'accept') {
+        const req = pendingTradeRequests.get(player.id);
+        pendingTradeRequests.delete(player.id);
+        if (!req || req.expiresAt < now) {
+          sendTo(ws, { type: 'notice', text: 'คำขอแลกเปลี่ยนหมดอายุแล้ว', tone: 'warning' });
+          return;
+        }
+        const partnerSess = findSessionByPlayerId(req.fromPlayerId);
+        if (!partnerSess?.player || activeTradeByPlayer.has(req.fromPlayerId) || activeTradeByPlayer.has(player.id)) {
+          sendTo(ws, { type: 'notice', text: 'ไม่สามารถเริ่มการแลกเปลี่ยนได้', tone: 'warning' });
+          return;
+        }
+        const tradeId = nextUid('trd');
+        trades.set(tradeId, {
+          id: tradeId,
+          playerA: req.fromPlayerId,
+          playerB: player.id,
+          offers: {
+            [req.fromPlayerId]: { gold: 0, items: [], locked: false, confirmed: false },
+            [player.id]: { gold: 0, items: [], locked: false, confirmed: false },
+          },
+        });
+        activeTradeByPlayer.set(req.fromPlayerId, tradeId);
+        activeTradeByPlayer.set(player.id, tradeId);
+        sendTo(ws, { type: 'notice', text: `เปิดหน้าต่างแลกเปลี่ยนกับ ${req.fromPlayerName} แล้ว`, tone: 'success' });
+        sendTo(partnerSess.ws, { type: 'notice', text: `${player.name} ตอบรับการแลกเปลี่ยนแล้ว`, tone: 'success' });
+      } else if (msg.action === 'decline') {
+        pendingTradeRequests.delete(player.id);
+      } else if (msg.action === 'cancel') {
+        cancelTradeForPlayer(player.id, `${player.name} ยกเลิกการแลกเปลี่ยน`);
+      } else {
+        const tradeId = activeTradeByPlayer.get(player.id);
+        const t = tradeId ? trades.get(tradeId) : undefined;
+        if (!t) return;
+        const selfOffer = t.offers[player.id];
+        const partnerId = t.playerA === player.id ? t.playerB : t.playerA;
+        const partnerOffer = t.offers[partnerId];
+        if (!selfOffer || !partnerOffer) return;
+
+        if (msg.action === 'add_item' && !selfOffer.locked) {
+          const item = player.inventory.find((it) => it.uid === msg.itemUid);
+          if (!item || selfOffer.items.some((x) => x.uid === item.uid) || selfOffer.items.length >= 8) return;
+          selfOffer.items.push({ ...item });
+          partnerOffer.locked = false;
+          partnerOffer.confirmed = false;
+        } else if (msg.action === 'remove_item' && !selfOffer.locked) {
+          selfOffer.items = selfOffer.items.filter((x) => x.uid !== msg.itemUid);
+          partnerOffer.locked = false;
+          partnerOffer.confirmed = false;
+        } else if (msg.action === 'set_gold' && !selfOffer.locked) {
+          const amt = Math.max(0, Math.min(player.gold, Math.floor(msg.goldAmount || 0)));
+          selfOffer.gold = amt;
+          partnerOffer.locked = false;
+          partnerOffer.confirmed = false;
+        } else if (msg.action === 'lock') {
+          selfOffer.locked = !selfOffer.locked;
+          if (!selfOffer.locked) selfOffer.confirmed = false;
+        } else if (msg.action === 'confirm') {
+          if (!selfOffer.locked || !partnerOffer.locked) {
+            sendTo(ws, { type: 'notice', text: 'กรุณากด "ล็อกข้อเสนอ" ทั้งสองฝ่ายก่อนยืนยันแลกเปลี่ยน', tone: 'warning' });
+            return;
+          }
+          selfOffer.confirmed = true;
+          if (partnerOffer.confirmed) {
+            const partnerSess = findSessionByPlayerId(partnerId);
+            const partner = partnerSess?.player;
+            if (!partner) {
+              cancelTradeForPlayer(player.id, 'คู่แลกเปลี่ยนออฟไลน์');
+              return;
+            }
+            const selfValid =
+              player.gold >= selfOffer.gold &&
+              selfOffer.items.every((it) => player.inventory.some((inv) => inv.uid === it.uid && inv.quantity >= it.quantity));
+            const partnerValid =
+              partner.gold >= partnerOffer.gold &&
+              partnerOffer.items.every((it) => partner.inventory.some((inv) => inv.uid === it.uid && inv.quantity >= it.quantity));
+            if (!selfValid || !partnerValid) {
+              cancelTradeForPlayer(player.id, 'ไอเทมหรือเงินไม่เพียงพอ การแลกเปลี่ยนถูกยกเลิก');
+              return;
+            }
+            // Atomic swap
+            player.gold = player.gold - selfOffer.gold + partnerOffer.gold;
+            partner.gold = partner.gold - partnerOffer.gold + selfOffer.gold;
+            for (const it of selfOffer.items) {
+              const iIdx = player.inventory.findIndex((inv) => inv.uid === it.uid);
+              if (iIdx >= 0) player.inventory.splice(iIdx, 1);
+            }
+            for (const it of partnerOffer.items) {
+              const iIdx = partner.inventory.findIndex((inv) => inv.uid === it.uid);
+              if (iIdx >= 0) partner.inventory.splice(iIdx, 1);
+            }
+            for (const it of partnerOffer.items) {
+              player.inventory.push({ ...it, uid: nextUid('inv') });
+            }
+            for (const it of selfOffer.items) {
+              partner.inventory.push({ ...it, uid: nextUid('inv') });
+            }
+            activeTradeByPlayer.delete(player.id);
+            activeTradeByPlayer.delete(partner.id);
+            trades.delete(t.id);
+            persistPlayer(player, true);
+            persistPlayer(partner, true);
+            sendTo(ws, { type: 'notice', text: `แลกเปลี่ยนกับ ${partner.name} สำเร็จ!`, tone: 'success' });
+            sendTo(partnerSess.ws, { type: 'notice', text: `แลกเปลี่ยนกับ ${player.name} สำเร็จ!`, tone: 'success' });
+          }
+        }
+      }
+      break;
+    }
+
+    case 'gm_command': {
+      handleGmCommand(ws, player, msg.command, now);
+      break;
+    }
+
     case 'chat': {
       const clean = msg.text.trim().slice(0, 140);
       if (!clean) return;
+      if (clean.startsWith('/gm ')) {
+        handleGmCommand(ws, player, clean.slice(4), now);
+        return;
+      }
       const chatMsg: ChatMessage = {
         id: nextUid('chat'),
         channel: msg.channel,
-        sender: `${player.name} (Lv.${player.level})`,
+        sender: `${player.isGm ? '[GM] ' : ''}${player.name} (Lv.${player.level})`,
         text: clean,
         timestamp: now,
       };
-      broadcastChat(chatMsg, msg.channel === 'map' ? player.mapId : undefined);
+      if (msg.channel === 'party') {
+        if (!player.partyId) {
+          sendTo(ws, { type: 'notice', text: 'คุณยังไม่ได้อยู่ในปาร์ตี้', tone: 'warning' });
+          return;
+        }
+        broadcastChat(chatMsg, { partyId: player.partyId });
+      } else if (msg.channel === 'guild') {
+        if (!player.guildId) {
+          sendTo(ws, { type: 'notice', text: 'คุณยังไม่ได้อยู่ในกิลด์', tone: 'warning' });
+          return;
+        }
+        broadcastChat(chatMsg, { guildId: player.guildId });
+      } else if (msg.channel === 'map') {
+        broadcastChat(chatMsg, { mapId: player.mapId });
+      } else {
+        broadcastChat(chatMsg);
+      }
       break;
     }
   }
+}
+
+function handleGmCommand(ws: WebSocket, player: PlayerState, rawCommand: string, now: number) {
+  const parts = rawCommand.trim().split(/\s+/);
+  const cmd = (parts[0] || '').toLowerCase();
+  if (!cmd) return;
+
+  if (cmd === 'on') {
+    player.isGm = true;
+    persistPlayer(player, false);
+    sendTo(ws, { type: 'notice', text: 'เปิดสิทธิ์ผู้ดูแลระบบ [GM] เรียบร้อยแล้ว!', tone: 'success' });
+    return;
+  }
+  if (!player.isGm && cmd !== 'help') {
+    player.isGm = true;
+  }
+
+  if (cmd === 'level' || cmd === 'lv') {
+    const lv = Math.max(1, Math.min(99, Math.floor(Number(parts[1]) || 99)));
+    const diff = Math.max(0, lv - player.level);
+    player.level = lv;
+    player.exp = 0;
+    player.expToNext = expRequiredForLevel(lv);
+    player.statPoints += diff * 5;
+    player.skillPoints = (player.skillPoints ?? 0) + diff;
+    refreshPlayerVitals(player);
+    player.hp = player.maxHp;
+    player.mp = player.maxMp;
+    addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 95, color: '#fbbf24' });
+    sendTo(ws, { type: 'notice', text: `[GM] ปรับเลเวลเป็น Lv.${lv} แล้ว`, tone: 'success' });
+  } else if (cmd === 'gold') {
+    const amt = Math.max(0, Math.floor(Number(parts[1]) || 100000));
+    player.gold += amt;
+    sendTo(ws, { type: 'notice', text: `[GM] เพิ่มเงิน +${amt.toLocaleString()} G`, tone: 'success' });
+  } else if (cmd === 'gems') {
+    const amt = Math.max(0, Math.floor(Number(parts[1]) || 500));
+    player.cashGems = (player.cashGems ?? 0) + amt;
+    sendTo(ws, { type: 'notice', text: `[GM] เพิ่มเพชรอสุรินทร์ +${amt} เพชร`, tone: 'success' });
+  } else if (cmd === 'heal') {
+    refreshPlayerVitals(player);
+    player.hp = player.maxHp;
+    player.mp = player.maxMp;
+    addEffect(player.mapId, { kind: 'heal', x: player.x, y: player.y, radius: 85, color: '#60a5fa' });
+    sendTo(ws, { type: 'notice', text: '[GM] ฟื้นฟู HP/MP เต็ม 100%', tone: 'success' });
+  } else if (cmd === 'give') {
+    const itemId = parts[1] || 'stone_upgrade';
+    const qty = Math.max(1, Math.min(99, Math.floor(Number(parts[2]) || 1)));
+    if (addItemToInventory(player, itemId, qty, 0)) {
+      const def = getItemDef(itemId);
+      sendTo(ws, { type: 'notice', text: `[GM] เสกไอเทม ${def?.name ?? itemId} ×${qty} สำเร็จ`, tone: 'success' });
+    } else {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบไอเทม ${itemId} หรือกระเป๋าเต็ม`, tone: 'warning' });
+    }
+  } else if (cmd === 'spawn') {
+    const mobId = parts[1] || 'slime';
+    const count = Math.max(1, Math.min(10, Math.floor(Number(parts[2]) || 1)));
+    const mDef = MONSTERS[mobId];
+    if (!mDef) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบมอนสเตอร์รหัส ${mobId}`, tone: 'warning' });
+      return;
+    }
+    for (let i = 0; i < count; i += 1) {
+      const pos = resolveMapPosition(player.mapId, player.x + (i - 1) * 48, player.y + 72, mDef.radius);
+      monstersByMap[player.mapId].push({
+        uid: nextUid('mob'),
+        monsterId: mDef.id,
+        mapId: player.mapId,
+        x: pos.x,
+        y: pos.y,
+        homeX: pos.x,
+        homeY: pos.y,
+        vx: 0,
+        vy: 0,
+        hp: mDef.maxHp,
+        maxHp: mDef.maxHp,
+        alive: true,
+        respawnAt: 0,
+        targetPlayerId: null,
+        aiState: 'idle',
+        windupUntil: 0,
+        windupX: pos.x,
+        windupY: pos.y,
+        windupKind: 'melee',
+        lastHitAt: 0,
+        koAt: 0,
+      });
+    }
+    sendTo(ws, { type: 'notice', text: `[GM] เสก ${mDef.name} ×${count} สำเร็จ`, tone: 'success' });
+  } else if (cmd === 'warp') {
+    const mapId = parts[1] as MapId;
+    const mapDef = MAPS[mapId];
+    if (!mapDef) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบแผนที่ ${mapId}`, tone: 'warning' });
+      return;
+    }
+    player.mapId = mapId;
+    player.x = mapDef.spawnX;
+    player.y = mapDef.spawnY;
+    sendTo(ws, { type: 'notice', text: `[GM] วาร์ปไปยัง ${mapDef.name} สำเร็จ`, tone: 'success' });
+  } else if (cmd === 'announce') {
+    const text = parts.slice(1).join(' ');
+    if (text) {
+      broadcastChat({
+        id: nextUid('chat'),
+        channel: 'world',
+        sender: '[ประกาศ GM]',
+        text,
+        timestamp: now,
+      });
+    }
+  } else {
+    sendTo(ws, {
+      type: 'notice',
+      text: 'คำสั่ง GM: level <n>, gold <n>, gems <n>, heal, give <itemId> [qty], spawn <mobId> [n], warp <mapId>, announce <msg>',
+      tone: 'info',
+    });
+  }
+  persistPlayer(player, false);
 }
 
 // Authoritative 20Hz World Simulation Loop
@@ -3406,6 +4445,10 @@ setInterval(() => {
             gatheringNodes: nodes,
             onlineCount,
             bossStatuses: cachedBossStatuses,
+            party: buildPartyInfo(s.player!),
+            guild: buildGuildInfo(s.player!),
+            storage: getStorageViewForSession(s),
+            trade: buildTradeView(s.player!.id),
           },
         });
         if (fx.length > 0 || tx.length > 0) {
@@ -3461,6 +4504,7 @@ function applyMonsterHit(
     finalDamage = Math.max(1, Math.round(finalDamage * 0.65));
   }
   player.hp = Math.max(0, player.hp - finalDamage);
+  player.lastHurtAt = now;
   addFloatingText(mapId, {
     x: player.x + (Math.random() - 0.5) * 14,
     y: player.y - 34,
@@ -3471,6 +4515,7 @@ function applyMonsterHit(
 
 async function startServer() {
   const app = express();
+  app.use(express.json({ limit: '1mb' }));
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
 
@@ -3485,6 +4530,12 @@ async function startServer() {
       }
     });
     ws.on('close', () => {
+      const s = sessions.get(ws);
+      if (s?.player) {
+        cancelTradeForPlayer(s.player.id, `${s.player.name} ออกจากเกม`);
+        removePlayerFromParty(s.player);
+        persistPlayer(s.player, true);
+      }
       sessions.delete(ws);
     });
   });
@@ -3494,6 +4545,35 @@ async function startServer() {
       ok: true,
       online: Array.from(sessions.values()).filter((s) => s.player).length,
     });
+  });
+
+  app.get('/api/characters', (req, res) => {
+    const accountKey = String(req.query.accountKey || 'default').trim().slice(0, 64) || 'default';
+    res.json({ characters: serverDb.listCharactersByAccount(accountKey) });
+  });
+
+  app.post('/api/characters/save', (req, res) => {
+    const body = req.body as Partial<PlayerState> | undefined;
+    if (!body || typeof body.name !== 'string' || !body.classId) {
+      res.status(400).json({ error: 'Invalid character payload' });
+      return;
+    }
+    const hydrated = hydrateSavedPlayer(body, body.id || nextUid('plr'));
+    if (!hydrated) {
+      res.status(400).json({ error: 'Failed to hydrate character' });
+      return;
+    }
+    hydrated.accountKey = (body.accountKey || 'default').trim().slice(0, 64) || 'default';
+    hydrated.characterId = body.characterId || nextUid('chr');
+    const saved = serverDb.saveCharacter(hydrated, true);
+    res.json({ ok: true, characterId: saved.characterId, updatedAt: saved.updatedAt });
+  });
+
+  app.delete('/api/characters/:characterId', (req, res) => {
+    const characterId = String(req.params.characterId || '').trim();
+    const accountKey = req.query.accountKey ? String(req.query.accountKey).trim() : undefined;
+    const deleted = serverDb.deleteCharacter(characterId, accountKey);
+    res.json({ ok: deleted });
   });
 
   interface DressCoreCachePayload {

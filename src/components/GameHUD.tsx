@@ -3,31 +3,52 @@ import {
   Backpack,
   BookOpen,
   Crown,
+  Gem,
   Globe,
   Hammer,
+  LayoutGrid,
   Library,
+  Minus,
+  Package,
   Pause,
+  Plus,
+  Save,
+  Settings,
   Shield,
   Shirt,
   Skull,
   Sparkles,
+  Store,
   Swords,
+  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { toProxiedMinimapUrl, toProxiedMonsterUrl } from '../shared/asuraAssetsCatalog';
 import { CLASSES, JOB_ORDER, JOBS, MAPS, MONSTERS, NPCS } from '../shared/gameData';
-import { canAdvanceJob, canDrawSpirit, ELEMENT_OPTIONS, getBuffProfileLabel, getItemDef } from '../shared/rules';
+import {
+  canAdvanceJob,
+  canDrawSpirit,
+  createDefaultHotbar,
+  ELEMENT_OPTIONS,
+  getBuffProfileLabel,
+  getItemDef,
+  getSkillEffectiveStats,
+  TILE_LOGICAL,
+} from '../shared/rules';
 import type {
   BossStatusEntry,
   ChatMessage,
+  ClientSettings,
   GatheringNodeEntity,
+  GuildInfo,
   LootDrop,
   MonsterEntity,
+  PartyInfo,
   PlayerState,
   PublicPlayer,
   WeaponElement,
 } from '../shared/types';
-import { toProxiedMinimapUrl, toProxiedMonsterUrl } from '../shared/asuraAssetsCatalog';
 import { AsuraItemIcon, AsuraSkillIcon } from './AsuraItemIcon';
 import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
 
@@ -41,7 +62,14 @@ export type HudModalId =
   | 'bosses'
   | 'worldmap'
   | 'professions'
-  | 'systems';
+  | 'systems'
+  | 'storage'
+  | 'gacha'
+  | 'premiumshop'
+  | 'party'
+  | 'guild'
+  | 'trade'
+  | 'settings';
 
 interface GameHUDProps {
   self: PlayerState;
@@ -51,21 +79,31 @@ interface GameHUDProps {
   gatheringNodes?: GatheringNodeEntity[];
   onlineCount: number;
   bossStatuses?: BossStatusEntry[];
+  party?: PartyInfo | null;
+  guild?: GuildInfo | null;
   selectedMonster: MonsterEntity | null;
+  selectedPeer?: PublicPlayer | null;
   chatMessages: ChatMessage[];
   muted: boolean;
   autoHunt?: boolean;
   activeModal: HudModalId | null;
+  settings: ClientSettings;
+  isTouchLayout: boolean;
+  onChangeZoom: (zoom: number) => void;
+  onSaveCharacter: () => void;
+  onInviteParty: (playerId: string) => void;
+  onInviteGuild: (playerId: string) => void;
+  onRequestTrade: (playerId: string) => void;
+  onClearSelectedPeer: () => void;
   onToggleModal: (modal: HudModalId) => void;
   onToggleMute: () => void;
   onToggleAutoHunt?: () => void;
   onSelectElement?: (element: WeaponElement) => void;
   onPause: () => void;
-  onTriggerSkill: (slotIndex: number) => void;
-  onUseQuickItem: (itemId: string) => void;
+  onTriggerHotbarSlot: (slotIndex: number) => void;
   onBasicAttack: () => void;
   onInteractOrPickup: () => void;
-  onSendChat: (channel: 'world' | 'map', text: string) => void;
+  onSendChat: (channel: 'world' | 'map' | 'party' | 'guild', text: string) => void;
 }
 
 export const GameHUD: React.FC<GameHUDProps> = ({
@@ -76,18 +114,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   gatheringNodes = [],
   onlineCount,
   bossStatuses = [],
+  party,
+  guild,
   selectedMonster,
+  selectedPeer,
   chatMessages,
   muted,
   autoHunt = false,
   activeModal,
+  settings,
+  isTouchLayout,
+  onChangeZoom,
+  onSaveCharacter,
+  onInviteParty,
+  onInviteGuild,
+  onRequestTrade,
+  onClearSelectedPeer,
   onToggleModal,
   onToggleMute,
   onToggleAutoHunt,
   onSelectElement,
   onPause,
-  onTriggerSkill,
-  onUseQuickItem,
+  onTriggerHotbarSlot,
   onBasicAttack,
   onInteractOrPickup,
   onSendChat,
@@ -96,7 +144,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const mapDef = MAPS[self.mapId] ?? MAPS.town;
   const [ghostHpPct, setGhostHpPct] = useState(100);
   const [chatText, setChatText] = useState('');
-  const [chatChannel, setChatChannel] = useState<'world' | 'map'>('world');
+  const [chatChannel, setChatChannel] = useState<'world' | 'map' | 'party' | 'guild'>('world');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [chatOpenOnMobile, setChatOpenOnMobile] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const chatInputRef = useRef<HTMLInputElement>(null);
   const chatLogRef = useRef<HTMLDivElement>(null);
@@ -106,9 +156,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const expPct = Math.max(0, Math.min(100, (self.exp / Math.max(1, self.expToNext)) * 100));
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setGhostHpPct(hpPct);
-    }, 280);
+    const timer = setTimeout(() => setGhostHpPct(hpPct), 280);
     return () => clearTimeout(timer);
   }, [hpPct]);
 
@@ -117,9 +165,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     const hasCd = cls.skills.some((s) => (self.skillCooldowns[s.id] ?? 0) > now);
     const hasBuff = self.buffUntil > now;
     if (!hasCd && !hasBuff) return;
-    const interval = setInterval(() => {
-      setNowTick(Date.now());
-    }, 150);
+    const interval = setInterval(() => setNowTick(Date.now()), 150);
     return () => clearInterval(interval);
   }, [cls.skills, self.buffUntil, self.skillCooldowns]);
 
@@ -131,10 +177,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
   const countItem = (itemId: string) =>
     self.inventory.reduce((sum, it) => (it.itemId === itemId ? sum + it.quantity : sum), 0);
-
-  const hpPotCount = countItem('pot_hp_small') + countItem('pot_hp_med');
-  const mpPotCount = countItem('pot_mp_small');
-  const scrollCount = countItem('scroll_town');
 
   const nearNpc = NPCS.find(
     (n) => n.mapId === self.mapId && Math.hypot(n.x - self.x, n.y - self.y) <= 86,
@@ -159,9 +201,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const hasJobOrSpiritAlert = JOB_ORDER.some((jid) => {
     const j = JOBS[jid];
     if (j.race !== self.race) return false;
-    const isNewUnlock = !self.unlockedJobs.includes(jid) && canAdvanceJob(self, jid).ok;
-    const canSpirit = canDrawSpirit(self, jid).ok;
-    return isNewUnlock || canSpirit;
+    return (!self.unlockedJobs.includes(jid) && canAdvanceJob(self, jid).ok) || canDrawSpirit(self, jid).ok;
   });
 
   const handleChatSubmit = (e: React.FormEvent) => {
@@ -175,295 +215,349 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     chatInputRef.current?.blur();
   };
 
+  const hotbar =
+    Array.isArray(self.hotbarBindings) && self.hotbarBindings.length === 8
+      ? self.hotbarBindings
+      : createDefaultHotbar(self.classId);
+
   const mmW = 148;
-  const mmH = Math.round((mapDef.height / mapDef.width) * mmW);
+  const mmH = Math.max(92, Math.min(148, Math.round((mapDef.height / mapDef.width) * mmW)));
   const toMiniX = (wx: number) => (wx / mapDef.width) * mmW;
   const toMiniY = (wy: number) => (wy / mapDef.height) * mmH;
+  const tileX = Math.floor(self.x / TILE_LOGICAL);
+  const tileY = Math.floor(self.y / TILE_LOGICAL);
+
+  const menuItems: Array<{
+    id: HudModalId;
+    label: string;
+    keyHint: string;
+    icon: React.ReactNode;
+    badge?: number | string;
+  }> = [
+    { id: 'status', label: 'ตัวละคร & สกิล', keyHint: 'C', icon: <Shield className="w-4 h-4" />, badge: self.statPoints + (self.skillPoints ?? 0) || undefined },
+    { id: 'inventory', label: 'กระเป๋า & สวมใส่', keyHint: 'I', icon: <Backpack className="w-4 h-4" /> },
+    { id: 'jobs', label: 'สายอาชีพ/ดวงจิต', keyHint: 'J', icon: <Crown className="w-4 h-4" />, badge: hasJobOrSpiritAlert ? '!' : undefined },
+    { id: 'dressroom', label: 'ห้องลองชุดแฟชั่น', keyHint: 'F', icon: <Shirt className="w-4 h-4" /> },
+    { id: 'quests', label: 'ภารกิจ', keyHint: 'Q', icon: <BookOpen className="w-4 h-4" />, badge: completedQuestsCount || undefined },
+    { id: 'party', label: 'ปาร์ตี้ & ผู้เล่น', keyHint: '', icon: <Users className="w-4 h-4 text-emerald-300" />, badge: party?.members.length },
+    { id: 'guild', label: 'สมาคมกิลด์', keyHint: '', icon: <Shield className="w-4 h-4 text-amber-300" /> },
+    { id: 'storage', label: 'คลังเก็บของ', keyHint: '', icon: <Package className="w-4 h-4 text-amber-200" /> },
+    { id: 'gacha', label: 'ตู้กาชาปอง', keyHint: '', icon: <Sparkles className="w-4 h-4 text-amber-300" /> },
+    { id: 'premiumshop', label: 'ร้านเพชรพรีเมียม', keyHint: '', icon: <Store className="w-4 h-4 text-sky-300" /> },
+    { id: 'professions', label: 'การงาน 20 สาย', keyHint: 'P', icon: <Hammer className="w-4 h-4 text-emerald-300" /> },
+    { id: 'systems', label: 'ตีบวก/จุติ/คู่หู', keyHint: 'U', icon: <Sparkles className="w-4 h-4 text-fuchsia-300" /> },
+    { id: 'bosses', label: 'เรดาร์บอสโลก', keyHint: 'B', icon: <Skull className="w-4 h-4 text-red-400" />, badge: aliveWorldBossCount || undefined },
+    { id: 'worldmap', label: 'แผนที่ 257 แมพ', keyHint: 'G', icon: <Globe className="w-4 h-4 text-sky-300" /> },
+    { id: 'wiki', label: 'สารานุกรม Wiki', keyHint: 'K', icon: <Library className="w-4 h-4 text-sky-200" /> },
+    { id: 'settings', label: 'ตั้งค่า & GM', keyHint: '', icon: <Settings className="w-4 h-4 text-stone-200" /> },
+  ];
 
   return (
-    <div className="fixed inset-0 pointer-events-none z-20 flex flex-col justify-between p-2.5 sm:p-4">
-      {/* Low HP peripheral warning vignette */}
+    <div className="fixed inset-0 pointer-events-none z-20 flex flex-col justify-between p-2 sm:p-3 pb-3.5">
       {hpPct < 30 && hpPct > 0 && (
         <div
           className="fixed inset-0 pointer-events-none"
-          style={{
-            boxShadow: 'inset 0 0 90px rgba(220, 38, 38, 0.48)',
-          }}
+          style={{ boxShadow: 'inset 0 0 90px rgba(220, 38, 38, 0.48)' }}
         />
       )}
 
       {/* TOP ROW */}
-      <div className="flex items-start justify-between gap-2 sm:gap-3">
-        {/* Top-Left Character Vitality Cluster */}
-        <div className="pointer-events-auto flex items-center gap-2 sm:gap-2.5 bg-[#141722]/90 border border-[#8c6a36]/65 rounded-lg p-2 sm:p-2.5 shadow-lg max-w-[215px] sm:max-w-[330px]">
-          <div className="relative w-10 h-10 sm:w-12 sm:h-12 rounded-md overflow-hidden border border-amber-500/70 shrink-0 bg-[#0b0e15] flex items-center justify-center">
-            <CharacterPreviewCanvas
-              race={self.race}
-              classId={self.classId}
-              fashion={self.fashion}
-              weaponItemId={self.equipped.weapon?.itemId}
-              weaponPlus={self.equipped.weapon?.plusLevel ?? 0}
-              weaponColor={self.equipped.weapon?.debiumColor}
-              mountRank={self.mountRank ?? 0}
-              rebirthCount={self.rebirthCount ?? 0}
-              buffActive={self.buffUntil > nowTick}
-              buffProfile={self.activeBuffProfile ?? null}
-              width={44}
-              height={44}
-              scale={0.76}
-            />
-          </div>
-          <div className="min-w-[136px] sm:min-w-[195px] space-y-1">
-            <div className="flex items-center justify-between gap-1.5 text-xs">
-              <div className="flex items-center gap-1 min-w-0">
-                {(self.rebirthCount ?? 0) > 0 && (
-                  <span
-                    className={`px-1 py-0.2 rounded text-[9px] font-bold shrink-0 ${
-                      (self.rebirthCount ?? 0) >= 6
-                        ? 'bg-red-600/80 text-white'
-                        : 'bg-sky-500/80 text-stone-950'
-                    }`}
-                  >
-                    ★{self.rebirthCount}
-                  </span>
-                )}
-                <span className="font-bold text-amber-100 truncate">{self.name}</span>
-              </div>
-              <span className="font-mono-num font-bold text-amber-400 shrink-0">
-                Lv.{self.level} {cls.name}
-              </span>
+      <div className="flex items-start justify-between gap-2">
+        {/* TOP-LEFT: Asura-style Avatar + Vitals + Party List */}
+        <div className="pointer-events-auto flex flex-col gap-1.5 max-w-[235px] sm:max-w-[345px]">
+          <div className="flex items-center gap-2 bg-[#121622]/92 border-2 border-[#a17b3e]/80 rounded-lg p-2 shadow-xl">
+            <div className="relative w-11 h-11 sm:w-12 sm:h-12 rounded-md overflow-hidden border border-amber-400/75 shrink-0 bg-[#0b0e15] flex items-center justify-center">
+              <CharacterPreviewCanvas
+                race={self.race}
+                classId={self.classId}
+                fashion={self.fashion}
+                weaponItemId={self.equipped.weapon?.itemId}
+                weaponPlus={self.equipped.weapon?.plusLevel ?? 0}
+                weaponColor={self.equipped.weapon?.debiumColor}
+                mountRank={self.mountRank ?? 0}
+                rebirthCount={self.rebirthCount ?? 0}
+                buffActive={self.buffUntil > nowTick}
+                buffProfile={self.activeBuffProfile ?? null}
+                width={44}
+                height={44}
+                scale={0.76}
+              />
             </div>
 
-            {/* HP Bar */}
-            <div className="relative h-3.5 bg-stone-950 rounded-sm overflow-hidden border border-stone-700/80">
-              <div
-                className="absolute inset-y-0 left-0 bg-amber-300/65 transition-all duration-300"
-                style={{ width: `${ghostHpPct}%` }}
-              />
-              <div
-                className="absolute inset-y-0 left-0 bg-red-600 transition-all duration-100"
-                style={{ width: `${hpPct}%` }}
-              />
-              <div className="relative z-10 flex items-center justify-between px-1.5 text-[10px] font-mono-num font-bold text-white leading-[14px]">
-                <span>HP</span>
-                <span>
-                  {Math.round(self.hp)}/{Math.round(self.maxHp)}
+            <div className="min-w-[148px] sm:min-w-[210px] space-y-1">
+              <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs">
+                <div className="flex items-center gap-1 min-w-0">
+                  {self.isGm && (
+                    <span className="px-1 rounded bg-violet-600 text-white text-[9px] font-bold shrink-0">GM</span>
+                  )}
+                  {(self.rebirthCount ?? 0) > 0 && (
+                    <span
+                      className={`px-1 rounded text-[9px] font-bold shrink-0 ${
+                        (self.rebirthCount ?? 0) >= 6 ? 'bg-red-600 text-white' : 'bg-sky-500 text-stone-950'
+                      }`}
+                    >
+                      ★{self.rebirthCount}
+                    </span>
+                  )}
+                  <span className="font-bold text-amber-100 truncate">{self.name}</span>
+                </div>
+                <span className="font-mono-num font-bold text-amber-400 shrink-0">
+                  Lv.{self.level} {cls.name}
                 </span>
               </div>
-            </div>
 
-            {/* MP Bar */}
-            <div className="relative h-3 bg-stone-950 rounded-sm overflow-hidden border border-stone-700/80">
-              <div
-                className="absolute inset-y-0 left-0 bg-blue-600 transition-all duration-100"
-                style={{ width: `${mpPct}%` }}
-              />
-              <div className="relative z-10 flex items-center justify-between px-1.5 text-[10px] font-mono-num font-bold text-white leading-[12px]">
-                <span>MP</span>
-                <span>
-                  {Math.round(self.mp)}/{Math.round(self.maxMp)}
-                </span>
-              </div>
-            </div>
-
-            {/* EXP & Gold Row */}
-            <div className="flex items-center justify-between gap-1.5 pt-0.5 text-[10px] sm:text-[11px] font-mono-num text-stone-300">
-              <span title="ค่าประสบการณ์" className="whitespace-nowrap">
-                EXP {Math.floor(expPct)}%
-              </span>
-              <span className="text-amber-300 font-semibold whitespace-nowrap">
-                {self.gold.toLocaleString()} G
-              </span>
-              {onSelectElement && (
-                <select
-                  aria-label="เลือกธาตุอาวุธ"
-                  title="เคลือบธาตุอาวุธ (ไฟ>ดิน>ลม>น้ำ>ไฟ, แสง<->มืด)"
-                  value={self.activeElement ?? 'ปกติ'}
-                  onChange={(e) => {
-                    e.currentTarget.blur();
-                    onSelectElement(e.target.value as WeaponElement);
-                  }}
-                  className="bg-[#0b0e15] border border-amber-700/60 rounded px-1 py-0.5 text-[9px] sm:text-[10px] text-amber-200 focus:outline-none cursor-pointer"
-                >
-                  {ELEMENT_OPTIONS.map((el) => (
-                    <option key={el} value={el}>
-                      {el}
-                    </option>
-                  ))}
-                </select>
+              {(self.title || guild?.name) && (
+                <div className="flex items-center gap-1.5 text-[10px] leading-none truncate">
+                  {guild?.name && <span className="text-sky-300 font-semibold">[{guild.name}]</span>}
+                  {self.title && <span className="text-amber-300/85 truncate">&lt;{self.title}&gt;</span>}
+                </div>
               )}
-              {self.statPoints > 0 && (
+
+              {/* HP */}
+              <div className="relative h-3.5 bg-stone-950 rounded-sm overflow-hidden border border-stone-700/80">
+                <div className="absolute inset-y-0 left-0 bg-amber-300/65 transition-all duration-300" style={{ width: `${ghostHpPct}%` }} />
+                <div className="absolute inset-y-0 left-0 bg-gradient-to-r from-red-700 to-red-500 transition-all duration-100" style={{ width: `${hpPct}%` }} />
+                <div className="relative z-10 flex items-center justify-between px-1.5 text-[10px] font-mono-num font-bold text-white leading-[14px]">
+                  <span>HP</span>
+                  <span>{Math.round(self.hp)}/{Math.round(self.maxHp)}</span>
+                </div>
+              </div>
+
+              {/* MP */}
+              <div className="relative h-3 bg-stone-950 rounded-sm overflow-hidden border border-stone-700/80">
+                <div className="absolute inset-y-0 left-0 bg-gradient-to-r from-blue-700 to-sky-500 transition-all duration-100" style={{ width: `${mpPct}%` }} />
+                <div className="relative z-10 flex items-center justify-between px-1.5 text-[10px] font-mono-num font-bold text-white leading-[12px]">
+                  <span>MP</span>
+                  <span>{Math.round(self.mp)}/{Math.round(self.maxMp)}</span>
+                </div>
+              </div>
+
+              {/* Currency, Element & Points */}
+              <div className="flex items-center justify-between gap-1 pt-0.5 text-[10px] font-mono-num">
+                <span className="text-amber-300 font-bold">{self.gold.toLocaleString()} G</span>
+                <span className="text-sky-300 font-bold flex items-center gap-0.5">
+                  <Gem className="w-2.5 h-2.5" />
+                  {(self.cashGems ?? 0).toLocaleString()}
+                </span>
+                {onSelectElement && (
+                  <select
+                    aria-label="เลือกธาตุอาวุธ"
+                    value={self.activeElement ?? 'ปกติ'}
+                    onChange={(e) => {
+                      e.currentTarget.blur();
+                      onSelectElement(e.target.value as WeaponElement);
+                    }}
+                    className="bg-[#0b0e15] border border-amber-700/60 rounded px-1 py-0.2 text-[9px] text-amber-200 cursor-pointer"
+                  >
+                    {ELEMENT_OPTIONS.map((el) => (
+                      <option key={el} value={el}>{el}</option>
+                    ))}
+                  </select>
+                )}
+                {(self.statPoints > 0 || (self.skillPoints ?? 0) > 0) && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => onToggleModal('status')}
+                    className="px-1.5 py-0.2 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-[9px] cursor-pointer"
+                  >
+                    +{self.statPoints + (self.skillPoints ?? 0)}
+                  </button>
+                )}
+              </div>
+
+              {self.buffUntil > nowTick && (
+                <div className="flex items-center justify-between gap-1 text-[10px] text-amber-200 bg-amber-950/50 border border-amber-500/40 rounded px-1.5 py-0.5">
+                  <span className="truncate font-semibold flex items-center gap-1">
+                    <Sparkles className="w-3 h-3 text-amber-300 shrink-0" />
+                    {getBuffProfileLabel(self.activeBuffProfile)}
+                  </span>
+                  <span className="font-mono-num text-amber-300 shrink-0">
+                    {Math.max(1, Math.ceil((self.buffUntil - nowTick) / 1000))}s
+                  </span>
+                </div>
+              )}
+
+              {self.activePet && (
                 <button
                   type="button"
                   tabIndex={-1}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onToggleModal('status');
-                  }}
-                  className="px-1.5 py-0.5 rounded bg-amber-500 text-stone-950 font-bold text-[9px] sm:text-[10px] cursor-pointer hover:bg-amber-400 whitespace-nowrap shrink-0"
+                  onClick={() => onToggleModal('systems')}
+                  className="w-full flex items-center justify-between gap-1 text-[10px] text-pink-200 border-t border-stone-800/80 pt-1 hover:text-pink-100 cursor-pointer text-left"
                 >
-                  +{self.statPoints}
+                  <span className="truncate">
+                    คู่หู: {self.activePet.name} Lv.{self.activePet.level}
+                  </span>
+                  <span className="flex items-center gap-1 shrink-0">
+                    {(self.activePet.skills ?? []).slice(0, 3).map((sid) => (
+                      <AsuraSkillIcon key={sid} skillId={String(sid)} size={13} className="rounded border border-pink-400/50" />
+                    ))}
+                  </span>
                 </button>
               )}
             </div>
-            {self.buffUntil > nowTick && (
-              <div className="flex items-center justify-between gap-1.5 text-[10px] text-amber-200 bg-amber-950/50 border border-amber-500/40 rounded px-1.5 py-0.5">
-                <span className="truncate font-semibold flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-amber-300 shrink-0" />
-                  {getBuffProfileLabel(self.activeBuffProfile)}
-                </span>
-                <span className="font-mono-num text-amber-300 shrink-0">
-                  {Math.max(1, Math.ceil((self.buffUntil - nowTick) / 1000))}วิ
-                </span>
-              </div>
-            )}
-            {self.activePet && (
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onToggleModal('systems');
-                }}
-                className="w-full flex items-center justify-between gap-1 text-[10px] text-pink-200 border-t border-stone-800/80 pt-1 hover:text-pink-100 cursor-pointer text-left"
-                title="คลิกเพื่อจัดการผอบและสกิล (Lv.21/41/61)"
-              >
-                <span className="truncate">
-                  คู่หู: {self.activePet.name} Lv.{self.activePet.level}
-                </span>
-                <span className="flex items-center gap-1 shrink-0">
-                  {(self.activePet.skills ?? []).slice(0, 3).map((sid) => (
-                    <AsuraSkillIcon
-                      key={sid}
-                      skillId={String(sid)}
-                      size={14}
-                      className="rounded border border-pink-400/50 bg-[#0b0e15]"
-                    />
-                  ))}
-                  <span className="font-mono-num text-pink-300/85">
-                    {self.activePet.controlMode === 'passive' ? 'นิ่ง' : self.activePet.line}
-                  </span>
-                </span>
-              </button>
-            )}
           </div>
+
+          {/* Party Members Strip */}
+          {party && party.members.length > 0 && (
+            <div className="bg-[#121622]/85 border border-emerald-600/50 rounded-md p-1.5 space-y-1">
+              <div className="flex items-center justify-between text-[10px] text-emerald-300 font-bold px-1">
+                <span>ปาร์ตี้ ({party.members.length}/5)</span>
+                <button type="button" onClick={() => onToggleModal('party')} className="text-stone-300 hover:text-white cursor-pointer">
+                  จัดการ
+                </button>
+              </div>
+              {party.members
+                .filter((m) => m.id !== self.id)
+                .map((m) => {
+                  const mHpPct = Math.max(0, Math.min(100, (m.hp / Math.max(1, m.maxHp)) * 100));
+                  return (
+                    <div key={m.id} className="px-1 space-y-0.5 text-[10px]">
+                      <div className="flex justify-between text-stone-200">
+                        <span className="truncate">{m.name}</span>
+                        <span className="font-mono-num text-amber-300">Lv.{m.level}</span>
+                      </div>
+                      <div className="h-1.5 bg-stone-950 rounded-sm overflow-hidden">
+                        <div className="h-full bg-emerald-500" style={{ width: `${mHpPct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          )}
         </div>
 
-        {/* Center Target Monster / Boss Encounter Bar */}
-        {selectedMonster && selectedMonster.alive && MONSTERS[selectedMonster.monsterId] && (() => {
-          const mDef = MONSTERS[selectedMonster.monsterId];
-          const pct = Math.max(0, Math.min(100, (selectedMonster.hp / Math.max(1, selectedMonster.maxHp)) * 100));
-          const isBoss = Boolean(mDef.isBoss);
-
-          return (
-            <div
-              className={`hidden sm:flex items-center gap-3 rounded-lg px-3.5 py-2 shadow-xl border ${
-                isBoss
-                  ? 'bg-gradient-to-r from-[#231018]/95 via-[#181524]/95 to-[#231018]/95 border-amber-500/80 min-w-[300px]'
-                  : 'bg-[#141722]/90 border-red-800/70 min-w-[240px]'
-              }`}
-            >
-              {mDef.wikiImgUrl && (
-                <div
-                  className={`w-10 h-10 rounded-md bg-[#0b0e15] border flex items-center justify-center shrink-0 overflow-hidden ${
-                    isBoss ? 'border-amber-400/80' : 'border-stone-700'
-                  }`}
-                >
-                  <img
-                    src={toProxiedMonsterUrl(mDef.wikiImgUrl) ?? mDef.wikiImgUrl}
-                    alt={mDef.name}
-                    referrerPolicy="no-referrer"
-                    className="max-w-full max-h-full object-contain"
-                  />
-                </div>
-              )}
-              <div className="flex-1 min-w-[180px]">
-                <div className="flex items-center justify-between gap-2 text-xs mb-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {isBoss && (
-                      <span className="px-1.5 py-0.2 rounded bg-red-600 text-white text-[9px] font-bold shrink-0">
-                        {mDef.rank ?? 'บอส'}
-                      </span>
-                    )}
+        {/* TOP-CENTER: Target Monster / Boss OR Selected Player */}
+        <div className="pointer-events-auto flex flex-col items-center gap-1.5">
+          {selectedMonster && selectedMonster.alive && MONSTERS[selectedMonster.monsterId] && (() => {
+            const mDef = MONSTERS[selectedMonster.monsterId];
+            const pct = Math.max(0, Math.min(100, (selectedMonster.hp / Math.max(1, selectedMonster.maxHp)) * 100));
+            const isBoss = Boolean(mDef.isBoss);
+            return (
+              <div
+                className={`flex items-center gap-2.5 rounded-lg px-3 py-1.5 shadow-xl border ${
+                  isBoss
+                    ? 'bg-gradient-to-r from-[#231018]/95 via-[#181524]/95 to-[#231018]/95 border-amber-500/85 min-w-[200px] sm:min-w-[300px]'
+                    : 'bg-[#141722]/92 border-red-700/75 min-w-[180px] sm:min-w-[240px]'
+                }`}
+              >
+                {mDef.wikiImgUrl && (
+                  <div className="hidden sm:flex w-9 h-9 rounded-md bg-[#0b0e15] border border-stone-700 items-center justify-center shrink-0 overflow-hidden">
+                    <img
+                      src={toProxiedMonsterUrl(mDef.wikiImgUrl) ?? mDef.wikiImgUrl}
+                      alt={mDef.name}
+                      referrerPolicy="no-referrer"
+                      className="max-w-full max-h-full object-contain"
+                    />
+                  </div>
+                )}
+                <div className="flex-1 min-w-[140px]">
+                  <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs mb-0.5">
                     <span className={`font-bold truncate ${isBoss ? 'text-amber-200' : 'text-amber-100'}`}>
+                      {isBoss ? `[${mDef.rank ?? 'บอส'}] ` : ''}
                       {mDef.name}
                     </span>
+                    <span className="font-mono-num text-stone-300 shrink-0">Lv.{mDef.level}</span>
                   </div>
-                  <span className="font-mono-num text-stone-300 shrink-0">Lv.{mDef.level}</span>
-                </div>
-                <div className="w-full h-2.5 bg-stone-950 rounded-sm overflow-hidden border border-stone-700">
-                  <div
-                    className={`h-full transition-all duration-100 ${
-                      isBoss ? 'bg-gradient-to-r from-red-600 via-orange-500 to-amber-400' : 'bg-red-500'
-                    }`}
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2 text-[10px] font-mono-num text-stone-300 mt-0.5">
-                  <span>
-                    {Math.round(selectedMonster.hp).toLocaleString()} / {Math.round(selectedMonster.maxHp).toLocaleString()}
-                  </span>
-                  <span className="text-sky-300">
-                    {mDef.element ?? 'ปกติ'}
-                    {mDef.race ? ` · ${mDef.race}` : ''}
-                  </span>
+                  <div className="w-full h-2.5 bg-stone-950 rounded-sm overflow-hidden border border-stone-700">
+                    <div
+                      className={`h-full transition-all duration-100 ${
+                        isBoss ? 'bg-gradient-to-r from-red-600 via-orange-500 to-amber-400' : 'bg-red-500'
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] font-mono-num text-stone-300 mt-0.5">
+                    <span>{Math.round(selectedMonster.hp).toLocaleString()} / {Math.round(selectedMonster.maxHp).toLocaleString()}</span>
+                    <span className="text-sky-300">{mDef.element ?? 'ปกติ'}</span>
+                  </div>
                 </div>
               </div>
-            </div>
-          );
-        })()}
+            );
+          })()}
 
-        {/* Top-Right Minimap & Utility Buttons */}
-        <div className="pointer-events-auto flex flex-col items-end gap-1.5 sm:gap-2 shrink-0">
+          {selectedPeer && selectedPeer.id !== self.id && (
+            <div className="flex flex-wrap items-center gap-2 bg-[#141824]/95 border border-sky-500/75 rounded-lg px-3 py-2 text-xs shadow-xl">
+              <div>
+                <span className="font-bold text-sky-200">{selectedPeer.name}</span>{' '}
+                <span className="font-mono-num text-amber-300">Lv.{selectedPeer.level}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onInviteParty(selectedPeer.id)}
+                className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-stone-950 font-bold text-[11px] cursor-pointer"
+              >
+                ชวนปาร์ตี้
+              </button>
+              {guild && guild.leaderName === self.name && !selectedPeer.guildId && (
+                <button
+                  type="button"
+                  onClick={() => onInviteGuild(selectedPeer.id)}
+                  className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold text-[11px] cursor-pointer"
+                >
+                  ชวนกิลด์
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onRequestTrade(selectedPeer.id)}
+                className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-stone-950 font-bold text-[11px] cursor-pointer"
+              >
+                แลกเปลี่ยน
+              </button>
+              <button
+                type="button"
+                onClick={onClearSelectedPeer}
+                className="text-stone-400 hover:text-white text-xs px-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* TOP-RIGHT: Minimap + Zoom + Quick Utility + Collapsible RPG Menu */}
+        <div className="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
+          {/* Mobile Map Pill */}
           <button
             type="button"
             tabIndex={-1}
-            title="เปิดแผนที่โลกอสุรา [G]"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleModal('worldmap');
-            }}
-            className="sm:hidden bg-[#141722]/90 border border-[#8c6a36]/65 hover:border-sky-400 rounded-md px-2 py-1 text-[11px] font-semibold text-amber-200 max-w-[155px] truncate cursor-pointer"
-          >
-            {mapDef.name} [G]
-          </button>
-          <div
-            role="button"
-            tabIndex={-1}
-            title="คลิกเพื่อเปิดแผนที่โลก & 250 แมพ [G]"
             onClick={() => onToggleModal('worldmap')}
-            className="hidden sm:block bg-[#141722]/90 hover:border-sky-400/80 border border-[#8c6a36]/65 rounded-lg p-2 shadow-lg cursor-pointer transition-colors"
+            className="sm:hidden bg-[#121622]/92 border border-[#a17b3e]/75 rounded-md px-2.5 py-1 text-[11px] font-bold text-amber-200 max-w-[155px] truncate cursor-pointer"
           >
-            <div className="flex items-center justify-between gap-2 text-[11px] mb-1.5">
-              <span className="font-semibold text-amber-200 truncate max-w-[105px]">{mapDef.name}</span>
-              <span className="font-mono-num text-stone-400">ออนไลน์ {onlineCount}</span>
+            {mapDef.name} ({tileX},{tileY})
+          </button>
+
+          {/* Desktop Minimap */}
+          <div className="hidden sm:block bg-[#121622]/92 border-2 border-[#a17b3e]/75 rounded-lg p-2 shadow-xl">
+            <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
+              <button
+                type="button"
+                onClick={() => onToggleModal('worldmap')}
+                className="font-semibold text-amber-200 hover:text-amber-100 truncate max-w-[105px] cursor-pointer text-left"
+              >
+                {mapDef.name}
+              </button>
+              <span className="font-mono-num text-[10px] text-stone-300">
+                ({tileX},{tileY}) · {onlineCount}
+              </span>
             </div>
             <div
-              className="relative bg-[#0b0e15] border border-stone-700 rounded overflow-hidden"
+              role="button"
+              tabIndex={-1}
+              title="เปิดแผนที่โลก & 257 แมพ [G]"
+              onClick={() => onToggleModal('worldmap')}
+              className="relative bg-[#0b0e15] border border-stone-700 rounded overflow-hidden cursor-pointer"
               style={{ width: mmW, height: mmH }}
             >
               <img
                 src={toProxiedMinimapUrl(self.mapId)}
                 alt={mapDef.name}
-                className="absolute inset-0 w-full h-full object-cover opacity-85 pointer-events-none"
+                className="absolute inset-0 w-full h-full object-cover opacity-80 pointer-events-none"
                 onError={(e) => {
                   e.currentTarget.style.display = 'none';
                 }}
               />
-              {mapDef.obstacles.map((obs, i) =>
-                obs.kind === 'void' ? null : (
-                  <div
-                    key={i}
-                    className="absolute bg-black/25 border border-white/10"
-                    style={{
-                      left: toMiniX(obs.x),
-                      top: toMiniY(obs.y),
-                      width: Math.max(2, toMiniX(obs.w)),
-                      height: Math.max(2, toMiniY(obs.h)),
-                    }}
-                  />
-                ),
-              )}
               {mapDef.portals.map((pt) => (
                 <div
                   key={pt.id}
@@ -478,15 +572,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   style={{ left: toMiniX(n.x), top: toMiniY(n.y) }}
                 />
               ))}
-              {gatheringNodes
-                .filter((n) => n.alive)
-                .map((n) => (
-                  <div
-                    key={n.uid}
-                    className="absolute w-1.5 h-1.5 rounded-full bg-emerald-300 -translate-x-0.5 -translate-y-0.5"
-                    style={{ left: toMiniX(n.x), top: toMiniY(n.y) }}
-                  />
-                ))}
               {monsters
                 .filter((m) => m.alive)
                 .map((m) => (
@@ -508,442 +593,356 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   />
                 ))}
               <div
-                className="absolute w-2 h-2 rounded-full bg-emerald-400 border border-white -translate-x-1 -translate-y-1"
+                className="absolute w-2.5 h-2.5 rounded-full bg-emerald-400 border border-white -translate-x-1 -translate-y-1"
                 style={{ left: toMiniX(self.x), top: toMiniY(self.y) }}
               />
             </div>
+
+            {/* Camera Zoom Row */}
+            <div className="flex items-center justify-between gap-1 mt-1.5 text-[10px]">
+              <button
+                type="button"
+                aria-label="ซูมออก"
+                onClick={() => onChangeZoom(Math.max(1.0, Number((settings.cameraZoom - 0.1).toFixed(2))))}
+                className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer"
+              >
+                <Minus className="w-3 h-3" />
+              </button>
+              <span className="font-mono-num text-stone-300">ซูม {settings.cameraZoom.toFixed(1)}x</span>
+              <button
+                type="button"
+                aria-label="ซูมเข้า"
+                onClick={() => onChangeZoom(Math.min(2.4, Number((settings.cameraZoom + 0.1).toFixed(2))))}
+                className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
+            </div>
           </div>
 
-          {/* Utility Buttons Cluster (including Jobs [J] & Dressroom [F]) */}
-          <div className="flex flex-wrap justify-end items-center gap-1 sm:gap-1.5 max-w-[144px] sm:max-w-none">
+          {/* Primary Top-Right Action Strip */}
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              tabIndex={-1}
-              aria-label="สายอาชีพและดวงจิต (J)"
-              title="สายอาชีพและดวงจิต [J]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleModal('jobs');
-              }}
-              className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
-                activeModal === 'jobs'
-                  ? 'bg-amber-600 border-amber-300 text-stone-950'
-                  : 'bg-[#141722]/90 border-[#8c6a36]/65 text-amber-200 hover:bg-stone-800'
-              }`}
+              title="บันทึกตัวละครลงเซิร์ฟเวอร์"
+              onClick={onSaveCharacter}
+              className="h-8 sm:h-9 px-2 rounded-md bg-emerald-700/85 hover:bg-emerald-600 border border-emerald-400/60 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
             >
-              <Crown className="w-4 h-4" />
-              {hasJobOrSpiritAlert && (
-                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-400 text-stone-950 text-[9px] font-bold flex items-center justify-center">
-                  !
-                </span>
-              )}
+              <Save className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">เซฟ</span>
             </button>
-
             <button
               type="button"
-              tabIndex={-1}
-              aria-label="ห้องลองชุดแฟชั่น (F)"
-              title="ห้องลองชุดแฟชั่น [F]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleModal('dressroom');
-              }}
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
-                activeModal === 'dressroom'
-                  ? 'bg-amber-600 border-amber-300 text-stone-950'
-                  : 'bg-[#141722]/90 border-[#8c6a36]/65 text-pink-200 hover:bg-stone-800'
-              }`}
+              title="ร้านเพชร & กาชา"
+              onClick={() => onToggleModal('gacha')}
+              className="h-8 sm:h-9 px-2 rounded-md bg-amber-600/90 hover:bg-amber-500 border border-amber-300 text-stone-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
             >
-              <Shirt className="w-4 h-4" />
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">กาชา</span>
             </button>
-
             <button
               type="button"
-              tabIndex={-1}
-              aria-label="สถานะตัวละคร (C)"
-              title="สถานะตัวละคร [C]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleModal('status');
-              }}
-              className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
-                activeModal === 'status'
-                  ? 'bg-amber-600 border-amber-300 text-stone-950'
-                  : 'bg-[#141722]/90 border-[#8c6a36]/65 text-amber-100 hover:bg-stone-800'
-              }`}
-            >
-              <Shield className="w-4 h-4" />
-              {self.statPoints > 0 && (
-                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-400 text-stone-950 text-[9px] font-bold flex items-center justify-center">
-                  !
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="กระเป๋าสัมภาระ (I)"
-              title="กระเป๋าสัมภาระ [I]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleModal('inventory');
-              }}
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
-                activeModal === 'inventory'
-                  ? 'bg-amber-600 border-amber-300 text-stone-950'
-                  : 'bg-[#141722]/90 border-[#8c6a36]/65 text-amber-100 hover:bg-stone-800'
-              }`}
-            >
-              <Backpack className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="ภารกิจ (Q)"
-              title="ภารกิจ [Q]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleModal('quests');
-              }}
-              className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
-                activeModal === 'quests'
-                  ? 'bg-amber-600 border-amber-300 text-stone-950'
-                  : 'bg-[#141722]/90 border-[#8c6a36]/65 text-amber-100 hover:bg-stone-800'
-              }`}
-            >
-              <BookOpen className="w-4 h-4" />
-              {completedQuestsCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-emerald-400 text-stone-950 text-[9px] font-bold flex items-center justify-center">
-                  {completedQuestsCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="เรดาร์มหาบอสโลก (B)"
-              title="เรดาร์มหาบอสโลก & วาร์ป [B]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleModal('bosses');
-              }}
-              className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
-                activeModal === 'bosses'
-                  ? 'bg-red-600 border-red-300 text-white'
-                  : 'bg-[#141722]/90 border-red-700/65 text-red-300 hover:bg-stone-800'
-              }`}
-            >
-              <Skull className="w-4 h-4" />
-              {aliveWorldBossCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-3.5 h-3.5 px-0.5 rounded-full bg-emerald-400 text-stone-950 text-[9px] font-mono-num font-bold flex items-center justify-center">
-                  {aliveWorldBossCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="แผนที่โลก (G)"
-              title="แผนที่โลก & สารบัญ 250 แมพ [G]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleModal('worldmap');
-              }}
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
-                activeModal === 'worldmap'
-                  ? 'bg-sky-500 border-sky-200 text-stone-950'
-                  : 'bg-[#141722]/90 border-sky-700/65 text-sky-300 hover:bg-stone-800'
-              }`}
-            >
-              <Globe className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="การงานและคราฟต์ (P)"
-              title="การงาน 20 สาย & คราฟต์ 676 สูตร [P]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleModal('professions');
-              }}
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
-                activeModal === 'professions'
-                  ? 'bg-emerald-500 border-emerald-200 text-stone-950'
-                  : 'bg-[#141722]/90 border-emerald-700/65 text-emerald-300 hover:bg-stone-800'
-              }`}
-            >
-              <Hammer className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="เสริมแกร่ง คู่หู และแลกของ (U)"
-              title="ยกระดับ ฟิวชัน จุติ มณีวิญญาณ คู่หู สัตว์ขี่ & แลกของ [U]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleModal('systems');
-              }}
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
-                activeModal === 'systems'
-                  ? 'bg-fuchsia-500 border-fuchsia-200 text-stone-950'
-                  : 'bg-[#141722]/90 border-fuchsia-700/65 text-fuchsia-300 hover:bg-stone-800'
-              }`}
-            >
-              <Sparkles className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="สารานุกรมอสุรา (K)"
-              title="สารานุกรมข้อมูล Asura Wiki [K]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleModal('wiki');
-              }}
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
-                activeModal === 'wiki'
-                  ? 'bg-sky-500 border-sky-300 text-stone-950'
-                  : 'bg-[#141722]/90 border-[#8c6a36]/65 text-sky-200 hover:bg-stone-800'
-              }`}
-            >
-              <Library className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={muted ? 'เปิดเสียง (M)' : 'ปิดเสียง (M)'}
-              title="เปิด/ปิดเสียง [M]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleMute();
-              }}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-md bg-[#141722]/90 border border-[#8c6a36]/65 text-amber-100 hover:bg-stone-800 flex items-center justify-center cursor-pointer transition-colors"
+              title="เสียง [M]"
+              onClick={onToggleMute}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-md bg-[#121622]/90 border border-[#a17b3e]/70 text-amber-100 hover:bg-stone-800 flex items-center justify-center cursor-pointer"
             >
               {muted ? <VolumeX className="w-4 h-4 text-stone-400" /> : <Volume2 className="w-4 h-4" />}
             </button>
-
             <button
               type="button"
-              tabIndex={-1}
-              aria-label="หยุดเกม (Esc)"
-              title="หยุดเกม [Esc]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onPause();
-              }}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-md bg-[#141722]/90 border border-[#8c6a36]/65 text-amber-100 hover:bg-stone-800 flex items-center justify-center cursor-pointer transition-colors"
+              onClick={() => setMenuOpen((o) => !o)}
+              className={`h-8 sm:h-9 px-2.5 rounded-md border flex items-center gap-1.5 text-xs font-bold cursor-pointer ${
+                menuOpen
+                  ? 'bg-amber-500 border-amber-200 text-stone-950'
+                  : 'bg-[#121622]/92 border-[#a17b3e]/80 text-amber-200 hover:bg-stone-800'
+              }`}
+            >
+              <LayoutGrid className="w-4 h-4" />
+              <span>เมนู</span>
+              {(hasJobOrSpiritAlert || completedQuestsCount > 0 || self.statPoints > 0 || (self.skillPoints ?? 0) > 0) && (
+                <span className="w-2 h-2 rounded-full bg-red-500" />
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label="หยุดเกม [Esc]"
+              onClick={onPause}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-md bg-[#121622]/90 border border-[#a17b3e]/70 text-amber-100 hover:bg-stone-800 flex items-center justify-center cursor-pointer"
             >
               <Pause className="w-4 h-4" />
             </button>
           </div>
+
+          {/* Collapsible 4x4 RPG Menu Grid */}
+          {menuOpen && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-[#121622]/96 border-2 border-[#a17b3e]/80 rounded-lg p-2 shadow-2xl w-[260px] sm:w-[440px]">
+              {menuItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onToggleModal(item.id);
+                  }}
+                  className={`relative flex items-center gap-2 px-2 py-2 rounded border text-left text-[11px] font-semibold cursor-pointer transition-colors ${
+                    activeModal === item.id
+                      ? 'bg-amber-600 border-amber-300 text-stone-950'
+                      : 'bg-[#0b0e15] hover:bg-stone-800 border-stone-700/80 text-stone-100'
+                  }`}
+                >
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
+                  {item.keyHint && (
+                    <span className="ml-auto text-[9px] font-mono-num text-stone-400">[{item.keyHint}]</span>
+                  )}
+                  {item.badge !== undefined && (
+                    <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-amber-400 text-stone-950 text-[9px] font-bold flex items-center justify-center">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* BOTTOM ROW: Left Compact Chat + Center Skill/Item Hotbar */}
-      <div className="flex items-end justify-between gap-2 sm:gap-4">
-        {/* Bottom-Left Chat Box */}
-        <div className="pointer-events-auto hidden md:flex flex-col w-[280px] bg-[#12151f]/88 border border-[#8c6a36]/50 rounded-lg overflow-hidden shadow-lg">
-          <div
-            ref={chatLogRef}
-            className="h-[100px] overflow-y-auto px-2.5 py-2 space-y-1 text-xs rpg-scroll"
-          >
-            {chatMessages.map((msg) => (
-              <div key={msg.id} className="leading-snug break-words">
-                {msg.channel === 'system' ? (
-                  <span className="text-amber-300">{msg.text}</span>
-                ) : (
-                  <>
-                    <span className={msg.channel === 'world' ? 'text-sky-300 font-semibold' : 'text-emerald-300 font-semibold'}>
-                      [{msg.channel === 'world' ? 'โลก' : 'แมพ'}] {msg.sender}:{' '}
-                    </span>
-                    <span className="text-stone-100">{msg.text}</span>
-                  </>
+      {/* BOTTOM ROW: Chat + Customizable 8-Slot Hotbar (Desktop) */}
+      <div className="flex items-end justify-between gap-2 sm:gap-4 mb-1.5">
+        {/* Multi-tab Chat Box */}
+        <div className="pointer-events-auto flex flex-col">
+          {isTouchLayout && !chatOpenOnMobile ? (
+            <button
+              type="button"
+              onClick={() => setChatOpenOnMobile(true)}
+              className="mb-36 px-2.5 py-1 rounded bg-[#121622]/85 border border-stone-700 text-[11px] text-amber-200 cursor-pointer"
+            >
+              แชท ({chatMessages.length})
+            </button>
+          ) : (
+            <div
+              className={`flex flex-col w-[260px] sm:w-[310px] bg-[#101420]/90 border border-[#8c6a36]/60 rounded-lg overflow-hidden shadow-xl ${
+                isTouchLayout ? 'mb-36' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between px-1.5 py-1 bg-[#0b0e17] border-b border-stone-800 text-[10px]">
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      ['world', 'โลก'],
+                      ['map', 'แมพ'],
+                      ['party', 'ปาร์ตี้'],
+                      ['guild', 'กิลด์'],
+                    ] as const
+                  ).map(([ch, label]) => (
+                    <button
+                      key={ch}
+                      type="button"
+                      onClick={() => setChatChannel(ch)}
+                      className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                        chatChannel === ch ? 'bg-amber-600 text-stone-950' : 'text-stone-400 hover:text-stone-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {isTouchLayout && (
+                  <button
+                    type="button"
+                    onClick={() => setChatOpenOnMobile(false)}
+                    className="text-stone-400 hover:text-white px-1 cursor-pointer"
+                  >
+                    ซ่อน
+                  </button>
                 )}
               </div>
-            ))}
-          </div>
-          <form onSubmit={handleChatSubmit} className="flex items-center border-t border-stone-800 bg-[#0c0f17]">
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={() => setChatChannel((c) => (c === 'world' ? 'map' : 'world'))}
-              className="px-2 py-1.5 text-[11px] font-semibold text-amber-300 hover:text-amber-200 border-r border-stone-800 cursor-pointer shrink-0"
-            >
-              {chatChannel === 'world' ? 'โลก' : 'แมพ'}
-            </button>
-            <input
-              ref={chatInputRef}
-              type="text"
-              value={chatText}
-              onChange={(e) => setChatText(e.target.value)}
-              placeholder="พิมพ์แชท... (Enter)"
-              className="flex-1 bg-transparent px-2.5 py-1.5 text-xs text-stone-100 focus:outline-none"
-            />
-          </form>
+              <div ref={chatLogRef} className="h-[88px] overflow-y-auto px-2.5 py-1.5 space-y-1 text-[11px] rpg-scroll">
+                {chatMessages.map((msg) => (
+                  <div key={msg.id} className="leading-snug break-words">
+                    {msg.channel === 'system' ? (
+                      <span className="text-amber-300">{msg.text}</span>
+                    ) : (
+                      <>
+                        <span
+                          className={`font-semibold ${
+                            msg.channel === 'party'
+                              ? 'text-emerald-300'
+                              : msg.channel === 'guild'
+                                ? 'text-amber-300'
+                                : msg.channel === 'map'
+                                  ? 'text-teal-300'
+                                  : 'text-sky-300'
+                          }`}
+                        >
+                          [
+                          {msg.channel === 'world'
+                            ? 'โลก'
+                            : msg.channel === 'map'
+                              ? 'แมพ'
+                              : msg.channel === 'party'
+                                ? 'ปาร์ตี้'
+                                : 'กิลด์'}
+                          ] {msg.sender}:{' '}
+                        </span>
+                        <span className="text-stone-100">{msg.text}</span>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <form onSubmit={handleChatSubmit} className="flex items-center border-t border-stone-800 bg-[#0b0e17]">
+                <input
+                  ref={chatInputRef}
+                  type="text"
+                  value={chatText}
+                  onChange={(e) => setChatText(e.target.value)}
+                  placeholder="พิมพ์แชท หรือ /gm heal ... (Enter)"
+                  className="flex-1 bg-transparent px-2.5 py-1.5 text-xs text-stone-100 focus:outline-none"
+                />
+              </form>
+            </div>
+          )}
         </div>
 
-        {/* Bottom-Center Contextual Prompt + 5-Skill + 3-Item Hotbar */}
-        <div className="pointer-events-auto mx-auto md:mx-0 flex flex-col items-center gap-1.5">
-          {interactLabel && (
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onInteractOrPickup();
-              }}
-              className="px-4 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs shadow-lg cursor-pointer transition-colors"
-            >
-              {interactLabel}
-            </button>
-          )}
-
-          <div className="flex items-center gap-0.5 sm:gap-1.5 bg-[#141722]/92 border border-[#8c6a36]/70 rounded-lg p-1 sm:p-1.5 shadow-xl max-w-full overflow-x-auto">
-            {/* Auto-Hunt Toggle */}
-            {onToggleAutoHunt && (
+        {/* Desktop Hotbar (hidden when touch controls active) */}
+        {!isTouchLayout && (
+          <div className="pointer-events-auto mx-auto md:mx-0 flex flex-col items-center gap-1.5">
+            {interactLabel && (
               <button
                 type="button"
                 tabIndex={-1}
-                title="บอทล่ามอนสเตอร์อัตโนมัติ [Z]"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onToggleAutoHunt();
-                }}
-                className={`relative w-9 h-10 sm:w-11 sm:h-11 rounded-md border flex flex-col items-center justify-center cursor-pointer transition-colors shrink-0 ${
-                  autoHunt
-                    ? 'bg-emerald-500 border-emerald-200 text-stone-950 animate-pulse'
-                    : 'bg-stone-900 hover:bg-stone-800 border-stone-600 text-emerald-300'
-                }`}
+                onClick={onInteractOrPickup}
+                className="px-4 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs shadow-lg cursor-pointer"
               >
-                <Swords className="w-3.5 h-3.5" />
-                <span className="text-[7px] sm:text-[8px] font-bold leading-tight mt-0.5">
-                  {autoHunt ? 'บอท ON' : 'ออโต้'}
-                </span>
-                <span className="text-[7px] font-mono-num opacity-80">[Z]</span>
+                {interactLabel}
               </button>
             )}
 
-            {/* Basic Attack */}
-            <button
-              type="button"
-              tabIndex={-1}
-              title="โจมตีปกติ [Space]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onBasicAttack();
-              }}
-              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-stone-600 flex flex-col items-center justify-center cursor-pointer transition-colors shrink-0"
-            >
-              <span className="text-[9px] sm:text-[10px] font-bold text-amber-200">โจมตี</span>
-              <span className="text-[8px] sm:text-[9px] font-mono-num text-stone-400">[SPC]</span>
-            </button>
-
-            {/* Up to 5 Job Skills (1..5) */}
-            {cls.skills.slice(0, 5).map((skill, idx) => {
-              const readyAt = self.skillCooldowns[skill.id] ?? 0;
-              const cdRemaining = Math.max(0, readyAt - nowTick);
-              const onCd = cdRemaining > 0;
-              const notEnoughMp = self.mp < skill.mpCost;
-
-              return (
+            <div className="flex items-center gap-1 bg-[#121622]/94 border-2 border-[#a17b3e]/80 rounded-lg p-1.5 shadow-2xl">
+              {onToggleAutoHunt && (
                 <button
-                  key={skill.id}
                   type="button"
                   tabIndex={-1}
-                  title={`${skill.name} (MP ${skill.mpCost})${skill.isSpiritSkill ? ' [ทักษะแห่งจิต]' : ''} — ${skill.description}`}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onTriggerSkill(idx);
-                  }}
-                  className={`relative w-9 h-10 sm:w-11 sm:h-11 rounded-md border flex flex-col items-center justify-center overflow-hidden cursor-pointer transition-colors shrink-0 ${
-                    notEnoughMp
-                      ? 'bg-stone-900/70 border-stone-700 opacity-65'
-                      : skill.isSpiritSkill
-                        ? 'bg-[#1a1524] hover:bg-[#231b32] border-amber-400'
-                        : 'bg-stone-900 hover:bg-stone-800 border-amber-700/80'
+                  title="บอทล่ามอนสเตอร์อัตโนมัติ"
+                  onClick={onToggleAutoHunt}
+                  className={`relative w-11 h-11 rounded-md border flex flex-col items-center justify-center cursor-pointer ${
+                    autoHunt
+                      ? 'bg-emerald-500 border-emerald-200 text-stone-950 animate-pulse'
+                      : 'bg-stone-900 hover:bg-stone-800 border-stone-600 text-emerald-300'
                   }`}
                 >
-                  <AsuraSkillIcon skillId={skill.id} size={20} className="rounded-sm" alt={skill.name} />
-                  <span className="text-[8px] sm:text-[9px] font-semibold text-stone-100 truncate max-w-[34px] sm:max-w-[42px] leading-tight">
-                    {skill.name}
-                  </span>
-                  <span className="text-[7px] sm:text-[8px] font-mono-num text-sky-300 leading-none">
-                    {skill.mpCost}
-                  </span>
-                  <span className="absolute top-0.5 left-0.5 text-[8px] sm:text-[9px] font-mono-num font-bold text-amber-300">
-                    {idx + 1}
-                  </span>
-                  {skill.isSpiritSkill && (
-                    <span className="absolute top-0.5 right-0.5 text-[8px] text-amber-300">★</span>
-                  )}
-                  {onCd && (
-                    <div className="absolute inset-0 bg-stone-950/80 flex items-center justify-center text-[11px] font-mono-num font-bold text-amber-300">
-                      {(cdRemaining / 1000).toFixed(1)}
-                    </div>
-                  )}
+                  <Swords className="w-3.5 h-3.5" />
+                  <span className="text-[8px] font-bold">{autoHunt ? 'บอท ON' : 'ออโต้'}</span>
                 </button>
-              );
-            })}
+              )}
 
-            {/* Slot 6: HP Potion */}
-            <button
-              type="button"
-              tabIndex={-1}
-              title={getItemDef('pot_hp_small')?.description ?? 'น้ำยาฟื้นพลัง HP'}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onUseQuickItem('pot_hp');
-              }}
-              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-red-800/70 flex flex-col items-center justify-center gap-0.5 cursor-pointer shrink-0"
-            >
-              <AsuraItemIcon itemId="pot_hp_small" size={20} alt="น้ำยา HP" />
-              <span className="text-[9px] sm:text-[10px] font-mono-num font-bold text-stone-100 leading-none">x{hpPotCount}</span>
-              <span className="absolute top-0.5 left-0.5 text-[8px] sm:text-[9px] font-mono-num font-bold text-amber-300">6</span>
-            </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="โจมตีปกติ"
+                onClick={onBasicAttack}
+                className="relative w-11 h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-stone-600 flex flex-col items-center justify-center cursor-pointer"
+              >
+                <span className="text-[10px] font-bold text-amber-200">โจมตี</span>
+                <span className="text-[8px] font-mono-num text-stone-400">
+                  [{settings.keybinds.attack.replace('Space', 'SPC').replace('Key', '')}]
+                </span>
+              </button>
 
-            {/* Slot 7: MP Potion */}
-            <button
-              type="button"
-              tabIndex={-1}
-              title={getItemDef('pot_mp_small')?.description ?? 'น้ำยามานา MP'}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onUseQuickItem('pot_mp');
-              }}
-              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-blue-800/70 flex flex-col items-center justify-center gap-0.5 cursor-pointer shrink-0"
-            >
-              <AsuraItemIcon itemId="pot_mp_small" size={20} alt="น้ำยา MP" />
-              <span className="text-[9px] sm:text-[10px] font-mono-num font-bold text-stone-100 leading-none">x{mpPotCount}</span>
-              <span className="absolute top-0.5 left-0.5 text-[8px] sm:text-[9px] font-mono-num font-bold text-amber-300">7</span>
-            </button>
+              {hotbar.map((entry, idx) => {
+                const keyLabel = (settings.keybinds.slots[idx] ?? `Digit${idx + 1}`)
+                  .replace('Digit', '')
+                  .replace('Key', '');
 
-            {/* Slot 8: Town Return Scroll */}
-            <button
-              type="button"
-              tabIndex={-1}
-              title={getItemDef('scroll_town')?.description ?? 'หินวาร์ปกลับเมือง'}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onUseQuickItem('scroll_town');
-              }}
-              className="relative w-9 h-10 sm:w-11 sm:h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-sky-700/70 flex flex-col items-center justify-center gap-0.5 cursor-pointer shrink-0"
-            >
-              <AsuraItemIcon itemId="scroll_town" size={20} alt="หินวาร์ปกลับเมือง" />
-              <span className="text-[9px] sm:text-[10px] font-mono-num font-bold text-stone-100 leading-none">x{scrollCount}</span>
-              <span className="absolute top-0.5 left-0.5 text-[8px] sm:text-[9px] font-mono-num font-bold text-amber-300">8</span>
-            </button>
+                if (!entry) {
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => onToggleModal('status')}
+                      className="relative w-11 h-11 rounded-md bg-stone-950/80 border border-stone-800 flex items-center justify-center text-[10px] text-stone-600 cursor-pointer"
+                    >
+                      <span className="absolute top-0.5 left-1 text-[8px] font-mono-num text-stone-500">{keyLabel}</span>
+                      ว่าง
+                    </button>
+                  );
+                }
+
+                if (entry.kind === 'skill') {
+                  const sk = cls.skills.find((s) => s.id === entry.refId);
+                  if (!sk) return null;
+                  const skLv = self.skillLevels?.[sk.id] ?? 1;
+                  const eff = getSkillEffectiveStats(sk, skLv);
+                  const cdRem = Math.max(0, (self.skillCooldowns[sk.id] ?? 0) - nowTick);
+                  const notEnoughMp = self.mp < eff.mpCost;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      tabIndex={-1}
+                      title={`${sk.name} Lv.${skLv} (MP ${eff.mpCost})`}
+                      onClick={() => onTriggerHotbarSlot(idx)}
+                      className={`relative w-11 h-11 rounded-md border flex flex-col items-center justify-center overflow-hidden cursor-pointer ${
+                        notEnoughMp
+                          ? 'bg-stone-900/70 border-stone-700 opacity-65'
+                          : 'bg-stone-900 hover:bg-stone-800 border-amber-700/80'
+                      }`}
+                    >
+                      <AsuraSkillIcon skillId={sk.id} size={20} alt={sk.name} />
+                      <span className="text-[8px] font-semibold text-stone-100 truncate max-w-[40px] leading-tight">
+                        {sk.name}
+                      </span>
+                      <span className="text-[7px] font-mono-num text-sky-300 leading-none">{eff.mpCost}</span>
+                      <span className="absolute top-0.5 left-0.5 text-[8px] font-mono-num font-bold text-amber-300">{keyLabel}</span>
+                      {skLv > 1 && (
+                        <span className="absolute top-0.5 right-0.5 text-[7px] font-mono-num text-emerald-300">L{skLv}</span>
+                      )}
+                      {cdRem > 0 && (
+                        <div className="absolute inset-0 bg-stone-950/80 flex items-center justify-center text-[11px] font-mono-num font-bold text-amber-300">
+                          {(cdRem / 1000).toFixed(1)}
+                        </div>
+                      )}
+                    </button>
+                  );
+                }
+
+                const def = getItemDef(entry.refId);
+                const qty =
+                  entry.refId === 'pot_hp_small'
+                    ? countItem('pot_hp_small') + countItem('pot_hp_med')
+                    : countItem(entry.refId);
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    tabIndex={-1}
+                    title={def?.name ?? entry.refId}
+                    onClick={() => onTriggerHotbarSlot(idx)}
+                    className="relative w-11 h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-sky-700/70 flex flex-col items-center justify-center gap-0.5 cursor-pointer"
+                  >
+                    <AsuraItemIcon itemId={entry.refId} wikiId={def?.wikiId} size={20} alt={def?.name ?? entry.refId} />
+                    <span className="text-[9px] font-mono-num font-bold text-stone-100 leading-none">x{qty}</span>
+                    <span className="absolute top-0.5 left-0.5 text-[8px] font-mono-num font-bold text-amber-300">{keyLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )}
 
-        <div className="hidden md:block w-[120px]" />
+        <div className="hidden md:block w-[110px]" />
+      </div>
+
+      {/* FULL-WIDTH CLASSIC MMORPG BOTTOM EXP BAR */}
+      <div className="fixed inset-x-0 bottom-0 h-3 bg-stone-950/95 border-t border-[#8c6a36]/70 pointer-events-none z-20">
+        <div
+          className="h-full bg-gradient-to-r from-amber-600 via-yellow-400 to-amber-300 transition-all duration-200"
+          style={{ width: `${expPct}%` }}
+        />
+        <div className="absolute inset-0 flex items-center justify-center text-[9px] font-mono-num font-bold text-white drop-shadow">
+          EXP {self.exp.toLocaleString()} / {self.expToNext.toLocaleString()} ({expPct.toFixed(1)}%)
+        </div>
       </div>
     </div>
   );

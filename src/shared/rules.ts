@@ -164,6 +164,79 @@ export function inferSkillElement(
   return fallbackElement;
 }
 
+export const TILE_LOGICAL = 24;
+export const ISO_TILE_W = 64;
+export const ISO_TILE_H = 32;
+
+export function worldToIso(wx: number, wy: number): { isoX: number; isoY: number } {
+  const tx = wx / TILE_LOGICAL;
+  const ty = wy / TILE_LOGICAL;
+  return {
+    isoX: (tx - ty) * (ISO_TILE_W * 0.5),
+    isoY: (tx + ty) * (ISO_TILE_H * 0.5),
+  };
+}
+
+export function isoToWorld(isoX: number, isoY: number): { x: number; y: number } {
+  const halfW = ISO_TILE_W * 0.5;
+  const halfH = ISO_TILE_H * 0.5;
+  const tx = (isoX / halfW + isoY / halfH) * 0.5;
+  const ty = (isoY / halfH - isoX / halfW) * 0.5;
+  return {
+    x: tx * TILE_LOGICAL,
+    y: ty * TILE_LOGICAL,
+  };
+}
+
+export function screenDirToWorldDir(sx: number, sy: number): { x: number; y: number } {
+  const rawX = sx + sy * 2;
+  const rawY = sy * 2 - sx;
+  const len = Math.hypot(rawX, rawY);
+  if (len < 1e-6) return { x: 0, y: 0 };
+  return { x: rawX / len, y: rawY / len };
+}
+
+export function worldDirToScreenDir(wx: number, wy: number): { x: number; y: number } {
+  const rawX = wx - wy;
+  const rawY = (wx + wy) * 0.5;
+  const len = Math.hypot(rawX, rawY);
+  if (len < 1e-6) return { x: 0, y: 1 };
+  return { x: rawX / len, y: rawY / len };
+}
+
+export function getSkillEffectiveStats(
+  skill: import('./types').SkillDef,
+  skillLevel = 1,
+): {
+  level: number;
+  multiplier: number;
+  mpCost: number;
+  cooldownMs: number;
+} {
+  const lv = Math.max(1, Math.min(10, Math.floor(skillLevel || 1)));
+  return {
+    level: lv,
+    multiplier: Number((skill.multiplier * (1 + (lv - 1) * 0.12)).toFixed(2)),
+    mpCost: Math.max(2, Math.round(skill.mpCost * (1 + (lv - 1) * 0.04))),
+    cooldownMs: Math.max(350, Math.round(skill.cooldownMs * (1 - (lv - 1) * 0.03))),
+  };
+}
+
+export function createDefaultHotbar(classId: JobId): Array<import('./types').HotbarEntry | null> {
+  const cls = CLASSES[classId] ?? CLASSES.cadet;
+  const slots: Array<import('./types').HotbarEntry | null> = [null, null, null, null, null, null, null, null];
+  for (let i = 0; i < 5; i++) {
+    const sk = cls.skills[i];
+    if (sk) {
+      slots[i] = { kind: 'skill', refId: sk.id };
+    }
+  }
+  slots[5] = { kind: 'item', refId: 'pot_hp_small' };
+  slots[6] = { kind: 'item', refId: 'pot_mp_small' };
+  slots[7] = { kind: 'item', refId: 'scroll_town' };
+  return slots;
+}
+
 export function expRequiredForLevel(level: number): number {
   const lv = Math.max(1, Math.floor(level));
   return Math.floor(70 * Math.pow(lv, 1.48) + 35 * lv);
@@ -736,6 +809,7 @@ export function applyExpAndLevelUp(
     | 'exp'
     | 'expToNext'
     | 'statPoints'
+    | 'skillPoints'
     | 'baseStats'
     | 'equipped'
     | 'classId'
@@ -762,6 +836,7 @@ export function applyExpAndLevelUp(
     player.exp -= player.expToNext;
     player.level += 1;
     player.statPoints += 5;
+    player.skillPoints = (player.skillPoints ?? 0) + 1;
     player.expToNext = expRequiredForLevel(player.level);
     levelsGained += 1;
   }
@@ -1275,7 +1350,17 @@ export function createStarterPlayer(
     mp: derived.maxMp,
     maxMp: derived.maxMp,
     gold: 800,
+    cashGems: 300,
     statPoints: 3,
+    skillPoints: 2,
+    skillLevels: {},
+    hotbarBindings: createDefaultHotbar(cls.id),
+    title: 'นักผจญภัยฝึกหัด',
+    unlockedTitles: ['นักผจญภัยฝึกหัด', 'ผู้พิทักษ์เซาท์เทิร์นฟอร์ท'],
+    guildId: null,
+    guildName: null,
+    partyId: null,
+    isGm: false,
     baseStats,
     equipped,
     inventory: [
@@ -1292,6 +1377,8 @@ export function createStarterPlayer(
     skillCooldowns: {},
     buffUntil: 0,
     lastAttackAt: 0,
+    lastHurtAt: 0,
+    lastCastAt: 0,
     isMoving: false,
     activeElement: 'ปกติ',
     professions,

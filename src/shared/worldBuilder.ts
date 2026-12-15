@@ -19,10 +19,10 @@ interface GraphEdge {
 }
 
 export function worldSizeForWikiGrid(g: number): number {
-  if (g <= 96) return 1024;
-  if (g <= 160) return 1280;
-  if (g <= 256) return 1536;
-  return 1920;
+  if (g <= 96) return 2400; // 100 x 100 tiles (24px/tile)
+  if (g <= 160) return 2880; // 120 x 120 tiles
+  if (g <= 256) return 3600; // 150 x 150 tiles
+  return 4800; // 200 x 200 tiles
 }
 
 export function wikiCellToWorld(cx: number, cy: number, g: number, worldSize: number): { x: number; y: number } {
@@ -162,17 +162,17 @@ function getZoneTheme(dir: WikiDirectoryMap): {
 function buildObstaclesForMap(width: number, height: number, dir: WikiDirectoryMap, kind: RectObstacle['kind']): RectObstacle[] {
   if (dir.saveZone) {
     return [
-      { x: 290, y: 210, w: 170, h: 95, kind: 'shrine', label: dir.nameTh.slice(0, 18) },
-      { x: width - 460, y: 210, w: 170, h: 95, kind: 'shrine' },
-      { x: 310, y: height - 300, w: 100, h: 80, kind: 'pillar' },
-      { x: width - 410, y: height - 300, w: 100, h: 80, kind: 'pillar' },
+      { x: Math.round(width * 0.2), y: Math.round(height * 0.16), w: 220, h: 140, kind: 'shrine', buildingStyle: 'castle', label: dir.nameTh.slice(0, 18) },
+      { x: Math.round(width * 0.66), y: Math.round(height * 0.16), w: 200, h: 130, kind: 'shrine', buildingStyle: 'shop' },
+      { x: Math.round(width * 0.2), y: Math.round(height * 0.68), w: 180, h: 120, kind: 'shrine', buildingStyle: 'wooden_house' },
+      { x: Math.round(width * 0.68), y: Math.round(height * 0.68), w: 180, h: 120, kind: 'shrine', buildingStyle: 'stone_house' },
     ];
   }
   return [
-    { x: 340, y: 260, w: 105, h: 95, kind },
-    { x: width - 445, y: 260, w: 105, h: 95, kind },
-    { x: 340, y: height - 355, w: 105, h: 95, kind },
-    { x: width - 445, y: height - 355, w: 105, h: 95, kind },
+    { x: Math.round(width * 0.22), y: Math.round(height * 0.22), w: 140, h: 120, kind },
+    { x: Math.round(width * 0.72), y: Math.round(height * 0.22), w: 140, h: 120, kind },
+    { x: Math.round(width * 0.22), y: Math.round(height * 0.72), w: 140, h: 120, kind },
+    { x: Math.round(width * 0.72), y: Math.round(height * 0.72), w: 140, h: 120, kind },
   ];
 }
 
@@ -265,20 +265,21 @@ function selectMonsterSpawns(
   const secondary = scoredNonBoss[(hash + 1) % Math.min(5, scoredNonBoss.length)]?.m ?? primary;
 
   const spawns: MapDef['monsterSpawns'] = [];
+  const fieldSpread = Math.round(width * 0.14);
   if (primary) {
     spawns.push({
       monsterId: primary.id,
       x: Math.round(width * 0.34),
       y: Math.round(height * 0.38),
       count: 4,
-      spread: 210,
+      spread: fieldSpread,
     });
     spawns.push({
       monsterId: primary.id,
       x: Math.round(width * 0.66),
       y: Math.round(height * 0.64),
       count: 3,
-      spread: 200,
+      spread: fieldSpread,
     });
   }
   if (secondary && secondary.id !== primary?.id) {
@@ -287,7 +288,7 @@ function selectMonsterSpawns(
       x: Math.round(width * 0.64),
       y: Math.round(height * 0.36),
       count: 3,
-      spread: 200,
+      spread: fieldSpread,
     });
   }
 
@@ -384,7 +385,7 @@ export function buildAllConnectedMaps(
   for (const dir of WIKI_MAP_DIRECTORY) {
     dirBySlug.set(dir.slug, dir);
     const detail = WIKI_MAP_DETAILS[dir.slug];
-    const width = detail ? worldSizeForWikiGrid(detail.g) : dir.saveZone ? 1280 : 1536;
+    const width = detail ? worldSizeForWikiGrid(detail.g) : dir.saveZone ? 2400 : 2880;
     const height = width;
     const theme = getZoneTheme(dir);
     const obstacles = detail
@@ -627,20 +628,20 @@ export function buildAllConnectedMaps(
     totalOnSide: number,
     mDef: MapDef,
   ): { x: number; y: number } => {
-    const offset = (indexOnSide - (totalOnSide - 1) / 2) * 165;
+    const offset = (indexOnSide - (totalOnSide - 1) / 2) * 210;
     if (mapId === 'town') {
-      if (side === 'W') return { x: 120, y: Math.round(540 + offset) };
-      if (side === 'S') return { x: Math.round(500 + offset), y: 960 };
-      if (side === 'E') return { x: 1380, y: Math.round(380 + offset) };
-      return { x: Math.round(740 + offset), y: 95 };
+      if (side === 'W') return { x: 160, y: Math.round(mDef.height / 2 + offset) };
+      if (side === 'S') return { x: Math.round(mDef.width * 0.36 + offset), y: mDef.height - 150 };
+      if (side === 'E') return { x: mDef.width - 160, y: Math.round(mDef.height * 0.36 + offset) };
+      return { x: Math.round(mDef.width / 2 + offset), y: 150 };
     }
     if (mapId === 'meadow' && side === 'N') {
-      return { x: Math.round(700 + offset), y: 90 };
+      return { x: Math.round(mDef.width * 0.45 + offset), y: 150 };
     }
-    if (side === 'N') return { x: Math.round(mDef.width / 2 + offset), y: 90 };
-    if (side === 'S') return { x: Math.round(mDef.width / 2 + offset), y: mDef.height - 90 };
-    if (side === 'W') return { x: 90, y: Math.round(mDef.height / 2 + offset) };
-    return { x: mDef.width - 90, y: Math.round(mDef.height / 2 + offset) };
+    if (side === 'N') return { x: Math.round(mDef.width / 2 + offset), y: 150 };
+    if (side === 'S') return { x: Math.round(mDef.width / 2 + offset), y: mDef.height - 150 };
+    if (side === 'W') return { x: 150, y: Math.round(mDef.height / 2 + offset) };
+    return { x: mDef.width - 150, y: Math.round(mDef.height / 2 + offset) };
   };
 
   const extraByMap = new Map<string, Array<{ to: string; side: EdgeSide }>>();

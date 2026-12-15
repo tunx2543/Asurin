@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Sparkles, Trash2 } from 'lucide-react';
 import { HAIR_COLORS, HAIR_STYLE_MAX } from '../shared/fashionData';
-import { CLASSES, JOBS, JOB_ORDER } from '../shared/gameData';
+import { CLASSES, JOBS, JOB_ORDER, MAPS } from '../shared/gameData';
 import { createDefaultFashion } from '../shared/rules';
-import type { FashionLoadout, GenderId, JobId, PlayerState, RaceId } from '../shared/types';
+import type { FashionLoadout, GenderId, JobId, PlayerState, RaceId, SavedCharacterSummary } from '../shared/types';
 import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
 
 interface TitleScreenProps {
+  serverCharacters: SavedCharacterSummary[];
+  loadingServerChars: boolean;
   savedPlayer: Partial<PlayerState> | null;
   onStartNew: (
     name: string,
@@ -15,6 +17,8 @@ interface TitleScreenProps {
     fashion: Partial<FashionLoadout>,
     trialLv45: boolean,
   ) => void;
+  onContinueServerChar: (characterId: string) => void;
+  onDeleteServerChar: (characterId: string) => void;
   onContinueSaved: () => void;
   onClearSaved: () => void;
 }
@@ -46,8 +50,12 @@ const RACE_CONFIG: Array<{
 ];
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
+  serverCharacters,
+  loadingServerChars,
   savedPlayer,
   onStartNew,
+  onContinueServerChar,
+  onDeleteServerChar,
   onContinueSaved,
   onClearSaved,
 }) => {
@@ -99,7 +107,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       }
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        if (savedPlayer) {
+        if (serverCharacters.length > 0) {
+          onContinueServerChar(serverCharacters[0].characterId);
+        } else if (savedPlayer) {
           onContinueSaved();
         } else {
           handleStart();
@@ -118,6 +128,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const savedFashion = createDefaultFashion(savedPlayer?.fashion);
 
   const raceT1T2 = JOB_ORDER.map((id) => JOBS[id]).filter((j) => j.race === race && j.tier !== 'T0');
+  const hasAnySaved = serverCharacters.length > 0 || Boolean(savedPlayer && savedPlayer.name && savedJob);
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#0c1018] flex flex-col justify-between">
@@ -137,8 +148,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       />
 
       {/* Main Content */}
-      <div className="relative z-10 flex-1 flex items-center px-5 md:px-10 lg:px-14 py-4 overflow-y-auto rpg-scroll">
-        <div className="w-full max-w-[740px] space-y-4">
+      <div className="relative z-10 flex-1 flex items-center px-4 md:px-10 lg:px-14 py-4 overflow-y-auto rpg-scroll">
+        <div className="w-full max-w-[780px] space-y-3.5">
           {/* Crest & Title */}
           <div className="flex items-center gap-3.5">
             <svg
@@ -164,57 +175,126 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <h1 className="font-display text-2xl sm:text-3xl md:text-4xl font-bold tracking-wide text-amber-100 leading-tight">
                 อสุรินทร์ ออนไลน์
               </h1>
-              <p className="font-display text-[11px] sm:text-xs tracking-[0.14em] text-amber-400/90 mt-0.5">
-                ASURIN ONLINE · 22 อาชีพ · 511 สกิล · 1,529+ แฟชั่น · สารานุกรม Asura Wiki
+              <p className="font-display text-[11px] sm:text-xs tracking-[0.12em] text-amber-400/90 mt-0.5">
+                ASURIN ONLINE · 2D ISOMETRIC PIXEL MMORPG · 22 อาชีพ · 257 แผนที่ · เซฟตัวละครบนเซิร์ฟเวอร์
               </p>
             </div>
           </div>
 
-          {/* Continue Saved Character Strip */}
-          {savedPlayer && savedPlayer.name && savedJob && (
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#151821]/92 border border-amber-600/50 rounded-lg px-3.5 py-2.5">
-              <div className="flex items-center gap-2.5">
-                <div className="w-11 h-11 rounded-md bg-[#0b0e15] border border-amber-500/60 flex items-center justify-center overflow-hidden shrink-0">
-                  <CharacterPreviewCanvas
-                    race={savedRace}
-                    classId={savedJob.id}
-                    fashion={savedFashion}
-                    weaponItemId={savedPlayer.equipped?.weapon?.itemId ?? savedJob.starterWeaponId}
-                    weaponPlus={savedPlayer.equipped?.weapon?.plusLevel ?? 0}
-                    weaponColor={savedPlayer.equipped?.weapon?.debiumColor}
-                    width={44}
-                    height={44}
-                    scale={0.75}
-                  />
-                </div>
-                <div>
-                  <div className="text-sm font-semibold text-amber-100">
-                    {savedPlayer.name} · Lv.{savedPlayer.level ?? 1}
-                  </div>
-                  <div className="text-xs text-stone-300 tabular-nums">
-                    {savedJob.name} ({savedRace === 'human' ? 'มนุษย์' : 'อสุรา'}) ·{' '}
-                    {(savedPlayer.gold ?? 0).toLocaleString()} G
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  data-start="true"
-                  onClick={onContinueSaved}
-                  className="px-4 py-2 rounded-md bg-amber-600 hover:bg-amber-500 text-stone-950 font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  เล่นต่อทันที
-                </button>
-                <button
-                  type="button"
-                  onClick={onClearSaved}
-                  className="px-3 py-2 rounded-md bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  ล้างเซฟ
-                </button>
+          {/* Server Saved Characters */}
+          {loadingServerChars ? (
+            <div className="bg-[#151821]/85 border border-stone-700 rounded-lg px-4 py-2.5 text-xs text-stone-300">
+              กำลังโหลดข้อมูลตัวละครที่บันทึกไว้บนเซิร์ฟเวอร์...
+            </div>
+          ) : serverCharacters.length > 0 ? (
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-amber-300">ตัวละครของคุณที่บันทึกไว้บนเซิร์ฟเวอร์ ({serverCharacters.length})</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {serverCharacters.slice(0, 4).map((ch, idx) => {
+                  const jDef = CLASSES[ch.classId] ?? CLASSES.cadet;
+                  const mapName = MAPS[ch.mapId]?.name ?? ch.mapId;
+                  return (
+                    <div
+                      key={ch.characterId}
+                      className="flex items-center justify-between gap-2.5 bg-[#151821]/92 border border-amber-600/55 rounded-lg px-3 py-2 shadow-lg"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-11 h-11 rounded-md bg-[#0b0e15] border border-amber-500/60 flex items-center justify-center overflow-hidden shrink-0">
+                          <CharacterPreviewCanvas
+                            race={ch.race}
+                            classId={ch.classId}
+                            fashion={createDefaultFashion(ch.fashion)}
+                            weaponItemId={jDef.starterWeaponId}
+                            rebirthCount={ch.rebirthCount}
+                            width={44}
+                            height={44}
+                            scale={0.75}
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-amber-100 truncate">
+                            {ch.rebirthCount > 0 ? `★${ch.rebirthCount} ` : ''}
+                            {ch.name} · Lv.{ch.level}
+                          </div>
+                          <div className="text-[11px] text-stone-300 truncate">
+                            {jDef.name} · {mapName}
+                          </div>
+                          <div className="text-[10px] font-mono-num text-amber-300 truncate">
+                            {ch.gold.toLocaleString()} G{ch.guildName ? ` · [${ch.guildName}]` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          data-start={idx === 0 ? 'true' : undefined}
+                          onClick={() => onContinueServerChar(ch.characterId)}
+                          className="px-3 py-1.5 rounded-md bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold text-xs cursor-pointer whitespace-nowrap"
+                        >
+                          เข้าเล่น
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`ลบตัวละคร ${ch.name}`}
+                          onClick={() => onDeleteServerChar(ch.characterId)}
+                          className="p-1.5 rounded-md bg-stone-800 hover:bg-red-700 text-stone-300 hover:text-white cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
+          ) : (
+            savedPlayer &&
+            savedPlayer.name &&
+            savedJob && (
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-[#151821]/92 border border-amber-600/50 rounded-lg px-3.5 py-2.5">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-11 h-11 rounded-md bg-[#0b0e15] border border-amber-500/60 flex items-center justify-center overflow-hidden shrink-0">
+                    <CharacterPreviewCanvas
+                      race={savedRace}
+                      classId={savedJob.id}
+                      fashion={savedFashion}
+                      weaponItemId={savedPlayer.equipped?.weapon?.itemId ?? savedJob.starterWeaponId}
+                      weaponPlus={savedPlayer.equipped?.weapon?.plusLevel ?? 0}
+                      weaponColor={savedPlayer.equipped?.weapon?.debiumColor}
+                      width={44}
+                      height={44}
+                      scale={0.75}
+                    />
+                  </div>
+                  <div>
+                    <div className="text-sm font-semibold text-amber-100">
+                      {savedPlayer.name} · Lv.{savedPlayer.level ?? 1}
+                    </div>
+                    <div className="text-xs text-stone-300 tabular-nums">
+                      {savedJob.name} ({savedRace === 'human' ? 'มนุษย์' : 'อสุรา'}) ·{' '}
+                      {(savedPlayer.gold ?? 0).toLocaleString()} G
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-start="true"
+                    onClick={onContinueSaved}
+                    className="px-4 py-2 rounded-md bg-amber-600 hover:bg-amber-500 text-stone-950 font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    เล่นต่อทันที
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClearSaved}
+                    className="px-3 py-2 rounded-md bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    ล้างเซฟ
+                  </button>
+                </div>
+              </div>
+            )
           )}
 
           {/* Character Creation Panel */}
@@ -372,17 +452,17 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 <span className="flex items-center gap-1">
                   <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                   <span>
-                    <strong className="text-amber-300">โหมดทดลอง 22 อาชีพ Lv.45</strong> (รับ 50,000 G ลองสกิล+ห้องชุดทันที)
+                    <strong className="text-amber-300">โหมดทดลอง 22 อาชีพ Lv.45</strong> (รับ 50,000 G + 800 เพชร)
                   </span>
                 </span>
               </label>
 
               <button
                 type="submit"
-                data-start={savedPlayer ? undefined : 'true'}
+                data-start={hasAnySaved ? undefined : 'true'}
                 className="px-6 py-2.5 rounded-md bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                เข้าสู่โลกอสุรินทร์
+                สร้างตัวละคร &amp; เข้าสู่โลก
               </button>
             </div>
           </form>
@@ -391,7 +471,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
       {/* Bottom Control Hint */}
       <footer className="relative z-10 px-5 md:px-10 lg:px-14 py-2.5 text-[11px] sm:text-xs text-stone-300/90">
-        WASD เดิน · 1-5 ใช้สกิลอาชีพ · 6-8 น้ำยา/วาร์ป · J สายอาชีพ/ดวงจิต · F ห้องลองชุดแฟชั่น · K สารานุกรม Wiki · E คุย NPC / เก็บของ
+        WASD เดิน 8 ทิศทาง · 1-8 คีย์ลัดสกิล/ยา · J สายอาชีพ · F แฟชั่น · G แผนที่ 257 แมพ · มือถือใช้จอยสติ๊กซ้าย-ขวาได้ทันที
       </footer>
     </main>
   );

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -13,6 +16,7 @@ import {
   canDrawSpirit,
   canEquipItemForJob,
   changeFusionOptions,
+  createDefaultHotbar,
   createStarterPlayer,
   ensurePetSkillsForLevel,
   executeCharacterRebirth,
@@ -28,14 +32,21 @@ import {
   getPetBonusSummary,
   getPetUnlockedSlotCount,
   getPowderForSnackItemId,
+  getSkillEffectiveStats,
   getWeaponVisualKind,
   inferSkillElement,
+  isoToWorld,
   petExpRequired,
   resolveMapPosition,
   rollFusionOptions,
   rollRandomDistinctPetSkill,
+  screenDirToWorldDir,
+  TILE_LOGICAL,
   upgradeFusionValues,
+  worldDirToScreenDir,
+  worldToIso,
 } from './rules';
+import { ServerDatabase } from '../server/database';
 import { getRandomRebirthGearIds } from './itemResolver';
 import {
   ASURA_EXCHANGE_OFFERS,
@@ -50,7 +61,7 @@ import {
   SOUL_GEM_OPTIONS,
 } from './asuraSystemsData';
 import { resolveItemSpriteRect } from './asuraAssetsCatalog';
-import { ITEMS, JOBS, JOB_ORDER, MAP_ORDER, MAPS, MONSTERS } from './gameData';
+import { ITEMS, JOBS, JOB_ORDER, MAP_ORDER, MAPS, MONSTERS, NPCS } from './gameData';
 import {
   ASURA_PETS,
   ASURA_PET_SKILLS,
@@ -833,5 +844,87 @@ test('weapon visual mapping, buff profiles, and all 22 job skills match specs', 
   const spearCd = calculateDerivedStats(spearP.baseStats, 10, spearP.equipped, 'paladin').attackCooldownMs;
   assert.ok(daggerCd < swordCd && swordCd < spearCd, `Expected dagger(${daggerCd}) < sword(${swordCd}) < spear(${spearCd})`);
 });
+
+test('expanded 100x100-200x200 maps, 2:1 isometric math, skill scaling, and ServerDatabase persistence work', () => {
+  // All 7 main maps are at least 100x100 tiles (2400px), and boss_sanctum is 200x200 tiles (4800px)
+  for (const mapId of MAP_ORDER) {
+    const m = MAPS[mapId];
+    assert.ok(m.width >= 100 * TILE_LOGICAL, `Map ${mapId} width ${m.width} < 100 tiles`);
+    assert.ok(m.height >= 100 * TILE_LOGICAL, `Map ${mapId} height ${m.height} < 100 tiles`);
+  }
+  assert.equal(MAPS.boss_sanctum.width, 200 * TILE_LOGICAL);
+  assert.equal(MAPS.boss_sanctum.height, 200 * TILE_LOGICAL);
+  for (const npcId of ['npc_storage', 'npc_gacha', 'npc_mayor']) {
+    assert.ok(NPCS.some((n) => n.id === npcId), `Expected town NPC ${npcId}`);
+  }
+
+  // 2:1 Isometric projection round-trip
+  const iso = worldToIso(1248, 864);
+  const back = isoToWorld(iso.isoX, iso.isoY);
+  assert.ok(Math.abs(back.x - 1248) < 1e-6);
+  assert.ok(Math.abs(back.y - 864) < 1e-6);
+
+  // Screen Up (0, -1) converts to world direction whose screen projection points Up (0, -1)
+  const wUp = screenDirToWorldDir(0, -1);
+  const sUp = worldDirToScreenDir(wUp.x, wUp.y);
+  assert.ok(Math.abs(sUp.x) < 1e-6 && sUp.y < -0.99);
+
+  // Skill scaling & skillPoints per level up
+  const caster = createStarterPlayer('sk_1', 'จอมเวท', 'caster');
+  const hotbar = createDefaultHotbar('caster');
+  assert.equal(hotbar.length, 8);
+  assert.equal(hotbar[5]?.refId, 'pot_hp_small');
+  const baseSkill = JOBS.caster.skills[0];
+  const lv1 = getSkillEffectiveStats(baseSkill, 1);
+  const lv5 = getSkillEffectiveStats(baseSkill, 5);
+  assert.ok(lv5.multiplier > lv1.multiplier);
+  assert.ok(lv5.cooldownMs <= lv1.cooldownMs);
+
+  const beforeSp = caster.skillPoints ?? 0;
+  applyExpAndLevelUp(caster, expRequiredForLevel(1) + 5);
+  assert.equal(caster.skillPoints, beforeSp + 1);
+
+  // ServerDatabase persistence round-trip
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'asurin_db_test_'));
+  const dbPath = path.join(tmpDir, 'test_db.json');
+  try {
+    const db1 = new ServerDatabase(dbPath);
+    caster.accountKey = 'acc_test_1';
+    caster.characterId = 'char_test_1';
+    caster.gold = 99999;
+    caster.cashGems = 250;
+    db1.saveCharacter(caster, true);
+    db1.setStorage('acc_test_1', {
+      items: [{ uid: 'vault_1', itemId: 'stone_upgrade', quantity: 12, plusLevel: 0 }],
+      gold: 50000,
+    });
+    db1.saveGuild({
+      id: 'g_1',
+      name: 'ภาคีอสุรินทร์',
+      tag: 'ASR',
+      leaderId: 'char_test_1',
+      leaderName: caster.name,
+      level: 1,
+      treasuryGold: 10000,
+      notice: 'ทดสอบกิลด์',
+      members: [{ id: 'char_test_1', name: caster.name, classId: 'caster', level: 2, role: 'leader', online: true }],
+    });
+
+    const db2 = new ServerDatabase(dbPath);
+    const loaded = db2.getCharacter('char_test_1');
+    assert.ok(loaded);
+    assert.equal(loaded.gold, 99999);
+    assert.equal(loaded.cashGems, 250);
+    assert.equal(db2.listCharactersByAccount('acc_test_1').length, 1);
+    assert.equal(db2.getStorage('acc_test_1').gold, 50000);
+    assert.equal(db2.getStorage('acc_test_1').items[0].quantity, 12);
+    assert.equal(db2.getAllGuilds().g_1.name, 'ภาคีอสุรินทร์');
+    assert.equal(db2.deleteCharacter('char_test_1', 'acc_test_1'), true);
+    assert.equal(db2.getCharacter('char_test_1'), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 

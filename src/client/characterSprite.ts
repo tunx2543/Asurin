@@ -43,6 +43,10 @@ export interface CharacterSpriteParams {
   weaponColor?: DebiumColorId;
   mountRank?: number;
   lastSwingAt?: number;
+  lastHurtAt?: number;
+  lastCastAt?: number;
+  hp?: number;
+  armorItemId?: string;
   lastAttackVfx?: SkillVfxStyle;
   buffActive?: boolean;
   buffProfile?: BuffProfileId | null;
@@ -447,9 +451,26 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     spriteScale = getMountScaleForWorld(mountFrame.mountHeight, p.maxMountHeight ?? 132);
   }
 
+  const isDead = p.hp !== undefined && p.hp <= 0;
+  const hurtElapsed = p.nowEpoch - (p.lastHurtAt ?? 0);
+  const isHurtFlash = !isDead && hurtElapsed >= 0 && hurtElapsed < 200;
+  const castElapsed = p.nowEpoch - (p.lastCastAt ?? 0);
+  const isCasting = !isDead && castElapsed >= 0 && castElapsed < 420;
+
   ctx.save();
   ctx.translate(p.x, p.y);
   if (scale !== 1) ctx.scale(scale, scale);
+
+  if (isHurtFlash) {
+    const shakeX = Math.sin(p.nowPerf * 0.18) * 2.5;
+    ctx.translate(shakeX, 0);
+  }
+
+  if (isDead) {
+    ctx.translate(0, 8);
+    ctx.rotate(-Math.PI * 0.44);
+    ctx.globalAlpha = 0.62;
+  }
 
   // 1. Authentic Asura Shadow PNG
   const shadowKind = mount ? 'medium' : 'player';
@@ -465,6 +486,17 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     ctx.beginPath();
     ctx.ellipse(0, groundY + 2, mount ? 22 : 14, mount ? 8 : 5.5, 0, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  if (isCasting) {
+    const castT = castElapsed / 420;
+    ctx.save();
+    ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - castT) * 0.88})`;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.ellipse(0, groundY + 2, 18 + castT * 18, 8 + castT * 8, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
   const auraEffectName = parseAuraEffectName(aura?.id);
@@ -749,6 +781,9 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     ctx.translate(0, groundY);
     if (spriteScale !== 1) ctx.scale(spriteScale, spriteScale);
     ctx.imageSmoothingEnabled = false;
+    if (isHurtFlash) {
+      ctx.filter = 'brightness(1.9) sepia(0.45) hue-rotate(-35deg)';
+    }
     if (bodyTilt !== 0) ctx.rotate(bodyTilt);
 
     const [hx, hy] = plan.weaponAnchor;
@@ -768,6 +803,17 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     if (!weaponDrawn) {
       drawWeaponInLocalPlan(hx, hy);
     }
+    // Equipped armor shoulder/crest accent when wearing armor
+    if (p.armorItemId && !isDead) {
+      const armorDef = getItemDef(p.armorItemId);
+      if (armorDef) {
+        ctx.fillStyle = armorDef.color || '#60a5fa';
+        ctx.globalAlpha = 0.85;
+        ctx.fillRect(-5, -20, 3, 4);
+        ctx.fillRect(2, -20, 3, 4);
+      }
+    }
+    ctx.filter = 'none';
     ctx.restore();
 
     trailOriginX = (hx * spriteScale) + nx * lungeOffset;

@@ -1,23 +1,33 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { soundEngine } from './client/audio';
 import { WorldRenderer } from './client/renderer';
 import { GameHUD, type HudModalId } from './components/GameHUD';
 import { GameModals } from './components/GameModals';
+import { MobileControls } from './components/MobileControls';
 import { TitleScreen } from './components/TitleScreen';
 import { CLASSES, MAPS, MONSTERS, NPCS } from './shared/gameData';
-import { calculateDerivedStats, resolveMapPosition } from './shared/rules';
+import {
+  calculateDerivedStats,
+  createDefaultHotbar,
+  resolveMapPosition,
+} from './shared/rules';
 import type {
   ChatMessage,
   ClientMessage,
+  ClientSettings,
   EquipSlot,
   FashionCategory,
   FashionLoadout,
+  GachaRewardResult,
+  HotbarEntry,
   JobId,
   MapId,
   MonsterEntity,
   NpcDef,
   PlayerState,
+  PublicPlayer,
   RaceId,
+  SavedCharacterSummary,
   ServerMessage,
   StatKey,
   WeaponElement,
@@ -27,6 +37,38 @@ import type {
 type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
 const SAVE_STORAGE_KEY = 'asurin_online_save_v1';
+const ACCOUNT_STORAGE_KEY = 'asurin_account_key_v1';
+const SETTINGS_STORAGE_KEY = 'asurin_settings_v2';
+
+const DEFAULT_SETTINGS: ClientSettings = {
+  cameraZoom: 1.45,
+  hudScale: 1.0,
+  showTouchControls: 'auto',
+  graphicsQuality: 'high',
+  showDamageNumbers: true,
+  showOtherNames: true,
+  keybinds: {
+    attack: 'Space',
+    interact: 'KeyE',
+    autoHunt: 'KeyZ',
+    slots: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8'],
+  },
+};
+
+function getOrCreateAccountKey(): string {
+  try {
+    const existing = localStorage.getItem(ACCOUNT_STORAGE_KEY);
+    if (existing && existing.trim().length >= 4) return existing.trim();
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `acc_${crypto.randomUUID().slice(0, 12)}`
+        : `acc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    localStorage.setItem(ACCOUNT_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return 'acc_guest_default';
+  }
+}
 
 function loadSavedPlayer(): Partial<PlayerState> | null {
   try {
@@ -44,21 +86,71 @@ function loadSavedPlayer(): Partial<PlayerState> | null {
   }
 }
 
+function loadClientSettings(): ClientSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<ClientSettings>;
+    return {
+      cameraZoom: typeof parsed.cameraZoom === 'number' ? Math.max(1.0, Math.min(2.4, parsed.cameraZoom)) : 1.45,
+      hudScale: typeof parsed.hudScale === 'number' ? Math.max(0.85, Math.min(1.15, parsed.hudScale)) : 1.0,
+      showTouchControls:
+        parsed.showTouchControls === 'on' || parsed.showTouchControls === 'off' ? parsed.showTouchControls : 'auto',
+      graphicsQuality: parsed.graphicsQuality === 'medium' ? 'medium' : 'high',
+      showDamageNumbers: parsed.showDamageNumbers !== false,
+      showOtherNames: parsed.showOtherNames !== false,
+      keybinds: {
+        attack: parsed.keybinds?.attack || DEFAULT_SETTINGS.keybinds.attack,
+        interact: parsed.keybinds?.interact || DEFAULT_SETTINGS.keybinds.interact,
+        autoHunt: parsed.keybinds?.autoHunt || DEFAULT_SETTINGS.keybinds.autoHunt,
+        slots:
+          Array.isArray(parsed.keybinds?.slots) && parsed.keybinds.slots.length === 8
+            ? parsed.keybinds.slots
+            : [...DEFAULT_SETTINGS.keybinds.slots],
+      },
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+interface PendingInvite {
+  kind: 'party' | 'guild' | 'trade';
+  id: string;
+  label: string;
+}
+
 export default function App() {
+  const [accountKey] = useState<string>(() => getOrCreateAccountKey());
   const [gameState, setGameState] = useState<GamePhase>('title');
   const [savedPlayer, setSavedPlayer] = useState<Partial<PlayerState> | null>(() => loadSavedPlayer());
+  const [serverCharacters, setServerCharacters] = useState<SavedCharacterSummary[]>([]);
+  const [loadingServerChars, setLoadingServerChars] = useState(false);
+  const [settings, setSettings] = useState<ClientSettings>(() => loadClientSettings());
+  const [deviceIsTouch, setDeviceIsTouch] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia('(pointer: coarse)').matches ||
+      navigator.maxTouchPoints > 0 ||
+      window.innerWidth < 960
+    );
+  });
+
   const [snapshot, setSnapshot] = useState<WorldSnapshot | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
     {
       id: 'init_1',
       channel: 'system',
       sender: 'ระบบ',
-      text: 'ยินดีต้อนรับสู่อสุรินทร์ ออนไลน์! กด [P] การงาน & คราฟต์, [U] เสริมแกร่ง/คู่หู/แลกของ, [G] แผนที่ 257 แมพ, [B] บอสโลก, [J] อาชีพ, [F] ห้องลองชุด และ [K] สารานุกรม',
+      text: 'ยินดีต้อนรับสู่อสุรินทร์ ออนไลน์! กด [P] การงาน, [U] เสริมแกร่ง/คู่หู, [G] แผนที่ 257 แมพ, [B] บอสโลก, [J] อาชีพ, [F] ห้องลองชุด และ [K] สารานุกรม',
       timestamp: Date.now(),
     },
   ]);
   const [notice, setNotice] = useState<{ text: string; tone: string } | null>(null);
+  const [gachaResults, setGachaResults] = useState<GachaRewardResult[] | null>(null);
+  const [pendingInvite, setPendingInvite] = useState<PendingInvite | null>(null);
   const [selectedMonsterUid, setSelectedMonsterUid] = useState<string | null>(null);
+  const [selectedPeerUid, setSelectedPeerUid] = useState<string | null>(null);
   const [activeModal, setActiveModal] = useState<HudModalId | null>(null);
   const [activeNpc, setActiveNpc] = useState<NpcDef | null>(null);
   const [muted, setMuted] = useState(false);
@@ -69,7 +161,9 @@ export default function App() {
   const rendererRef = useRef<WorldRenderer>(new WorldRenderer());
   const snapshotRef = useRef<WorldSnapshot | null>(null);
   const gameStateRef = useRef<GamePhase>('title');
+  const settingsRef = useRef<ClientSettings>(settings);
   const keysPressedRef = useRef<Set<string>>(new Set());
+  const joystickVecRef = useRef<{ sx: number; sy: number }>({ sx: 0, sy: 0 });
   const localPosRef = useRef<{ x: number; y: number; dirX: number; dirY: number; mapId: MapId }>({
     x: MAPS.town.spawnX,
     y: MAPS.town.spawnY,
@@ -87,6 +181,38 @@ export default function App() {
   const lastHudSyncRef = useRef(0);
   const lastLocalSwingAtRef = useRef(0);
   const lastLocalBasicAttackAtRef = useRef(0);
+
+  const isTouchLayout =
+    settings.showTouchControls === 'on' || (settings.showTouchControls === 'auto' && deviceIsTouch);
+
+  // Sync settings to renderer & localStorage
+  useEffect(() => {
+    settingsRef.current = settings;
+    rendererRef.current.setZoom(settings.cameraZoom);
+    rendererRef.current.setDisplayOptions({
+      showDamageNumbers: settings.showDamageNumbers,
+      showOtherNames: settings.showOtherNames,
+      graphicsQuality: settings.graphicsQuality,
+    });
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // ignore quota
+    }
+  }, [settings]);
+
+  // Track responsive touch / viewport size
+  useEffect(() => {
+    const checkTouch = () => {
+      setDeviceIsTouch(
+        window.matchMedia('(pointer: coarse)').matches ||
+          navigator.maxTouchPoints > 0 ||
+          window.innerWidth < 960,
+      );
+    };
+    window.addEventListener('resize', checkTouch);
+    return () => window.removeEventListener('resize', checkTouch);
+  }, []);
 
   useEffect(() => {
     document.body.dataset.state = gameState;
@@ -109,6 +235,28 @@ export default function App() {
     autoHuntRef.current = autoHunt;
   }, [autoHunt]);
 
+  const fetchServerCharacters = useCallback(async () => {
+    setLoadingServerChars(true);
+    try {
+      const res = await fetch(`/api/characters?accountKey=${encodeURIComponent(accountKey)}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as { characters?: SavedCharacterSummary[] };
+      if (Array.isArray(data.characters)) {
+        setServerCharacters(data.characters);
+      }
+    } catch {
+      // ignore transient network errors
+    } finally {
+      setLoadingServerChars(false);
+    }
+  }, [accountKey]);
+
+  useEffect(() => {
+    if (gameState === 'title') {
+      void fetchServerCharacters();
+    }
+  }, [fetchServerCharacters, gameState]);
+
   const showNotice = useCallback((text: string, tone = 'info') => {
     setNotice({ text, tone });
     setTimeout(() => {
@@ -123,6 +271,27 @@ export default function App() {
     }
   }, []);
 
+  const updateSettings = useCallback((patch: Partial<ClientSettings>) => {
+    setSettings((prev) => ({
+      ...prev,
+      ...patch,
+      keybinds: patch.keybinds ? { ...prev.keybinds, ...patch.keybinds } : prev.keybinds,
+    }));
+  }, []);
+
+  const resetKeybinds = useCallback(() => {
+    setSettings((prev) => ({
+      ...prev,
+      keybinds: {
+        attack: DEFAULT_SETTINGS.keybinds.attack,
+        interact: DEFAULT_SETTINGS.keybinds.interact,
+        autoHunt: DEFAULT_SETTINGS.keybinds.autoHunt,
+        slots: [...DEFAULT_SETTINGS.keybinds.slots],
+      },
+    }));
+    showNotice('รีเซ็ตปุ่มควบคุมเป็นค่าเริ่มต้นแล้ว', 'info');
+  }, [showNotice]);
+
   const connectAndJoin = useCallback(
     (cfg: {
       name: string;
@@ -131,6 +300,7 @@ export default function App() {
       fashion?: Partial<FashionLoadout>;
       trialLv45?: boolean;
       saved?: Partial<PlayerState>;
+      characterId?: string;
     }) => {
       if (wsRef.current) {
         wsRef.current.close();
@@ -151,6 +321,8 @@ export default function App() {
             fashion: cfg.fashion,
             trialLv45: cfg.trialLv45,
             savedPlayer: cfg.saved,
+            accountKey,
+            characterId: cfg.characterId,
           } satisfies ClientMessage),
         );
       };
@@ -174,7 +346,13 @@ export default function App() {
               prevSnap.self.exp !== snap.self.exp ||
               prevSnap.self.level !== snap.self.level ||
               prevSnap.self.gold !== snap.self.gold ||
+              prevSnap.self.cashGems !== snap.self.cashGems ||
               prevSnap.self.statPoints !== snap.self.statPoints ||
+              prevSnap.self.skillPoints !== snap.self.skillPoints ||
+              prevSnap.self.title !== snap.self.title ||
+              prevSnap.self.guildId !== snap.self.guildId ||
+              prevSnap.self.partyId !== snap.self.partyId ||
+              prevSnap.self.isGm !== snap.self.isGm ||
               prevSnap.self.inventory.length !== snap.self.inventory.length ||
               prevSnap.self.unlockedJobs.length !== snap.self.unlockedJobs.length ||
               prevSnap.self.collectedSpirits.length !== snap.self.collectedSpirits.length ||
@@ -192,12 +370,24 @@ export default function App() {
               prevSnap.self.activePet?.exp !== snap.self.activePet?.exp ||
               prevSnap.self.activePet?.controlMode !== snap.self.activePet?.controlMode ||
               JSON.stringify(prevSnap.self.activePet?.skills ?? []) !== JSON.stringify(snap.self.activePet?.skills ?? []) ||
+              JSON.stringify(prevSnap.self.skillLevels ?? {}) !== JSON.stringify(snap.self.skillLevels ?? {}) ||
+              JSON.stringify(prevSnap.self.hotbarBindings ?? []) !== JSON.stringify(snap.self.hotbarBindings ?? []) ||
+              Boolean(prevSnap.trade) !== Boolean(snap.trade) ||
+              (snap.trade && JSON.stringify(prevSnap.trade) !== JSON.stringify(snap.trade)) ||
+              (snap.party && JSON.stringify(prevSnap.party) !== JSON.stringify(snap.party)) ||
+              (snap.guild && JSON.stringify(prevSnap.guild) !== JSON.stringify(snap.guild)) ||
+              (snap.storage && JSON.stringify(prevSnap.storage) !== JSON.stringify(snap.storage)) ||
               prevSnap.onlineCount !== snap.onlineCount ||
               JSON.stringify(prevSnap.self.fashion) !== JSON.stringify(snap.self.fashion);
 
             if (vitalsChanged || nowMs - lastHudSyncRef.current >= 800) {
               lastHudSyncRef.current = nowMs;
               setSnapshot(snap);
+            }
+
+            if (snap.trade && !prevSnap?.trade && !activeModalRef.current) {
+              setActiveNpc(null);
+              setActiveModal('trade');
             }
 
             if (
@@ -224,6 +414,7 @@ export default function App() {
 
             if (snap.self.hp <= 0 && gameStateRef.current === 'playing') {
               keysPressedRef.current.clear();
+              joystickVecRef.current = { sx: 0, sy: 0 };
               moveTargetRef.current = null;
               setAutoHunt(false);
               setActiveModal(null);
@@ -262,20 +453,43 @@ export default function App() {
               else if (tx.tone === 'gold') soundEngine.playPickup();
             }
           } else if (msg.type === 'chat') {
-            setChatMessages((prev) => [...prev.slice(-45), msg.message]);
+            setChatMessages((prev) => [...prev.slice(-60), msg.message]);
           } else if (msg.type === 'notice') {
-            showNotice(msg.text, msg.tone);
+            showNotice(msg.text, msg.tone ?? 'info');
           } else if (msg.type === 'upgrade_result') {
             showNotice(msg.message, msg.success ? 'success' : 'warning');
             if (msg.success) soundEngine.playLevelUp();
             else soundEngine.playHurt();
+          } else if (msg.type === 'gacha_result') {
+            setGachaResults(msg.results);
+            soundEngine.playLevelUp();
+          } else if (msg.type === 'party_invite') {
+            setPendingInvite({
+              kind: 'party',
+              id: msg.partyId,
+              label: `${msg.inviterName} ชวนคุณเข้าร่วมปาร์ตี้`,
+            });
+          } else if (msg.type === 'guild_invite') {
+            setPendingInvite({
+              kind: 'guild',
+              id: msg.guildId,
+              label: `${msg.inviterName} ชวนคุณเข้ากิลด์ [${msg.guildName}]`,
+            });
+          } else if (msg.type === 'trade_invite') {
+            setPendingInvite({
+              kind: 'trade',
+              id: msg.fromPlayerId,
+              label: `${msg.fromPlayerName} ขอแลกเปลี่ยนไอเทมกับคุณ`,
+            });
+          } else if (msg.type === 'saved_ack') {
+            showNotice('บันทึกตัวละครลงเซิร์ฟเวอร์เรียบร้อยแล้ว!', 'success');
           }
         } catch {
           // ignore malformed messages
         }
       };
     },
-    [showNotice],
+    [accountKey, showNotice],
   );
 
   const startNewGame = useCallback(
@@ -290,12 +504,60 @@ export default function App() {
         document.activeElement.blur();
       }
       keysPressedRef.current.clear();
+      joystickVecRef.current = { sx: 0, sy: 0 };
       setActiveModal(null);
       setActiveNpc(null);
+      setSelectedPeerUid(null);
       setGameState('playing');
       connectAndJoin({ name, classId, race, fashion, trialLv45 });
     },
     [connectAndJoin],
+  );
+
+  const continueServerCharacter = useCallback(
+    (characterId: string) => {
+      const char = serverCharacters.find((c) => c.characterId === characterId);
+      if (!char) return;
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      keysPressedRef.current.clear();
+      joystickVecRef.current = { sx: 0, sy: 0 };
+      setActiveModal(null);
+      setActiveNpc(null);
+      setSelectedPeerUid(null);
+      setGameState('playing');
+      connectAndJoin({
+        name: char.name,
+        classId: char.classId,
+        race: char.race,
+        fashion: char.fashion,
+        characterId: char.characterId,
+      });
+    },
+    [connectAndJoin, serverCharacters],
+  );
+
+  const deleteServerCharacter = useCallback(
+    async (characterId: string) => {
+      try {
+        const res = await fetch(
+          `/api/characters/${encodeURIComponent(characterId)}?accountKey=${encodeURIComponent(accountKey)}`,
+          { method: 'DELETE' },
+        );
+        if (res.ok) {
+          setServerCharacters((prev) => prev.filter((c) => c.characterId !== characterId));
+          if (savedPlayer?.characterId === characterId) {
+            localStorage.removeItem(SAVE_STORAGE_KEY);
+            setSavedPlayer(null);
+          }
+          showNotice('ลบข้อมูลตัวละครเรียบร้อยแล้ว', 'info');
+        }
+      } catch {
+        showNotice('ไม่สามารถลบข้อมูลตัวละครได้ในขณะนี้', 'error');
+      }
+    },
+    [accountKey, savedPlayer?.characterId, showNotice],
   );
 
   const continueSavedGame = useCallback(() => {
@@ -304,14 +566,17 @@ export default function App() {
       document.activeElement.blur();
     }
     keysPressedRef.current.clear();
+    joystickVecRef.current = { sx: 0, sy: 0 };
     setActiveModal(null);
     setActiveNpc(null);
+    setSelectedPeerUid(null);
     setGameState('playing');
     connectAndJoin({
       name: savedPlayer.name,
       classId: savedPlayer.classId,
       race: savedPlayer.race,
       fashion: savedPlayer.fashion,
+      characterId: savedPlayer.characterId,
       saved: savedPlayer,
     });
   }, [connectAndJoin, savedPlayer]);
@@ -359,12 +624,12 @@ export default function App() {
     });
   }, [sendMsg]);
 
-  const triggerSkill = useCallback(
-    (slotIndex: number) => {
+  const triggerSkillById = useCallback(
+    (skillId: string) => {
       const snap = snapshotRef.current;
       if (!snap || gameStateRef.current !== 'playing') return;
       const cls = CLASSES[snap.self.classId] ?? CLASSES.cadet;
-      const skill = cls.skills[slotIndex];
+      const skill = cls.skills.find((s) => s.id === skillId);
       if (!skill) return;
 
       const now = Date.now();
@@ -407,12 +672,25 @@ export default function App() {
     [sendMsg],
   );
 
+  const triggerSkill = useCallback(
+    (slotIndex: number) => {
+      const snap = snapshotRef.current;
+      if (!snap || gameStateRef.current !== 'playing') return;
+      const cls = CLASSES[snap.self.classId] ?? CLASSES.cadet;
+      const skill = cls.skills[slotIndex];
+      if (!skill) return;
+      triggerSkillById(skill.id);
+    },
+    [triggerSkillById],
+  );
+
   const useQuickItem = useCallback(
     (kind: string) => {
       const snap = snapshotRef.current;
       if (!snap) return;
-      if (kind === 'pot_hp') {
+      if (kind === 'pot_hp' || kind === 'pot_hp_small' || kind === 'pot_hp_med') {
         const item =
+          snap.self.inventory.find((i) => i.itemId === kind) ??
           snap.self.inventory.find((i) => i.itemId === 'pot_hp_small') ??
           snap.self.inventory.find((i) => i.itemId === 'pot_hp_med');
         if (item) {
@@ -421,8 +699,11 @@ export default function App() {
         } else {
           showNotice('ไม่มีน้ำยาฟื้นพลัง HP ในกระเป๋า', 'warning');
         }
-      } else if (kind === 'pot_mp') {
-        const item = snap.self.inventory.find((i) => i.itemId === 'pot_mp_small');
+      } else if (kind === 'pot_mp' || kind === 'pot_mp_small' || kind === 'pot_mp_med') {
+        const item =
+          snap.self.inventory.find((i) => i.itemId === kind) ??
+          snap.self.inventory.find((i) => i.itemId === 'pot_mp_small') ??
+          snap.self.inventory.find((i) => i.itemId === 'pot_mp_med');
         if (item) {
           soundEngine.playHeal();
           sendMsg({ type: 'use_item', itemUid: item.uid });
@@ -437,13 +718,41 @@ export default function App() {
         } else {
           showNotice('ไม่มีหินวาร์ปกลับเมือง', 'warning');
         }
+      } else {
+        const item = snap.self.inventory.find((i) => i.itemId === kind);
+        if (item) {
+          soundEngine.playPickup();
+          sendMsg({ type: 'use_item', itemUid: item.uid });
+        } else {
+          showNotice('ไม่มีไอเทมนี้ในกระเป๋า', 'warning');
+        }
       }
     },
     [sendMsg, showNotice],
   );
 
+  const triggerHotbarSlot = useCallback(
+    (slotIndex: number) => {
+      const snap = snapshotRef.current;
+      if (!snap || gameStateRef.current !== 'playing') return;
+      const hotbar: Array<HotbarEntry | null> =
+        snap.self.hotbarBindings && snap.self.hotbarBindings.length === 8
+          ? snap.self.hotbarBindings
+          : createDefaultHotbar(snap.self.classId);
+      const entry = hotbar[slotIndex];
+      if (!entry) return;
+      if (entry.kind === 'skill') {
+        triggerSkillById(entry.refId);
+      } else {
+        useQuickItem(entry.refId);
+      }
+    },
+    [triggerSkillById, useQuickItem],
+  );
+
   const openNpcInteraction = useCallback((npc: NpcDef) => {
     keysPressedRef.current.clear();
+    joystickVecRef.current = { sx: 0, sy: 0 };
     moveTargetRef.current = null;
     if (npc.role === 'jobmaster') {
       setActiveNpc(null);
@@ -454,6 +763,12 @@ export default function App() {
     } else if (npc.role === 'crafter') {
       setActiveNpc(null);
       setActiveModal('professions');
+    } else if (npc.role === 'storage') {
+      setActiveNpc(null);
+      setActiveModal('storage');
+    } else if (npc.role === 'gacha') {
+      setActiveNpc(null);
+      setActiveModal('gacha');
     } else {
       setActiveModal(null);
       setActiveNpc(npc);
@@ -466,7 +781,7 @@ export default function App() {
     const lx = localPosRef.current.x;
     const ly = localPosRef.current.y;
 
-    const nearLoot = snap.loot.find((l) => Math.hypot(l.x - lx, l.y - ly) <= 75);
+    const nearLoot = snap.loot.find((l) => Math.hypot(l.x - lx, l.y - ly) <= 85);
     if (nearLoot) {
       soundEngine.playPickup();
       sendMsg({ type: 'pickup', lootUid: nearLoot.uid });
@@ -474,7 +789,7 @@ export default function App() {
     }
 
     const nearNode = (snap.gatheringNodes ?? []).find(
-      (n) => n.alive && Math.hypot(n.x - lx, n.y - ly) <= 130,
+      (n) => n.alive && Math.hypot(n.x - lx, n.y - ly) <= 135,
     );
     if (nearNode) {
       soundEngine.playPickup();
@@ -482,7 +797,7 @@ export default function App() {
       return;
     }
 
-    const nearNpc = NPCS.find((n) => n.mapId === snap.mapId && Math.hypot(n.x - lx, n.y - ly) <= 90);
+    const nearNpc = NPCS.find((n) => n.mapId === snap.mapId && Math.hypot(n.x - lx, n.y - ly) <= 95);
     if (nearNpc) {
       openNpcInteraction(nearNpc);
       return;
@@ -611,14 +926,22 @@ export default function App() {
         setActiveModal((m) => (m === 'worldmap' ? null : 'worldmap'));
         return;
       }
+      if (code === 'KeyO') {
+        clearInputs();
+        setActiveNpc(null);
+        setActiveModal((m) => (m === 'settings' ? null : 'settings'));
+        return;
+      }
 
       if (activeModalRef.current || activeNpcRef.current) return;
 
-      if (code === 'KeyZ' && !e.repeat) {
+      const kb = settingsRef.current.keybinds;
+
+      if (code === kb.autoHunt && !e.repeat) {
         setAutoHunt((prev) => {
           const next = !prev;
           showNotice(
-            next ? 'เปิดโหมดบอทล่ามอนสเตอร์อัตโนมัติ [Z]' : 'ปิดโหมดบอทล่ามอนสเตอร์อัตโนมัติ',
+            next ? 'เปิดโหมดบอทล่ามอนสเตอร์อัตโนมัติ' : 'ปิดโหมดบอทล่ามอนสเตอร์อัตโนมัติ',
             next ? 'success' : 'info',
           );
           return next;
@@ -632,27 +955,16 @@ export default function App() {
         if (autoHuntRef.current) {
           setAutoHunt(false);
         }
-      } else if (code === 'Space') {
+      } else if (code === kb.attack) {
         e.preventDefault();
         if (!e.repeat) triggerBasicAttack();
-      } else if (code === 'Digit1') {
-        if (!e.repeat) triggerSkill(0);
-      } else if (code === 'Digit2') {
-        if (!e.repeat) triggerSkill(1);
-      } else if (code === 'Digit3') {
-        if (!e.repeat) triggerSkill(2);
-      } else if (code === 'Digit4') {
-        if (!e.repeat) triggerSkill(3);
-      } else if (code === 'Digit5') {
-        if (!e.repeat) triggerSkill(4);
-      } else if (code === 'Digit6') {
-        if (!e.repeat) useQuickItem('pot_hp');
-      } else if (code === 'Digit7') {
-        if (!e.repeat) useQuickItem('pot_mp');
-      } else if (code === 'Digit8') {
-        if (!e.repeat) useQuickItem('scroll_town');
-      } else if (code === 'KeyE') {
+      } else if (code === kb.interact) {
         if (!e.repeat) handleInteractOrPickup();
+      } else {
+        const slotIdx = kb.slots.findIndex((s) => s === code);
+        if (slotIdx >= 0 && !e.repeat) {
+          triggerHotbarSlot(slotIdx);
+        }
       }
     };
 
@@ -670,9 +982,9 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [handleInteractOrPickup, sendMsg, showNotice, triggerBasicAttack, triggerSkill, useQuickItem]);
+  }, [handleInteractOrPickup, sendMsg, showNotice, triggerBasicAttack, triggerHotbarSlot]);
 
-  // Auto-Hunt AI Loop ([Z])
+  // Auto-Hunt AI Loop
   useEffect(() => {
     if (gameState !== 'playing' || !autoHunt || activeModal || activeNpc) return;
     let lastPotAt = 0;
@@ -802,7 +1114,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [activeModal, activeNpc, autoHunt, gameState, sendMsg, triggerBasicAttack, triggerSkill]);
 
-  // 60FPS Simulation & Render Loop
+  // 60FPS Isometric Simulation & Render Loop
   useEffect(() => {
     if (gameState === 'title') return;
     const canvas = canvasRef.current;
@@ -848,19 +1160,34 @@ export default function App() {
           snap.self.activePet,
           snap.self.mountRank ?? 0,
         );
+
+        let sx = 0;
+        let sy = 0;
+        const keys = keysPressedRef.current;
+        if (keys.has('KeyW') || keys.has('ArrowUp')) sy -= 1;
+        if (keys.has('KeyS') || keys.has('ArrowDown')) sy += 1;
+        if (keys.has('KeyA') || keys.has('ArrowLeft')) sx -= 1;
+        if (keys.has('KeyD') || keys.has('ArrowRight')) sx += 1;
+
+        if (sx === 0 && sy === 0) {
+          const j = joystickVecRef.current;
+          if (Math.hypot(j.sx, j.sy) > 0.08) {
+            sx = j.sx;
+            sy = j.sy;
+            moveTargetRef.current = null;
+            if (autoHuntRef.current) {
+              setAutoHunt(false);
+            }
+          }
+        }
+
         let vx = 0;
         let vy = 0;
-        const keys = keysPressedRef.current;
-        if (keys.has('KeyW') || keys.has('ArrowUp')) vy -= 1;
-        if (keys.has('KeyS') || keys.has('ArrowDown')) vy += 1;
-        if (keys.has('KeyA') || keys.has('ArrowLeft')) vx -= 1;
-        if (keys.has('KeyD') || keys.has('ArrowRight')) vx += 1;
-
         let isMoving = false;
-        if (vx !== 0 || vy !== 0) {
-          const len = Math.hypot(vx, vy);
-          vx /= len;
-          vy /= len;
+        if (sx !== 0 || sy !== 0) {
+          const len = Math.hypot(sx, sy) || 1;
+          vx = sx / len;
+          vy = sy / len;
           isMoving = true;
         } else if (moveTargetRef.current) {
           const dx = moveTargetRef.current.x - localPosRef.current.x;
@@ -911,6 +1238,7 @@ export default function App() {
 
       if (snap) {
         const simDt = gameStateRef.current === 'playing' ? dt : 0;
+        const partyMemberIds = new Set((snap.party?.members ?? []).map((m) => m.id));
         rendererRef.current.render(ctx, window.innerWidth, window.innerHeight, simDt, {
           mapId: snap.mapId,
           self: snap.self,
@@ -926,6 +1254,7 @@ export default function App() {
           quests: snap.self.quests,
           moveTarget: moveTargetRef.current,
           localLastSwingAt: lastLocalSwingAtRef.current,
+          partyMemberIds,
         });
       }
 
@@ -953,10 +1282,10 @@ export default function App() {
     );
 
     const clickedNpc = NPCS.find(
-      (n) => n.mapId === snapshot.mapId && Math.hypot(n.x - worldPos.x, n.y - worldPos.y) <= 34,
+      (n) => n.mapId === snapshot.mapId && Math.hypot(n.x - worldPos.x, n.y - worldPos.y) <= 38,
     );
     if (clickedNpc) {
-      if (Math.hypot(clickedNpc.x - localPosRef.current.x, clickedNpc.y - localPosRef.current.y) <= 110) {
+      if (Math.hypot(clickedNpc.x - localPosRef.current.x, clickedNpc.y - localPosRef.current.y) <= 115) {
         openNpcInteraction(clickedNpc);
       } else {
         moveTargetRef.current = { x: clickedNpc.x, y: clickedNpc.y + 40 };
@@ -965,10 +1294,10 @@ export default function App() {
     }
 
     const clickedNode = (snapshot.gatheringNodes ?? []).find(
-      (n) => n.alive && Math.hypot(n.x - worldPos.x, n.y - worldPos.y) <= 32,
+      (n) => n.alive && Math.hypot(n.x - worldPos.x, n.y - worldPos.y) <= 34,
     );
     if (clickedNode) {
-      if (Math.hypot(clickedNode.x - localPosRef.current.x, clickedNode.y - localPosRef.current.y) <= 130) {
+      if (Math.hypot(clickedNode.x - localPosRef.current.x, clickedNode.y - localPosRef.current.y) <= 135) {
         soundEngine.playPickup();
         sendMsg({ type: 'gather_node', nodeUid: clickedNode.uid });
       } else {
@@ -977,9 +1306,9 @@ export default function App() {
       return;
     }
 
-    const clickedLoot = snapshot.loot.find((l) => Math.hypot(l.x - worldPos.x, l.y - worldPos.y) <= 24);
+    const clickedLoot = snapshot.loot.find((l) => Math.hypot(l.x - worldPos.x, l.y - worldPos.y) <= 28);
     if (clickedLoot) {
-      if (Math.hypot(clickedLoot.x - localPosRef.current.x, clickedLoot.y - localPosRef.current.y) <= 80) {
+      if (Math.hypot(clickedLoot.x - localPosRef.current.x, clickedLoot.y - localPosRef.current.y) <= 85) {
         soundEngine.playPickup();
         sendMsg({ type: 'pickup', lootUid: clickedLoot.uid });
       } else {
@@ -990,10 +1319,11 @@ export default function App() {
 
     const clickedMonster = snapshot.monsters.find((m) => {
       if (!m.alive) return false;
-      const r = (MONSTERS[m.monsterId]?.radius ?? 22) + 12;
+      const r = (MONSTERS[m.monsterId]?.radius ?? 22) + 14;
       return Math.hypot(m.x - worldPos.x, m.y - worldPos.y) <= r;
     });
     if (clickedMonster) {
+      setSelectedPeerUid(null);
       setSelectedMonsterUid(clickedMonster.uid);
       selectedMonsterRef.current = clickedMonster.uid;
       const cls = CLASSES[snapshot.self.classId] ?? CLASSES.cadet;
@@ -1012,15 +1342,55 @@ export default function App() {
       return;
     }
 
+    const clickedPeer = snapshot.players.find(
+      (p) => p.id !== snapshot.self.id && Math.hypot(p.x - worldPos.x, p.y - worldPos.y) <= 30,
+    );
+    if (clickedPeer) {
+      setSelectedMonsterUid(null);
+      setSelectedPeerUid(clickedPeer.id);
+      return;
+    }
+
+    setSelectedPeerUid(null);
     setSelectedMonsterUid(null);
     moveTargetRef.current = worldPos;
   };
 
+  const self = snapshot?.self ?? null;
+  const selectedMonster: MonsterEntity | null =
+    snapshot && selectedMonsterUid
+      ? snapshot.monsters.find((m) => m.uid === selectedMonsterUid && m.alive) ?? null
+      : null;
+  const selectedPeer: PublicPlayer | null =
+    snapshot && selectedPeerUid
+      ? snapshot.players.find((p) => p.id === selectedPeerUid) ?? null
+      : null;
+
+  const interactLabel = useMemo(() => {
+    if (!snapshot) return 'โต้ตอบ';
+    const lx = localPosRef.current.x;
+    const ly = localPosRef.current.y;
+    if (snapshot.loot.some((l) => Math.hypot(l.x - lx, l.y - ly) <= 85)) return 'เก็บของ';
+    if ((snapshot.gatheringNodes ?? []).some((n) => n.alive && Math.hypot(n.x - lx, n.y - ly) <= 135)) {
+      return 'ขุด/เก็บ';
+    }
+    const npc = NPCS.find((n) => n.mapId === snapshot.mapId && Math.hypot(n.x - lx, n.y - ly) <= 95);
+    if (npc) return `คุย ${npc.name}`;
+    if (MAPS[snapshot.mapId].portals.some((p) => Math.hypot(p.x - lx, p.y - ly) <= p.radius + 35)) {
+      return 'เข้าวาร์ป';
+    }
+    return 'โต้ตอบ';
+  }, [snapshot]);
+
   if (gameState === 'title') {
     return (
       <TitleScreen
+        serverCharacters={serverCharacters}
+        loadingServerChars={loadingServerChars}
         savedPlayer={savedPlayer}
         onStartNew={startNewGame}
+        onContinueServerChar={continueServerCharacter}
+        onDeleteServerChar={(id) => void deleteServerCharacter(id)}
         onContinueSaved={continueSavedGame}
         onClearSaved={() => {
           localStorage.removeItem(SAVE_STORAGE_KEY);
@@ -1030,24 +1400,64 @@ export default function App() {
     );
   }
 
-  const self = snapshot?.self ?? null;
-  const selectedMonster: MonsterEntity | null =
-    snapshot && selectedMonsterUid
-      ? snapshot.monsters.find((m) => m.uid === selectedMonsterUid && m.alive) ?? null
-      : null;
-
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0b0e16]">
       <canvas
         ref={canvasRef}
         data-testid="game-canvas"
         onPointerDown={handleCanvasPointerDown}
-        className="block w-full h-full cursor-crosshair"
+        onWheel={(e) => {
+          if (activeModal || activeNpc || gameState !== 'playing') return;
+          const delta = e.deltaY > 0 ? -0.1 : 0.1;
+          const nextZoom = Number(Math.max(1.0, Math.min(2.4, settings.cameraZoom + delta)).toFixed(2));
+          updateSettings({ cameraZoom: nextZoom });
+        }}
+        className="block w-full h-full cursor-crosshair touch-none"
       />
 
       {notice && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-4 py-2 rounded-md bg-[#141722]/95 border border-amber-500/70 text-amber-100 text-xs font-semibold shadow-xl">
           {notice.text}
+        </div>
+      )}
+
+      {pendingInvite && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2.5 px-3.5 py-2 rounded-md bg-[#141722]/95 border border-sky-500/80 text-stone-100 text-xs shadow-2xl">
+          <span className="font-semibold text-sky-200">{pendingInvite.label}</span>
+          <button
+            type="button"
+            onClick={() => {
+              if (pendingInvite.kind === 'party') {
+                sendMsg({ type: 'party_action', action: 'accept', targetPlayerId: pendingInvite.id });
+              } else if (pendingInvite.kind === 'guild') {
+                sendMsg({ type: 'guild_action', action: 'accept', guildId: pendingInvite.id });
+              } else {
+                sendMsg({ type: 'trade_action', action: 'accept', targetPlayerId: pendingInvite.id });
+                setActiveNpc(null);
+                setActiveModal('trade');
+              }
+              setPendingInvite(null);
+            }}
+            className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-bold cursor-pointer"
+          >
+            ตอบรับ
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (pendingInvite.kind === 'party') {
+                sendMsg({ type: 'party_action', action: 'decline', targetPlayerId: pendingInvite.id });
+              } else if (pendingInvite.kind === 'guild') {
+                sendMsg({ type: 'guild_action', action: 'decline', guildId: pendingInvite.id });
+              } else {
+                sendMsg({ type: 'trade_action', action: 'decline', targetPlayerId: pendingInvite.id });
+              }
+              setPendingInvite(null);
+            }}
+            className="px-2.5 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 cursor-pointer"
+          >
+            ปฏิเสธ
+          </button>
         </div>
       )}
 
@@ -1061,13 +1471,28 @@ export default function App() {
             gatheringNodes={snapshot.gatheringNodes ?? []}
             onlineCount={snapshot.onlineCount}
             bossStatuses={snapshot.bossStatuses ?? []}
+            party={snapshot.party}
+            guild={snapshot.guild}
             selectedMonster={selectedMonster}
+            selectedPeer={selectedPeer}
             chatMessages={chatMessages}
             muted={muted}
             autoHunt={autoHunt}
             activeModal={activeModal}
+            settings={settings}
+            isTouchLayout={isTouchLayout}
+            onChangeZoom={(zoom) => updateSettings({ cameraZoom: zoom })}
+            onSaveCharacter={() => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'save_character' });
+            }}
+            onInviteParty={(playerId) => sendMsg({ type: 'party_action', action: 'invite', targetPlayerId: playerId })}
+            onInviteGuild={(playerId) => sendMsg({ type: 'guild_action', action: 'invite', targetPlayerId: playerId })}
+            onRequestTrade={(playerId) => sendMsg({ type: 'trade_action', action: 'request', targetPlayerId: playerId })}
+            onClearSelectedPeer={() => setSelectedPeerUid(null)}
             onToggleModal={(m) => {
               keysPressedRef.current.clear();
+              joystickVecRef.current = { sx: 0, sy: 0 };
               setActiveNpc(null);
               setActiveModal((prev) => (prev === m ? null : m));
             }}
@@ -1091,18 +1516,50 @@ export default function App() {
             }}
             onPause={() => {
               keysPressedRef.current.clear();
+              joystickVecRef.current = { sx: 0, sy: 0 };
               setGameState('paused');
             }}
-            onTriggerSkill={triggerSkill}
-            onUseQuickItem={useQuickItem}
+            onTriggerHotbarSlot={triggerHotbarSlot}
             onBasicAttack={triggerBasicAttack}
             onInteractOrPickup={handleInteractOrPickup}
             onSendChat={(channel, text) => sendMsg({ type: 'chat', channel, text })}
           />
 
+          {isTouchLayout && gameState === 'playing' && !activeModal && !activeNpc && (
+            <MobileControls
+              self={self}
+              autoHunt={autoHunt}
+              interactLabel={interactLabel}
+              onJoystickMove={(sx, sy) => {
+                joystickVecRef.current = { sx, sy };
+              }}
+              onBasicAttack={triggerBasicAttack}
+              onTriggerSkill={triggerSkill}
+              onUseQuickItem={(kind) => useQuickItem(kind)}
+              onInteractOrPickup={handleInteractOrPickup}
+              onToggleAutoHunt={() => {
+                setAutoHunt((prev) => {
+                  const next = !prev;
+                  showNotice(
+                    next ? 'เปิดโหมดบอทล่ามอนสเตอร์อัตโนมัติ' : 'ปิดโหมดบอทล่ามอนสเตอร์อัตโนมัติ',
+                    next ? 'success' : 'info',
+                  );
+                  return next;
+                });
+              }}
+            />
+          )}
+
           <GameModals
             self={self}
+            players={snapshot.players}
             bossStatuses={snapshot.bossStatuses ?? []}
+            party={snapshot.party}
+            guild={snapshot.guild}
+            storage={snapshot.storage}
+            trade={snapshot.trade}
+            gachaResults={gachaResults}
+            settings={settings}
             activeModal={activeModal}
             activeNpc={activeNpc}
             gameState={gameState}
@@ -1114,7 +1571,25 @@ export default function App() {
               setActiveNpc(null);
               setActiveModal(m);
             }}
+            onUpdateSettings={updateSettings}
+            onResetKeybinds={resetKeybinds}
+            onSaveCharacter={() => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'save_character' });
+            }}
             onAllocateStat={(stat: StatKey) => sendMsg({ type: 'allocate_stat', stat })}
+            onUpgradeSkill={(skillId: string) => {
+              soundEngine.playLevelUp();
+              sendMsg({ type: 'upgrade_skill', skillId });
+            }}
+            onSetHotbar={(slotIndex: number, entry: HotbarEntry | null) => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'set_hotbar', slotIndex, entry });
+            }}
+            onSetTitle={(title: string) => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'set_title', title });
+            }}
             onUseItem={(uid: string) => {
               soundEngine.playHeal();
               sendMsg({ type: 'use_item', itemUid: uid });
@@ -1197,6 +1672,7 @@ export default function App() {
             onWarpMap={(mapId: MapId) => {
               soundEngine.playPortal();
               setSelectedMonsterUid(null);
+              setSelectedPeerUid(null);
               setAutoHunt(false);
               sendMsg({ type: 'warp_map', mapId });
             }}
@@ -1220,6 +1696,21 @@ export default function App() {
               soundEngine.playPickup();
               sendMsg({ type: 'buy_fashion', category, itemId, equipNow });
             }}
+            onStorageAction={(payload) => sendMsg({ type: 'storage_action', ...payload })}
+            onGachaRoll={(bannerId, count) => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'gacha_roll', bannerId, count });
+            }}
+            onBuyPremium={(offerId) => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'buy_premium', offerId });
+            }}
+            onPartyAction={(action, targetPlayerId) =>
+              sendMsg({ type: 'party_action', action, targetPlayerId })
+            }
+            onGuildAction={(payload) => sendMsg({ type: 'guild_action', ...payload })}
+            onTradeAction={(payload) => sendMsg({ type: 'trade_action', ...payload })}
+            onGmCommand={(command) => sendMsg({ type: 'gm_command', command })}
             onResume={() => setGameState('playing')}
             onRespawn={() => {
               sendMsg({ type: 'respawn' });
@@ -1228,6 +1719,7 @@ export default function App() {
               setGameState('playing');
             }}
             onReturnTitle={() => {
+              sendMsg({ type: 'save_character' });
               try {
                 localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(self));
                 setSavedPlayer(self);
@@ -1238,6 +1730,8 @@ export default function App() {
               wsRef.current = null;
               snapshotRef.current = null;
               setAutoHunt(false);
+              setPendingInvite(null);
+              setSelectedPeerUid(null);
               setSnapshot(null);
               setActiveModal(null);
               setActiveNpc(null);

@@ -1,48 +1,73 @@
 import React, { useState } from 'react';
-import { Compass, Crown, Hammer, MapPin, Plus, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { Compass, Crown, Gem, Hammer, MapPin, Package, Plus, Shield, ShieldCheck, Sparkles, Store, Users, X } from 'lucide-react';
+import { PLAYER_TITLE_LIST } from '../shared/asuraSystemsData';
 import { CLASSES, MAP_ORDER, MAPS, QUESTS, SHOP_ITEM_IDS } from '../shared/gameData';
 import {
   calculateDerivedStats,
   calculateSpiritBonuses,
   canEquipItemForJob,
+  createDefaultHotbar,
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
   getItemDef,
+  getSkillEffectiveStats,
   getUpgradeSuccessRate,
 } from '../shared/rules';
 import type {
   BossStatusEntry,
+  ClientSettings,
   EquipSlot,
   FashionCategory,
   FashionLoadout,
+  GachaRewardResult,
   GemSlotType,
+  GuildInfo,
+  HotbarEntry,
   JobId,
   MapId,
   NpcDef,
+  PartyInfo,
   PlayerState,
+  PublicPlayer,
   StatKey,
+  StorageVaultView,
+  TradeSessionView,
 } from '../shared/types';
 import { toProxiedEmblemUrl, toProxiedNpcUrl } from '../shared/asuraAssetsCatalog';
-import { AsuraItemIcon } from './AsuraItemIcon';
+import { AsuraItemIcon, AsuraSkillIcon } from './AsuraItemIcon';
 import { BossModal } from './BossModal';
 import { DressroomModal } from './DressroomModal';
 import type { HudModalId } from './GameHUD';
 import { JobsModal } from './JobsModal';
 import { ProfessionsModal } from './ProfessionsModal';
+import { SocialAndShopModals, type SocialModalId } from './SocialAndShopModals';
 import { SystemsModal } from './SystemsModal';
 import { WikiModal } from './WikiModal';
 import { WorldMapModal } from './WorldMapModal';
 
 interface GameModalsProps {
   self: PlayerState;
+  players?: PublicPlayer[];
   bossStatuses?: BossStatusEntry[];
+  party?: PartyInfo | null;
+  guild?: GuildInfo | null;
+  storage?: StorageVaultView;
+  trade?: TradeSessionView | null;
+  gachaResults?: GachaRewardResult[] | null;
+  settings: ClientSettings;
   activeModal: HudModalId | null;
   activeNpc: NpcDef | null;
   gameState: 'playing' | 'paused' | 'gameover';
   onCloseModal: () => void;
   onOpenModal: (modal: HudModalId) => void;
+  onUpdateSettings: (patch: Partial<ClientSettings>) => void;
+  onResetKeybinds: () => void;
+  onSaveCharacter: () => void;
   onAllocateStat: (stat: StatKey) => void;
+  onUpgradeSkill: (skillId: string) => void;
+  onSetHotbar: (slotIndex: number, entry: HotbarEntry | null) => void;
+  onSetTitle: (title: string) => void;
   onUseItem: (uid: string) => void;
   onEquipItem: (uid: string) => void;
   onSellItem: (uid: string) => void;
@@ -89,6 +114,29 @@ interface GameModalsProps {
   onTrialBoost: () => void;
   onEquipFashion: (patch: Partial<FashionLoadout>) => void;
   onBuyFashion: (category: FashionCategory, itemId: number | string, equipNow?: boolean) => void;
+  onStorageAction: (payload: {
+    action: 'deposit_item' | 'withdraw_item' | 'deposit_gold' | 'withdraw_gold';
+    itemUid?: string;
+    goldAmount?: number;
+  }) => void;
+  onGachaRoll: (bannerId: 'normal' | 'premium', count: 1 | 5) => void;
+  onBuyPremium: (offerId: string) => void;
+  onPartyAction: (action: 'create' | 'invite' | 'accept' | 'decline' | 'leave' | 'kick', targetPlayerId?: string) => void;
+  onGuildAction: (payload: {
+    action: 'create' | 'invite' | 'accept' | 'decline' | 'leave' | 'kick' | 'deposit_gold' | 'set_notice';
+    name?: string;
+    tag?: string;
+    targetPlayerId?: string;
+    goldAmount?: number;
+    notice?: string;
+  }) => void;
+  onTradeAction: (payload: {
+    action: 'request' | 'accept' | 'decline' | 'add_item' | 'remove_item' | 'set_gold' | 'lock' | 'confirm' | 'cancel';
+    targetPlayerId?: string;
+    itemUid?: string;
+    goldAmount?: number;
+  }) => void;
+  onGmCommand: (command: string) => void;
   onResume: () => void;
   onRespawn: () => void;
   onReturnTitle: () => void;
@@ -105,13 +153,26 @@ const STAT_LABELS: Array<{ key: StatKey; label: string; desc: string }> = [
 
 export const GameModals: React.FC<GameModalsProps> = ({
   self,
+  players = [],
   bossStatuses = [],
+  party,
+  guild,
+  storage,
+  trade,
+  gachaResults = null,
+  settings,
   activeModal,
   activeNpc,
   gameState,
   onCloseModal,
   onOpenModal,
+  onUpdateSettings,
+  onResetKeybinds,
+  onSaveCharacter,
   onAllocateStat,
+  onUpgradeSkill,
+  onSetHotbar,
+  onSetTitle,
   onUseItem,
   onEquipItem,
   onSellItem,
@@ -141,12 +202,21 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onTrialBoost,
   onEquipFashion,
   onBuyFashion,
+  onStorageAction,
+  onGachaRoll,
+  onBuyPremium,
+  onPartyAction,
+  onGuildAction,
+  onTradeAction,
+  onGmCommand,
   onResume,
   onRespawn,
   onReturnTitle,
 }) => {
   const [useAmber, setUseAmber] = useState(false);
   const [worldMapSlug, setWorldMapSlug] = useState<string | null>(null);
+  const [statusTab, setStatusTab] = useState<'stats' | 'skills'>('stats');
+  const [assignSkillId, setAssignSkillId] = useState<string | null>(null);
   const cls = CLASSES[self.classId] ?? CLASSES.cadet;
   const derived = calculateDerivedStats(
     self.baseStats,
@@ -372,6 +442,48 @@ export const GameModals: React.FC<GameModalsProps> = ({
         onTogglePetControl={onTogglePetControl}
         onRerollPetSkills={onRerollPetSkills}
         onExchangeItem={onExchangeItem}
+      />
+    );
+  }
+
+  const resolvedSocialModal: SocialModalId | null =
+    activeModal === 'storage' ||
+    activeModal === 'gacha' ||
+    activeModal === 'premiumshop' ||
+    activeModal === 'party' ||
+    activeModal === 'guild' ||
+    activeModal === 'trade' ||
+    activeModal === 'settings'
+      ? activeModal
+      : activeNpc?.role === 'storage'
+        ? 'storage'
+        : activeNpc?.role === 'gacha'
+          ? 'gacha'
+          : null;
+
+  if (resolvedSocialModal) {
+    return (
+      <SocialAndShopModals
+        modal={resolvedSocialModal}
+        self={self}
+        players={players}
+        party={party}
+        guild={guild}
+        storage={storage}
+        trade={trade}
+        gachaResults={gachaResults}
+        settings={settings}
+        onUpdateSettings={onUpdateSettings}
+        onResetKeybinds={onResetKeybinds}
+        onSaveCharacter={onSaveCharacter}
+        onClose={onCloseModal}
+        onStorageAction={onStorageAction}
+        onGachaRoll={onGachaRoll}
+        onBuyPremium={onBuyPremium}
+        onPartyAction={onPartyAction}
+        onGuildAction={onGuildAction}
+        onTradeAction={onTradeAction}
+        onGmCommand={onGmCommand}
       />
     );
   }
@@ -743,6 +855,82 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 })}
               </div>
             )}
+
+            {activeNpc.role === 'mayor' && (
+              <div className="space-y-3">
+                <p className="text-xs text-stone-300 leading-relaxed">
+                  ศูนย์กลางบริหารเมืองหลวงปราสาทเซาท์เทิร์นฟอร์ท: จัดการกิลด์, ปาร์ตี้, คลังฝากของ หรือเลือกบริการพิเศษของเมืองได้ทันที
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('guild')}
+                    className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-amber-600/50 hover:border-amber-400 text-left cursor-pointer"
+                  >
+                    <Shield className="w-5 h-5 text-amber-400 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-amber-200">กิลด์ฮอลล์ (Guild)</div>
+                      <div className="text-[11px] text-stone-400">สร้างกิลด์ บริจาคคลัง และประกาศกิลด์</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('party')}
+                    className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-sky-600/50 hover:border-sky-400 text-left cursor-pointer"
+                  >
+                    <Users className="w-5 h-5 text-sky-400 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-sky-200">ระบบปาร์ตี้ (Party)</div>
+                      <div className="text-[11px] text-stone-400">ตั้งตี้รับโบนัส EXP +10%/คน และแชร์เควส</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('storage')}
+                    className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-emerald-600/50 hover:border-emerald-400 text-left cursor-pointer"
+                  >
+                    <Package className="w-5 h-5 text-emerald-400 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-emerald-200">คลังฝากไอเทม (Storage)</div>
+                      <div className="text-[11px] text-stone-400">ฝาก/ถอนไอเทมและทองข้ามการผจญภัย</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('gacha')}
+                    className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-fuchsia-600/50 hover:border-fuchsia-400 text-left cursor-pointer"
+                  >
+                    <Sparkles className="w-5 h-5 text-fuchsia-400 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-fuchsia-200">กาชาปอง & ตู้สุ่มไอเทม</div>
+                      <div className="text-[11px] text-stone-400">ลุ้นไอเทมหายาก หินดีเบียม และแฟชั่น</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('premiumshop')}
+                    className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-cyan-600/50 hover:border-cyan-400 text-left cursor-pointer"
+                  >
+                    <Store className="w-5 h-5 text-cyan-400 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-cyan-200">ร้านไอเทมพรีเมียม & Gems</div>
+                      <div className="text-[11px] text-stone-400">แลกอัญมณีและซื้อบัฟ/ใบช่วยตีบวก</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('worldmap')}
+                    className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-stone-600 hover:border-amber-400 text-left cursor-pointer"
+                  >
+                    <Compass className="w-5 h-5 text-amber-300 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-stone-100">แผนที่โลก 257 แมพ</div>
+                      <div className="text-[11px] text-stone-400">ดูข้อมูลทุกดินแดนและวาร์ปได้ทันที</div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -814,9 +1002,12 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     </span>
                   )}
                 </span>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <span className="font-mono-num font-bold text-amber-300">
-                    พอยต์คงเหลือ: {self.statPoints} PT
+                    {self.statPoints} PT
+                  </span>
+                  <span className="font-mono-num font-bold text-sky-300">
+                    · {self.skillPoints ?? 0} SP
                   </span>
                   <button
                     type="button"
@@ -837,57 +1028,245 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-2">
-                {STAT_LABELS.map((st) => (
-                  <div
-                    key={st.key}
-                    className="flex items-center justify-between gap-3 p-2.5 rounded bg-[#0e1119] border border-stone-800"
-                  >
-                    <div>
-                      <div className="text-xs font-bold text-stone-100">{st.label}</div>
-                      <div className="text-[11px] text-stone-400">{st.desc}</div>
-                    </div>
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      <span className="font-mono-num text-sm font-bold text-amber-300 w-8 text-right">
-                        {self.baseStats[st.key] ?? 5}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`เพิ่ม ${st.key}`}
-                        disabled={self.statPoints <= 0}
-                        onClick={() => onAllocateStat(st.key)}
-                        className="w-7 h-7 rounded bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-600 text-stone-950 flex items-center justify-center cursor-pointer"
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStatusTab('stats')}
+                  className={`py-2 rounded text-xs font-bold border cursor-pointer ${
+                    statusTab === 'stats'
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                      : 'bg-[#0e1119] border-stone-800 text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  ค่าพลัง & ฉายา ({self.statPoints} PT)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusTab('skills')}
+                  className={`py-2 rounded text-xs font-bold border cursor-pointer ${
+                    statusTab === 'skills'
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                      : 'bg-[#0e1119] border-stone-800 text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  อัปเกรดสกิล & ช่องลัด ({self.skillPoints ?? 0} SP)
+                </button>
+              </div>
+
+              {statusTab === 'stats' ? (
+                <>
+                  <div className="space-y-2">
+                    {STAT_LABELS.map((st) => (
+                      <div
+                        key={st.key}
+                        className="flex items-center justify-between gap-3 p-2.5 rounded bg-[#0e1119] border border-stone-800"
                       >
-                        <Plus className="w-4 h-4" />
-                      </button>
+                        <div>
+                          <div className="text-xs font-bold text-stone-100">{st.label}</div>
+                          <div className="text-[11px] text-stone-400">{st.desc}</div>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="font-mono-num text-sm font-bold text-amber-300 w-8 text-right">
+                            {self.baseStats[st.key] ?? 5}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`เพิ่ม ${st.key}`}
+                            disabled={self.statPoints <= 0}
+                            onClick={() => onAllocateStat(st.key)}
+                            className="w-7 h-7 rounded bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-600 text-stone-950 flex items-center justify-center cursor-pointer"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 text-xs bg-[#0e1119] border border-stone-800 rounded-md p-3 font-mono-num">
+                    <div>ATK: <strong className="text-amber-200">{derived.atk}</strong></div>
+                    <div>MATK: <strong className="text-violet-300">{derived.matk}</strong></div>
+                    <div>DEF: <strong className="text-emerald-300">{derived.def}</strong></div>
+                    <div>MDEF: <strong className="text-cyan-300">{derived.mdef}</strong></div>
+                    <div>HIT: <strong className="text-stone-100">{derived.hit}</strong></div>
+                    <div>FLEE: <strong className="text-stone-100">{derived.flee}</strong></div>
+                    <div>CRIT: <strong className="text-amber-300">{Math.round(derived.critChance * 100)}%</strong></div>
+                    <div>CRIT DMG: <strong className="text-rose-300">{Math.round(derived.critMultiplier * 100)}%</strong></div>
+                  </div>
+
+                  {/* Player Title Selector */}
+                  <div className="bg-[#0e1119] border border-stone-800 rounded-md p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-amber-200">ฉายาบนศีรษะตัวละคร</span>
+                      <span className="text-[11px] text-amber-300 font-semibold">
+                        กำลังใช้: {self.title || 'นักผจญภัยฝึกหัด'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {Array.from(new Set([...PLAYER_TITLE_LIST, ...(self.unlockedTitles ?? [])])).map((t) => {
+                        const active = (self.title || 'นักผจญภัยฝึกหัด') === t;
+                        return (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => onSetTitle(t)}
+                            className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                              active
+                                ? 'bg-amber-500 text-stone-950 border-amber-300'
+                                : 'bg-[#141824] text-stone-300 border-stone-700 hover:border-amber-500/60'
+                            }`}
+                          >
+                            {t}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
-                ))}
-              </div>
 
-              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 text-xs bg-[#0e1119] border border-stone-800 rounded-md p-3 font-mono-num">
-                <div>ATK: <strong className="text-amber-200">{derived.atk}</strong></div>
-                <div>MATK: <strong className="text-violet-300">{derived.matk}</strong></div>
-                <div>DEF: <strong className="text-emerald-300">{derived.def}</strong></div>
-                <div>MDEF: <strong className="text-cyan-300">{derived.mdef}</strong></div>
-                <div>HIT: <strong className="text-stone-100">{derived.hit}</strong></div>
-                <div>FLEE: <strong className="text-stone-100">{derived.flee}</strong></div>
-                <div>CRIT: <strong className="text-amber-300">{Math.round(derived.critChance * 100)}%</strong></div>
-                <div>CRIT DMG: <strong className="text-rose-300">{Math.round(derived.critMultiplier * 100)}%</strong></div>
-              </div>
+                  {/* Cumulative Spirit Bonus Strip */}
+                  <div className="bg-[#0e1119] border border-amber-700/40 rounded-md p-3 space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-amber-300">พลังดวงจิตแห่งอาชีพสะสม</span>
+                      <span className="font-mono-num text-stone-400">
+                        {self.collectedSpirits.length} ดวงจิต
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono-num text-stone-300">
+                      +{spiritTotals.hpMax} HP · +{spiritTotals.mpMax} MP · +{spiritTotals.atk} ATK · +{spiritTotals.matk} MATK · +{spiritTotals.critPct}% CRIT · +{spiritTotals.critDmgPct}% CRIT DMG
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-3">
+                  <div className="bg-[#0e1119] border border-stone-800 rounded-md p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-sky-300">ช่องลัด 1–8 บนหน้าจอ</span>
+                      <span className="text-[11px] text-stone-400">
+                        {assignSkillId
+                          ? 'คลิกช่อง 1–8 เพื่อติดตั้งสกิลที่เลือก'
+                          : 'คลิก "ติดช่องลัด" ที่สกิลหรือไอเทมด้านล่าง'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-8 gap-1.5">
+                      {Array.from({ length: 8 }).map((_, idx) => {
+                        const hotbar =
+                          self.hotbarBindings && self.hotbarBindings.length === 8
+                            ? self.hotbarBindings
+                            : createDefaultHotbar(self.classId);
+                        const entry = hotbar[idx];
+                        const sk = entry?.kind === 'skill' ? cls.skills.find((s) => s.id === entry.refId) : null;
+                        const itemDef = entry?.kind === 'item' ? getItemDef(entry.refId) : null;
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => {
+                              if (assignSkillId) {
+                                onSetHotbar(idx, { kind: 'skill', refId: assignSkillId });
+                                setAssignSkillId(null);
+                              } else if (entry) {
+                                onSetHotbar(idx, null);
+                              }
+                            }}
+                            title={
+                              assignSkillId
+                                ? `ติดตั้งลงช่อง [${idx + 1}]`
+                                : entry
+                                  ? `คลิกเพื่อล้างช่อง [${idx + 1}]`
+                                  : `ช่อง [${idx + 1}] ว่าง`
+                            }
+                            className={`h-11 rounded border flex flex-col items-center justify-center relative cursor-pointer ${
+                              assignSkillId
+                                ? 'border-amber-400 bg-amber-500/15'
+                                : 'border-stone-700 bg-[#141824]'
+                            }`}
+                          >
+                            <span className="absolute top-0.5 left-1 text-[9px] font-mono-num text-stone-400">
+                              {idx + 1}
+                            </span>
+                            {sk ? (
+                              <AsuraSkillIcon skillId={sk.id} size={22} alt={sk.name} />
+                            ) : itemDef ? (
+                              <AsuraItemIcon itemId={itemDef.id} wikiId={itemDef.wikiId} size={22} alt={itemDef.name} />
+                            ) : (
+                              <span className="text-[10px] text-stone-600">-</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                      <span className="text-stone-400">ติดตั้งไอเทมด่วน:</span>
+                      {[
+                        { slot: 5, refId: 'pot_hp_small', label: 'ยาแดง [6]' },
+                        { slot: 6, refId: 'pot_mp_small', label: 'ยาฟ้า [7]' },
+                        { slot: 7, refId: 'scroll_town', label: 'หินวาร์ป [8]' },
+                      ].map((preset) => (
+                        <button
+                          key={preset.refId}
+                          type="button"
+                          onClick={() => onSetHotbar(preset.slot, { kind: 'item', refId: preset.refId })}
+                          className="px-2 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-              {/* Cumulative Spirit Bonus Strip */}
-              <div className="bg-[#0e1119] border border-amber-700/40 rounded-md p-3 space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-amber-300">พลังดวงจิตแห่งอาชีพสะสม</span>
-                  <span className="font-mono-num text-stone-400">
-                    {self.collectedSpirits.length} ดวงจิต
-                  </span>
+                  <div className="space-y-2">
+                    {cls.skills.map((sk) => {
+                      const lv = self.skillLevels?.[sk.id] ?? 1;
+                      const eff = getSkillEffectiveStats(sk, lv);
+                      const isAssigning = assignSkillId === sk.id;
+                      return (
+                        <div
+                          key={sk.id}
+                          className="p-2.5 rounded bg-[#0e1119] border border-stone-800 flex items-center justify-between gap-2.5"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-9 h-9 rounded bg-[#141824] border border-stone-700 flex items-center justify-center shrink-0">
+                              <AsuraSkillIcon skillId={sk.id} size={28} alt={sk.name} />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5 flex-wrap">
+                                <span>{sk.name}</span>
+                                <span className="px-1.5 py-0.2 rounded bg-sky-950 text-sky-300 border border-sky-700/60 font-mono-num text-[10px]">
+                                  Lv.{lv}/10
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-stone-400 truncate">
+                                แรง x{eff.multiplier} · MP {eff.mpCost} · CD {(eff.cooldownMs / 1000).toFixed(1)}s · {sk.description}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setAssignSkillId(isAssigning ? null : sk.id)}
+                              className={`px-2 py-1.5 rounded text-[11px] font-bold cursor-pointer ${
+                                isAssigning
+                                  ? 'bg-amber-500 text-stone-950'
+                                  : 'bg-stone-800 hover:bg-stone-700 text-stone-200'
+                              }`}
+                            >
+                              {isAssigning ? 'เลือกช่อง...' : 'ติดช่องลัด'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={(self.skillPoints ?? 0) <= 0 || lv >= 10}
+                              onClick={() => onUpgradeSkill(sk.id)}
+                              className="px-2.5 py-1.5 rounded bg-sky-500 hover:bg-sky-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-[11px] cursor-pointer"
+                            >
+                              {lv >= 10 ? 'MAX' : '+อัปสกิล'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="text-[11px] font-mono-num text-stone-300">
-                  +{spiritTotals.hpMax} HP · +{spiritTotals.mpMax} MP · +{spiritTotals.atk} ATK · +{spiritTotals.matk} MATK · +{spiritTotals.critPct}% CRIT · +{spiritTotals.critDmgPct}% CRIT DMG
-                </div>
-              </div>
+              )}
             </>
           )}
 

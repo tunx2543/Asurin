@@ -932,3 +932,140 @@ export const REBIRTH_QUIZ_QUESTIONS: RebirthQuizQuestion[] = [
   },
 ];
 
+export interface GachaPoolEntry {
+  itemId: string;
+  rarity: 'common' | 'rare' | 'epic' | 'legend';
+  weight: number;
+  qty: number;
+}
+
+export interface GachaBannerDef {
+  id: 'normal' | 'premium';
+  title: string;
+  subtitle: string;
+  currency: 'gold' | 'gems';
+  costOne: number;
+  costFive: number;
+  pool: GachaPoolEntry[];
+}
+
+export const GACHA_BANNERS: Record<'normal' | 'premium', GachaBannerDef> = {
+  normal: {
+    id: 'normal',
+    title: 'ตู้กาชาปองแห่งโชค (Billa)',
+    subtitle: 'ลุ้นรับหินตีบวก อำพันประกัน ยาฟื้นฟู และอุปกรณ์ระดับกลาง-สูงด้วยเงินบิลล่า',
+    currency: 'gold',
+    costOne: 1200,
+    costFive: 5400,
+    pool: [
+      { itemId: 'pot_hp_med', rarity: 'common', weight: 32, qty: 3 },
+      { itemId: 'pot_mp_small', rarity: 'common', weight: 24, qty: 4 },
+      { itemId: 'stone_upgrade', rarity: 'common', weight: 20, qty: 2 },
+      { itemId: 'amber_insurance', rarity: 'rare', weight: 12, qty: 1 },
+      { itemId: 'wiki_2210', rarity: 'rare', weight: 10, qty: 2 },
+      { itemId: 'wiki_40056', rarity: 'epic', weight: 5, qty: 1 },
+      { itemId: 'wiki_10941', rarity: 'epic', weight: 4, qty: 2 },
+      { itemId: 'wp_asura_blade', rarity: 'legend', weight: 2, qty: 1 },
+      { itemId: 'arm_asura_plate', rarity: 'legend', weight: 2, qty: 1 },
+    ],
+  },
+  premium: {
+    id: 'premium',
+    title: 'ตู้กาชาปองตำนาน (เพชรอสุรินทร์)',
+    subtitle: 'ลุ้นไอเทมแรร์ระดับเทพ กล่องสุ่ม Lv.80-89 ผลึกจิต คู่หู และศาสตราวุธมังกร',
+    currency: 'gems',
+    costOne: 100,
+    costFive: 450,
+    pool: [
+      { itemId: 'wiki_2456', rarity: 'common', weight: 28, qty: 2 },
+      { itemId: 'amber_insurance', rarity: 'common', weight: 24, qty: 2 },
+      { itemId: 'wiki_10942', rarity: 'rare', weight: 18, qty: 2 },
+      { itemId: 'wiki_40057', rarity: 'rare', weight: 14, qty: 1 },
+      { itemId: 'wiki_10943', rarity: 'epic', weight: 10, qty: 1 },
+      { itemId: 'wiki_40059', rarity: 'epic', weight: 8, qty: 1 },
+      { itemId: 'wiki_40023', rarity: 'legend', weight: 3, qty: 1 },
+      { itemId: 'wp_dragon_blade', rarity: 'legend', weight: 2, qty: 1 },
+      { itemId: 'arm_diamond_plate', rarity: 'legend', weight: 2, qty: 1 },
+      { itemId: 'acc_dragon_crown', rarity: 'legend', weight: 2, qty: 1 },
+    ],
+  },
+};
+
+export interface PremiumShopOffer {
+  id: string;
+  title: string;
+  desc: string;
+  currency: 'gold' | 'gems';
+  price: number;
+  itemId: string;
+  qty: number;
+}
+
+export const PREMIUM_SHOP_ITEMS: PremiumShopOffer[] = [
+  {
+    id: 'prem_amber_pack',
+    title: 'ชุดอำพันประกัน x5',
+    desc: 'กันระดับอาวุธ/เกราะตกเมื่อตีบวกพลาด',
+    currency: 'gems',
+    price: 90,
+    itemId: 'amber_insurance',
+    qty: 5,
+  },
+  {
+    id: 'prem_ether_pack',
+    title: 'ดีเบียมสีแดงเทพ x4',
+    desc: 'เพิ่มโอกาสตีบวกสำเร็จและเสริมพลังขั้นสูง',
+    currency: 'gems',
+    price: 120,
+    itemId: 'wiki_2456',
+    qty: 4,
+  },
+  {
+    id: 'prem_powder_s',
+    title: 'ผงตะโก้เกรด S x2',
+    desc: 'วัตถุดิบพัฒนาร่างสัตว์ขี่ระดับสูงสุด',
+    currency: 'gems',
+    price: 180,
+    itemId: 'wiki_10943',
+    qty: 2,
+  },
+  {
+    id: 'prem_pet_box',
+    title: 'ผอบวุ้นองครักษ์ (คู่หู)',
+    desc: 'อัญเชิญคู่หูผู้ช่วยต่อสู้สายสมดุล',
+    currency: 'gems',
+    price: 250,
+    itemId: 'wiki_40023',
+    qty: 1,
+  },
+  {
+    id: 'prem_box_80',
+    title: 'กล่องใส่อุปกรณ์ระดับ 80-89',
+    desc: 'เปิดสุ่มยุทธภัณฑ์ระดับสูงจากสารานุกรม',
+    currency: 'gems',
+    price: 220,
+    itemId: 'wiki_40059',
+    qty: 1,
+  },
+  {
+    id: 'prem_gems_exchange',
+    title: 'แลกเพชรอสุรินทร์ +100 เพชร',
+    desc: 'ใช้เงินบิลล่า 15,000 G แลกเพชรอสุรินทร์ 100 เม็ด',
+    currency: 'gold',
+    price: 15000,
+    itemId: '__gems_100__',
+    qty: 100,
+  },
+];
+
+export const PLAYER_TITLE_LIST: string[] = [
+  'นักผจญภัยฝึกหัด',
+  'ผู้พิทักษ์เซาท์เทิร์นฟอร์ท',
+  'นักล่ามอนสเตอร์',
+  'ผู้พิชิตมหาบอสโลก',
+  'ยอดฝีมือแห่งอสุรินทร์',
+  'ราชาแห่งสายฟ้าจุติ',
+  'มหาเศรษฐีแห่งตลาด',
+];
+
+
