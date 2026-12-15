@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { getFashionItem } from '../shared/fashionData';
-import type { DebiumColorId, FashionLoadout, JobId, RaceId } from '../shared/types';
+import type { BuffProfileId, DebiumColorId, FashionLoadout, JobId, RaceId } from '../shared/types';
 import { drawCharacterSprite } from '../client/characterSprite';
 import { getMountScaleForWorld, getResolvedMountFrame } from '../client/mountSpriteEngine';
 
@@ -8,10 +8,14 @@ interface CharacterPreviewCanvasProps {
   race: RaceId;
   classId: JobId;
   fashion: FashionLoadout;
+  weaponItemId?: string;
   weaponPlus?: number;
   weaponColor?: DebiumColorId;
   mountRank?: number;
   rebirthCount?: number;
+  buffActive?: boolean;
+  buffProfile?: BuffProfileId | null;
+  lastSwingAt?: number;
   dirAngle?: number; // radians
   isMoving?: boolean;
   width?: number;
@@ -23,10 +27,14 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
   race,
   classId,
   fashion,
+  weaponItemId,
   weaponPlus = 0,
   weaponColor,
   mountRank = 0,
   rebirthCount = 0,
+  buffActive = false,
+  buffProfile = null,
+  lastSwingAt = 0,
   dirAngle = Math.PI / 2,
   isMoving = false,
   width = 180,
@@ -92,12 +100,14 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
           race,
           classId,
           fashion,
+          weaponItemId,
           weaponPlus,
           weaponColor,
           mountRank,
           rebirthCount,
-          lastSwingAt: 0,
-          buffActive: false,
+          lastSwingAt,
+          buffActive,
+          buffProfile,
           nowEpoch: Date.now(),
           nowPerf: now,
         });
@@ -107,7 +117,7 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [classId, dirAngle, fashion, height, isMoving, mountRank, race, rebirthCount, scale, weaponColor, weaponPlus, width]);
+  }, [buffActive, buffProfile, classId, dirAngle, fashion, height, isMoving, lastSwingAt, mountRank, race, rebirthCount, scale, weaponColor, weaponItemId, weaponPlus, width]);
 
   return (
     <canvas

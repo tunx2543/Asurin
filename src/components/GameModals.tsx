@@ -153,7 +153,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
     self.level,
     self.equipped,
     self.classId,
-    self.buffUntil > Date.now(),
+    self.buffUntil > Date.now() ? (self.activeBuffProfile ?? true) : false,
     self.collectedSpirits,
     self.race,
     self.fashion,

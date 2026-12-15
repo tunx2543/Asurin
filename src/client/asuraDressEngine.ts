@@ -69,9 +69,19 @@ export interface CharacterRenderPlan {
   draws: DrawLayerItem[];
   mounted: boolean;
   weaponAnchor: [number, number];
+  weaponBehindBody: boolean;
+  weaponSide: 'front' | 'east' | 'west' | 'back';
+  weaponHandColor?: string;
+  isReadyPose: boolean;
   mirrorWeapon: boolean;
   viewShiftX: number;
   viewShiftY: number;
+}
+
+interface HandAnchorResult {
+  fracX: number;
+  fracY: number;
+  handColor: string;
 }
 
 const partCache = new Map<string, LoadedPart>();
@@ -80,6 +90,7 @@ const imgCache = new Map<string, HTMLImageElement>();
 const pxCache = new Map<string, RawPixels>();
 const pxInflight = new Map<string, Promise<RawPixels | null>>();
 const tintCanvasCache = new Map<string, HTMLCanvasElement>();
+const handAnchorCache = new Map<string, HandAnchorResult>();
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
@@ -301,6 +312,34 @@ function ensurePartLoaded(kind: DressKind, name: string | null | undefined, need
   return null;
 }
 
+function getRecEntryWithFallback(
+  recs: Record<string, AtlasRecWithAnchor>,
+  kind: DressKind,
+  name: string,
+  action: string,
+  angle: string,
+  frameIdx = 0,
+): { rec: AtlasRecWithAnchor; angle: string } | null {
+  const fSuffix = frameIdx > 0 ? `:f${frameIdx}` : '';
+  const exactKey = `${kind}:${name}:${action}${angle}${fSuffix}`;
+  if (recs[exactKey]) return { rec: recs[exactKey], angle };
+  if (frameIdx > 0) {
+    const baseExact = `${kind}:${name}:${action}${angle}`;
+    if (recs[baseExact]) return { rec: recs[baseExact], angle };
+  }
+  for (const ang of FALLBACK_ANGLES) {
+    const k = `${kind}:${name}:${action}${ang}${fSuffix}`;
+    if (recs[k]) return { rec: recs[k], angle: ang };
+  }
+  if (frameIdx > 0) {
+    for (const ang of FALLBACK_ANGLES) {
+      const k = `${kind}:${name}:${action}${ang}`;
+      if (recs[k]) return { rec: recs[k], angle: ang };
+    }
+  }
+  return null;
+}
+
 function getRecWithFallback(
   recs: Record<string, AtlasRecWithAnchor>,
   kind: DressKind,
@@ -309,27 +348,226 @@ function getRecWithFallback(
   angle: string,
   frameIdx = 0,
 ): AtlasRecWithAnchor | null {
-  const fSuffix = frameIdx > 0 ? `:f${frameIdx}` : '';
-  const exactKey = `${kind}:${name}:${action}${angle}${fSuffix}`;
-  if (recs[exactKey]) return recs[exactKey];
-  if (frameIdx > 0) {
-    const baseExact = `${kind}:${name}:${action}${angle}`;
-    if (recs[baseExact]) return recs[baseExact];
-  }
-  for (const ang of FALLBACK_ANGLES) {
-    const k = `${kind}:${name}:${action}${ang}${fSuffix}`;
-    if (recs[k]) return recs[k];
-  }
-  if (frameIdx > 0) {
-    for (const ang of FALLBACK_ANGLES) {
-      const k = `${kind}:${name}:${action}${ang}`;
-      if (recs[k]) return recs[k];
-    }
-  }
-  return null;
+  return getRecEntryWithFallback(recs, kind, name, action, angle, frameIdx)?.rec ?? null;
 }
 
-function getFrameIndex(part: LoadedPart, kind: DressKind, action: 'stand' | 'walk' | 'sit', tick: number): number {
+function isHandSkinPixel(r: number, g: number, b: number): boolean {
+  // Human peach/tan skin tones (excluding dark outline)
+  if (r >= 148 && g >= 92 && b >= 55 && r > g + 10 && r - b >= 20 && g - b >= -8) {
+    return true;
+  }
+  // Asura race lavender/slate-indigo skin tones
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  if (b >= 112 && r >= 82 && g >= 82 && b >= r && maxC - minC <= 68 && maxC < 226) {
+    return true;
+  }
+  return false;
+}
+
+type HandScanMode = 'front_right' | 'side_east' | 'side_west' | 'back_right';
+
+function resolveHandAnchorOnBody(
+  bodyRec: AtlasRecWithAnchor,
+  angle: string,
+  isReadyPose: boolean,
+  isMounted: boolean,
+): { fracX: number; fracY: number; handColor: string; behindBody: boolean; weaponSide: 'front' | 'east' | 'west' | 'back' } {
+  const mode: HandScanMode =
+    angle === '00'
+      ? 'back_right'
+      : angle === '10' || angle === '20' || angle === '30'
+        ? 'side_east'
+        : angle === '50' || angle === '60' || angle === '70'
+          ? 'side_west'
+          : 'front_right';
+
+  const weaponSide: 'front' | 'east' | 'west' | 'back' =
+    mode === 'back_right'
+      ? 'back'
+      : mode === 'side_east'
+        ? 'east'
+        : mode === 'side_west'
+          ? 'west'
+          : 'front';
+  const behindBody = mode === 'back_right';
+  const isNarrowSide = (mode === 'side_east' || mode === 'side_west') && !isReadyPose && !isMounted && bodyRec.w < 23;
+
+  const defFracX =
+    mode === 'back_right'
+      ? 0.80
+      : mode === 'front_right'
+        ? isMounted
+          ? 0.77
+          : isReadyPose
+            ? 0.87
+            : 0.84
+        : mode === 'side_east'
+          ? isNarrowSide
+            ? 0.52
+            : isReadyPose
+              ? 0.88
+              : isMounted
+                ? 0.68
+                : 0.78
+          : isNarrowSide
+            ? 0.48
+            : isReadyPose
+              ? 0.12
+              : isMounted
+                ? 0.32
+                : 0.22;
+
+  const defFracY =
+    isMounted
+      ? 0.45
+      : isReadyPose
+        ? 0.42
+        : isNarrowSide
+          ? 0.46
+          : 0.47;
+
+  const px = ensureSheetPixels(bodyRec.sheet);
+  if (!px || bodyRec.w <= 0 || bodyRec.h <= 0) {
+    return { fracX: defFracX, fracY: defFracY, handColor: '#f3c6a5', behindBody, weaponSide };
+  }
+
+  const key = `${bodyRec.sheet}|${bodyRec.x},${bodyRec.y},${bodyRec.w}x${bodyRec.h}|${mode}|${isReadyPose ? 1 : 0}|${isMounted ? 1 : 0}`;
+  const cached = handAnchorCache.get(key);
+  if (cached) {
+    return { ...cached, behindBody, weaponSide };
+  }
+
+  const w = bodyRec.w;
+  const h = bodyRec.h;
+  const yMin = Math.max(0, Math.floor(h * 0.37));
+  const yMax = Math.min(h - 1, Math.ceil(h * 0.53));
+  let xMin = 0;
+  let xMax = w - 1;
+
+  if (mode === 'front_right' || mode === 'back_right') {
+    xMin = Math.floor(w * 0.64);
+  } else if (mode === 'side_east') {
+    if (isNarrowSide) {
+      xMin = Math.floor(w * 0.32);
+      xMax = Math.min(w - 1, Math.ceil(w * 0.80));
+    } else {
+      xMin = Math.floor(w * 0.56);
+    }
+  } else {
+    // side_west
+    if (isNarrowSide) {
+      xMin = Math.floor(w * 0.20);
+      xMax = Math.min(w - 1, Math.ceil(w * 0.68));
+    } else {
+      xMax = Math.min(w - 1, Math.ceil(w * 0.44));
+    }
+  }
+
+  const skinPts: Array<{ x: number; y: number; r: number; g: number; b: number }> = [];
+  const tipPts: Array<{ x: number; y: number; r: number; g: number; b: number }> = [];
+
+  for (let ly = yMin; ly <= yMax; ly += 1) {
+    const rowOff = (bodyRec.y + ly) * px.w;
+    for (let lx = xMin; lx <= xMax; lx += 1) {
+      const idx = (rowOff + bodyRec.x + lx) * 4;
+      const a = px.data[idx + 3];
+      if (a < 180) continue;
+      const r = px.data[idx];
+      const g = px.data[idx + 1];
+      const b = px.data[idx + 2];
+      if (Math.max(r, g, b) < 68) continue; // Ignore dark pixel outline
+      tipPts.push({ x: lx, y: ly, r, g, b });
+      if (isHandSkinPixel(r, g, b)) {
+        skinPts.push({ x: lx, y: ly, r, g, b });
+      }
+    }
+  }
+
+  let bestX = defFracX * w;
+  let bestY = defFracY * h;
+  let handColor = '#f3c6a5';
+
+  if (skinPts.length >= 2) {
+    let filtered = skinPts;
+    if (!isNarrowSide && skinPts.length > 4) {
+      if (mode === 'side_west') {
+        const minSx = Math.min(...skinPts.map((pt) => pt.x));
+        filtered = skinPts.filter((pt) => pt.x <= minSx + 4);
+      } else {
+        const maxSx = Math.max(...skinPts.map((pt) => pt.x));
+        filtered = skinPts.filter((pt) => pt.x >= maxSx - 4);
+      }
+    }
+    let sx = 0;
+    let sy = 0;
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    for (const pt of filtered) {
+      sx += pt.x + 0.5;
+      sy += pt.y + 0.5;
+      sr += pt.r;
+      sg += pt.g;
+      sb += pt.b;
+    }
+    const n = filtered.length;
+    bestX = sx / n;
+    bestY = sy / n;
+    handColor = `rgb(${Math.round(sr / n)}, ${Math.round(sg / n)}, ${Math.round(sb / n)})`;
+  } else if (!isNarrowSide && tipPts.length >= 2) {
+    // Gloved / armored outer hand: find outermost non-outline arm-tip cluster
+    let filtered: typeof tipPts;
+    if (mode === 'side_west') {
+      const minTx = Math.min(...tipPts.map((pt) => pt.x));
+      filtered = tipPts.filter((pt) => pt.x <= minTx + 2);
+    } else {
+      const maxTx = Math.max(...tipPts.map((pt) => pt.x));
+      filtered = tipPts.filter((pt) => pt.x >= maxTx - 2);
+    }
+    let sx = 0;
+    let sy = 0;
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    for (const pt of filtered) {
+      sx += pt.x + 0.5;
+      sy += pt.y + 0.5;
+      sr += pt.r;
+      sg += pt.g;
+      sb += pt.b;
+    }
+    const n = filtered.length;
+    bestX = sx / n;
+    bestY = sy / n;
+    handColor = `rgb(${Math.round(sr / n)}, ${Math.round(sg / n)}, ${Math.round(sb / n)})`;
+  } else if (tipPts.length > 0) {
+    // Narrow side sleeve/glove: sample color closest to default hand position
+    let closest = tipPts[0];
+    let bestD2 = Infinity;
+    for (const pt of tipPts) {
+      const d2 = (pt.x + 0.5 - bestX) ** 2 + (pt.y + 0.5 - bestY) ** 2;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        closest = pt;
+      }
+    }
+    handColor = `rgb(${closest.r}, ${closest.g}, ${closest.b})`;
+  }
+
+  const result: HandAnchorResult = {
+    fracX: Math.max(0.06, Math.min(0.94, bestX / w)),
+    fracY: Math.max(0.36, Math.min(0.54, bestY / h)),
+    handColor,
+  };
+  if (handAnchorCache.size >= 1200) {
+    handAnchorCache.clear();
+  }
+  handAnchorCache.set(key, result);
+  return { ...result, behindBody, weaponSide };
+}
+
+function getFrameIndex(part: LoadedPart, kind: DressKind, action: 'stand' | 'walk' | 'sit' | 'ready', tick: number): number {
   const a = part.anim;
   if (!a) return 0;
   const track: AnimTrack | undefined =
@@ -428,6 +666,7 @@ export interface BuildCharacterPlanInput {
   dirX: number;
   dirY: number;
   isMoving: boolean;
+  inCombat?: boolean;
   nowPerf: number;
 }
 
@@ -462,7 +701,7 @@ export function buildCharacterRenderPlan(input: BuildCharacterPlanInput): Charac
   const maskName = partSpec(input.maskId);
   const wingName = partSpec(input.wingId);
 
-  const bodyPart = ensurePartLoaded('body', bodyName, Boolean(suitSwap));
+  const bodyPart = ensurePartLoaded('body', bodyName, true);
   const hairPart = ensurePartLoaded('hair', hairName, true);
   const helmetPart = helmetName ? ensurePartLoaded('helmet', helmetName, false) : null;
   const maskPart = maskName ? ensurePartLoaded('mask', maskName, false) : null;
@@ -481,28 +720,57 @@ export function buildCharacterRenderPlan(input: BuildCharacterPlanInput): Charac
   const A = ANGLES[dir] ?? '40';
 
   let bodyRec: AtlasRecWithAnchor | null = null;
+  let bodyAngle: string = A;
+  let isReadyPose = false;
   if (input.mountRideName) {
     const riderActs = ['ride', 'sit', 'stand'];
     for (const act of riderActs) {
       const exactKey = `body:${bodyName}:${act}${A}`;
       if (bodyPart.recs[exactKey]) {
         bodyRec = bodyPart.recs[exactKey];
+        bodyAngle = A;
         break;
       }
     }
     if (!bodyRec) {
       for (const act of riderActs) {
-        bodyRec = getRecWithFallback(bodyPart.recs, 'body', bodyName, act, A, 0);
-        if (bodyRec) break;
+        const entry = getRecEntryWithFallback(bodyPart.recs, 'body', bodyName, act, A, 0);
+        if (entry) {
+          bodyRec = entry.rec;
+          bodyAngle = entry.angle;
+          break;
+        }
       }
     }
   } else if (input.isMoving) {
     const fIdx = getFrameIndex(bodyPart, 'body', 'walk', tick);
-    bodyRec =
-      getRecWithFallback(bodyPart.recs, 'body', bodyName, 'walk', A, fIdx) ??
-      getRecWithFallback(bodyPart.recs, 'body', bodyName, 'stand', A, 0);
+    const walkEntry =
+      getRecEntryWithFallback(bodyPart.recs, 'body', bodyName, 'walk', A, fIdx) ??
+      getRecEntryWithFallback(bodyPart.recs, 'body', bodyName, 'stand', A, 0);
+    if (walkEntry) {
+      bodyRec = walkEntry.rec;
+      bodyAngle = walkEntry.angle;
+    }
+  } else if (input.inCombat) {
+    const fIdx = getFrameIndex(bodyPart, 'body', 'ready', tick);
+    const readyEntry = getRecEntryWithFallback(bodyPart.recs, 'body', bodyName, 'ready', A, fIdx);
+    if (readyEntry) {
+      bodyRec = readyEntry.rec;
+      bodyAngle = readyEntry.angle;
+      isReadyPose = true;
+    } else {
+      const standEntry = getRecEntryWithFallback(bodyPart.recs, 'body', bodyName, 'stand', A, 0);
+      if (standEntry) {
+        bodyRec = standEntry.rec;
+        bodyAngle = standEntry.angle;
+      }
+    }
   } else {
-    bodyRec = getRecWithFallback(bodyPart.recs, 'body', bodyName, 'stand', A, 0);
+    const standEntry = getRecEntryWithFallback(bodyPart.recs, 'body', bodyName, 'stand', A, 0);
+    if (standEntry) {
+      bodyRec = standEntry.rec;
+      bodyAngle = standEntry.angle;
+    }
   }
 
   if (!bodyRec) return null;
@@ -687,14 +955,23 @@ export function buildCharacterRenderPlan(input: BuildCharacterPlanInput): Charac
     });
   }
 
-  const wAnchorIdx = AT.indexOf('weapon');
-  const wAnc = anchors[wAnchorIdx >= 0 ? wAnchorIdx : 3] ?? [0, -18];
-  const weaponAnchor: [number, number] = [sxr + rsx + wAnc[0], syr + wAnc[1]];
+  // Derive pixel-exact hand anchor & color directly from the active body sprite frame
+  const hand = resolveHandAnchorOnBody(bodyRec, bodyAngle, isReadyPose, mountedOk);
+  const bodyLeft = sxr + rsx + bodyRec.ox;
+  const bodyTop = syr + bodyRec.oy;
+  const weaponAnchor: [number, number] = [
+    bodyLeft + hand.fracX * bodyRec.w,
+    bodyTop + hand.fracY * bodyRec.h,
+  ];
 
   return {
     draws: finalDraws,
     mounted: mountedOk,
     weaponAnchor,
+    weaponBehindBody: hand.behindBody,
+    weaponSide: hand.weaponSide,
+    weaponHandColor: hand.handColor,
+    isReadyPose,
     mirrorWeapon: mountMirror,
     viewShiftX: mountedOk && mountMirror ? 8 : 0,
     viewShiftY: mountedOk ? 1 : 0,

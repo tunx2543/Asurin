@@ -17,6 +17,7 @@ import { DEBIUM_UPGRADE_TABLE } from './wikiCatalog';
 import type {
   ActivePetState,
   BaseStats,
+  BuffProfileId,
   ClassId,
   DerivedStats,
   EquippedGear,
@@ -31,10 +32,72 @@ import type {
   RaceId,
   SpiritBonus,
   WeaponElement,
+  WeaponVisualKind,
 } from './types';
 
 export function getItemDef(itemId: string): ItemDef | undefined {
   return ITEMS[itemId] ?? resolveWikiItemDef(itemId);
+}
+
+export function getWeaponVisualKind(weaponItemId?: string, classId?: JobId): WeaponVisualKind {
+  const def = weaponItemId ? getItemDef(weaponItemId) : undefined;
+  const label = `${def?.name ?? ''} ${def?.description ?? ''}`.toLowerCase();
+  if (/ดาบใหญ่|greatsword/.test(label)) return 'greatsword';
+  if (/ขวาน|axe/.test(label)) return 'axe';
+  if (/หอก|ทวน|lance|spear/.test(label)) return 'spear';
+  if (/ปืน|rifle|gun|pistol/.test(label)) return 'gun';
+  if (/ธนู|คันศร|หน้าไม้|bow/.test(label)) return 'bow';
+  if (/ลูกแก้ว|orb/.test(label)) return 'orb';
+  if (/คทาแสง|ค้อน|mace|hammer/.test(label)) return 'mace';
+  if (/คฑา|คทา|ไม้เท้า|staff|wand/.test(label)) return 'staff';
+  if (/มีด|กริช|dagger|knife/.test(label)) return 'dagger';
+  if (/สนับ|หมัด|กรงเล็บ|knuckle|claw/.test(label)) return 'knuckle';
+  if (/แส้|whip/.test(label)) return 'whip';
+  if (/ดาบ|กระบี่|sword/.test(label)) return 'sword';
+
+  const job = classId ? CLASSES[classId] : undefined;
+  const firstWep = (job?.weapons?.[0] ?? '').toLowerCase();
+  if (/ดาบใหญ่/.test(firstWep)) return 'greatsword';
+  if (/ขวาน/.test(firstWep)) return 'axe';
+  if (/หอก/.test(firstWep)) return 'spear';
+  if (/ปืน/.test(firstWep)) return 'gun';
+  if (/ธนู|หน้าไม้/.test(firstWep)) return 'bow';
+  if (/ลูกแก้ว/.test(firstWep)) return 'orb';
+  if (/คทาแสง|ค้อน/.test(firstWep)) return 'mace';
+  if (/คฑา|คทา|ไม้เท้า/.test(firstWep)) return 'staff';
+  if (/มีด/.test(firstWep)) return 'dagger';
+  if (/สนับ|หมัด/.test(firstWep)) return 'knuckle';
+  if (/แส้/.test(firstWep)) return 'whip';
+  return 'sword';
+}
+
+export function getBuffProfileLabel(profile?: BuffProfileId | null): string {
+  switch (profile) {
+    case 'speed':
+      return 'เร่งความเร็ว';
+    case 'aspd':
+      return 'คลั่งความไวโจมตี';
+    case 'berserk':
+      return 'คลุ้มคลั่งพลังทำลาย';
+    case 'guard':
+      return 'เกราะเหล็กพิทักษ์';
+    case 'magic_shield':
+      return 'เกราะมนตรา';
+    case 'stealth':
+      return 'พรางกายเงา';
+    case 'precision':
+      return 'สมาธิแม่นยำ';
+    case 'rally':
+      return 'ปลุกใจกองทัพ';
+    case 'holy_ward':
+      return 'ปีกศักดิ์สิทธิ์';
+    case 'fountain':
+      return 'น้ำพุเวทมนตร์';
+    case 'elemental_field':
+      return 'อาณาเขตธาตุ';
+    default:
+      return 'พลังบัฟ';
+  }
 }
 
 export const ELEMENT_OPTIONS: WeaponElement[] = [
@@ -466,7 +529,7 @@ export function calculateDerivedStats(
   level: number,
   equipped: EquippedGear,
   classId: ClassId,
-  buffActive = false,
+  buffActive: boolean | BuffProfileId | null = false,
   collectedSpirits: JobId[] = [],
   raceOverride?: RaceId,
   fashion?: FashionLoadout,
@@ -509,26 +572,107 @@ export function calculateDerivedStats(
   const rawMdef =
     4 + level * 1.1 + int * 0.8 + vit * 0.6 + Math.round(spirit.mdef * 0.25) + eq.extraDerived.mdef;
 
-  const buffMult = (buffActive ? 1.25 : 1) * mountMult;
-  const atk = Math.round(rawAtk * buffMult);
-  const matk = Math.round(rawMatk * buffMult);
-  const def = Math.round(rawDef * buffMult);
-  const mdef = Math.round(rawMdef * buffMult);
+  const activeProfile: BuffProfileId | null =
+    typeof buffActive === 'string' ? buffActive : buffActive ? 'rally' : null;
 
-  const hit = Math.round(78 + level * 2 + dex * 2.2 + agi * 0.5 + spirit.hit + eq.extraDerived.hit + petBonus.hit);
-  const flee = Math.round(8 + level * 1.2 + agi * 1.8 + spirit.flee + eq.extraDerived.flee + petBonus.flee);
+  let atkBuff = 1;
+  let matkBuff = 1;
+  let defBuff = 1;
+  let mdefBuff = 1;
+  let hitBonus = 0;
+  let fleeBonus = 0;
+  let critBonus = 0;
+  let aspdScale = 1;
+  let speedScale = 1;
+  let extraHpRegen = 0;
+  let extraMpRegen = 0;
+
+  if (activeProfile === 'speed') {
+    speedScale = 1.28;
+    fleeBonus = 18;
+  } else if (activeProfile === 'aspd') {
+    aspdScale = 0.75;
+    atkBuff = 1.14;
+    hitBonus = 12;
+  } else if (activeProfile === 'berserk') {
+    atkBuff = 1.35;
+    matkBuff = 1.2;
+    defBuff = 0.9;
+    critBonus = 0.16;
+    hitBonus = 18;
+  } else if (activeProfile === 'guard') {
+    defBuff = 1.42;
+    mdefBuff = 1.35;
+    atkBuff = 1.08;
+  } else if (activeProfile === 'magic_shield') {
+    mdefBuff = 1.38;
+    defBuff = 1.28;
+    matkBuff = 1.22;
+    extraMpRegen = 12;
+  } else if (activeProfile === 'stealth') {
+    fleeBonus = 36;
+    critBonus = 0.22;
+    speedScale = 1.16;
+    atkBuff = 1.15;
+  } else if (activeProfile === 'precision') {
+    hitBonus = 45;
+    atkBuff = 1.22;
+    critBonus = 0.16;
+  } else if (activeProfile === 'rally') {
+    atkBuff = 1.22;
+    matkBuff = 1.22;
+    defBuff = 1.18;
+    mdefBuff = 1.18;
+    hitBonus = 15;
+  } else if (activeProfile === 'holy_ward') {
+    defBuff = 1.4;
+    mdefBuff = 1.4;
+    atkBuff = 1.15;
+    matkBuff = 1.15;
+    extraHpRegen = 18;
+  } else if (activeProfile === 'fountain') {
+    matkBuff = 1.18;
+    atkBuff = 1.12;
+    extraHpRegen = 14;
+    extraMpRegen = 22;
+  } else if (activeProfile === 'elemental_field') {
+    matkBuff = 1.28;
+    mdefBuff = 1.22;
+    critBonus = 0.08;
+  }
+
+  const atk = Math.round(rawAtk * atkBuff * mountMult);
+  const matk = Math.round(rawMatk * matkBuff * mountMult);
+  const def = Math.round(rawDef * defBuff * mountMult);
+  const mdef = Math.round(rawMdef * mdefBuff * mountMult);
+
+  const hit = Math.round(78 + level * 2 + dex * 2.2 + agi * 0.5 + spirit.hit + eq.extraDerived.hit + petBonus.hit + hitBonus);
+  const flee = Math.round(8 + level * 1.2 + agi * 1.8 + spirit.flee + eq.extraDerived.flee + petBonus.flee + fleeBonus);
   const critChance = Math.min(
-    0.7,
+    0.75,
     0.05 +
       dex * 0.006 +
       agi * 0.004 +
       Math.max(0, luk - 5) * 0.004 +
+      critBonus +
       (spirit.critPct + eq.extraDerived.critPct + petBonus.critPct) / 100,
   );
   const critMultiplier = 1.65 + Math.max(0, luk - 5) * 0.005 + (spirit.critDmgPct + petBonus.critDmgPct) / 100;
-  const attackCooldownMs = Math.max(360, Math.round(920 - agi * 12 - dex * 5));
+  const weaponKind = getWeaponVisualKind(equipped.weapon?.itemId, classId);
+  const [baseAtkDelayMs, minAtkDelayMs] =
+    weaponKind === 'dagger' || weaponKind === 'knuckle'
+      ? [640, 310]
+      : weaponKind === 'bow' || weaponKind === 'gun' || weaponKind === 'whip'
+        ? [690, 340]
+        : weaponKind === 'greatsword' || weaponKind === 'axe' || weaponKind === 'spear'
+          ? [800, 400]
+          : [730, 360];
+  const attackCooldownMs = Math.max(
+    minAtkDelayMs,
+    Math.round((baseAtkDelayMs - agi * 6.5 - dex * 3.0) * aspdScale),
+  );
   const mountBonus = fashion?.mountId ? 44 + (mountTier?.speedBonus ?? 0) : 0;
-  const moveSpeed = Math.min(410, Math.round(192 + agi * 1.9 + mountBonus));
+  const moveSpeed = Math.min(460, Math.round((192 + agi * 1.9 + mountBonus) * speedScale));
 
   return {
     maxHp,
@@ -543,8 +687,8 @@ export function calculateDerivedStats(
     critMultiplier,
     attackCooldownMs,
     moveSpeed,
-    hpRegenBonus: eq.extraDerived.hpRegen + petBonus.hpRegen,
-    mpRegenBonus: eq.extraDerived.mpRegen + petBonus.mpRegen,
+    hpRegenBonus: eq.extraDerived.hpRegen + petBonus.hpRegen + extraHpRegen,
+    mpRegenBonus: eq.extraDerived.mpRegen + petBonus.mpRegen + extraMpRegen,
     expRatePct: eq.extraDerived.expRate,
     dropRatePct: eq.extraDerived.dropRate + petBonus.dropRatePct,
   };

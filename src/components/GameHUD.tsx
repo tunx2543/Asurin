@@ -16,7 +16,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { CLASSES, JOB_ORDER, JOBS, MAPS, MONSTERS, NPCS } from '../shared/gameData';
-import { canAdvanceJob, canDrawSpirit, ELEMENT_OPTIONS, getItemDef } from '../shared/rules';
+import { canAdvanceJob, canDrawSpirit, ELEMENT_OPTIONS, getBuffProfileLabel, getItemDef } from '../shared/rules';
 import type {
   BossStatusEntry,
   ChatMessage,
@@ -115,12 +115,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   useEffect(() => {
     const now = Date.now();
     const hasCd = cls.skills.some((s) => (self.skillCooldowns[s.id] ?? 0) > now);
-    if (!hasCd) return;
+    const hasBuff = self.buffUntil > now;
+    if (!hasCd && !hasBuff) return;
     const interval = setInterval(() => {
       setNowTick(Date.now());
     }, 150);
     return () => clearInterval(interval);
-  }, [cls.skills, self.skillCooldowns]);
+  }, [cls.skills, self.buffUntil, self.skillCooldowns]);
 
   useEffect(() => {
     if (chatLogRef.current) {
@@ -200,10 +201,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               race={self.race}
               classId={self.classId}
               fashion={self.fashion}
+              weaponItemId={self.equipped.weapon?.itemId}
               weaponPlus={self.equipped.weapon?.plusLevel ?? 0}
               weaponColor={self.equipped.weapon?.debiumColor}
               mountRank={self.mountRank ?? 0}
               rebirthCount={self.rebirthCount ?? 0}
+              buffActive={self.buffUntil > nowTick}
+              buffProfile={self.activeBuffProfile ?? null}
               width={44}
               height={44}
               scale={0.76}
@@ -302,6 +306,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </button>
               )}
             </div>
+            {self.buffUntil > nowTick && (
+              <div className="flex items-center justify-between gap-1.5 text-[10px] text-amber-200 bg-amber-950/50 border border-amber-500/40 rounded px-1.5 py-0.5">
+                <span className="truncate font-semibold flex items-center gap-1">
+                  <Sparkles className="w-3 h-3 text-amber-300 shrink-0" />
+                  {getBuffProfileLabel(self.activeBuffProfile)}
+                </span>
+                <span className="font-mono-num text-amber-300 shrink-0">
+                  {Math.max(1, Math.ceil((self.buffUntil - nowTick) / 1000))}วิ
+                </span>
+              </div>
+            )}
             {self.activePet && (
               <button
                 type="button"

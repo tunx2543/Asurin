@@ -97,8 +97,67 @@ export interface DerivedStats {
   dropRatePct?: number;
 }
 
+export type WeaponVisualKind =
+  | 'sword'
+  | 'greatsword'
+  | 'axe'
+  | 'spear'
+  | 'dagger'
+  | 'bow'
+  | 'gun'
+  | 'staff'
+  | 'orb'
+  | 'knuckle'
+  | 'mace'
+  | 'whip';
+
+export type BuffProfileId =
+  | 'speed'
+  | 'aspd'
+  | 'berserk'
+  | 'guard'
+  | 'magic_shield'
+  | 'stealth'
+  | 'precision'
+  | 'rally'
+  | 'holy_ward'
+  | 'fountain'
+  | 'elemental_field';
+
+export type SkillVfxStyle =
+  | 'slash'
+  | 'cross_slash'
+  | 'whirlwind'
+  | 'spear_thrust'
+  | 'punch_combo'
+  | 'dash_strike'
+  | 'arrow_shot'
+  | 'arrow_rain'
+  | 'fire_pillar'
+  | 'meteor'
+  | 'ice_frost'
+  | 'lightning'
+  | 'earth_quake'
+  | 'holy_beam'
+  | 'dark_void'
+  | 'poison_smoke'
+  | 'coin_toss'
+  | 'spirit_nova'
+  | 'buff_speed'
+  | 'buff_aspd'
+  | 'buff_berserk'
+  | 'buff_guard'
+  | 'buff_magic_shield'
+  | 'buff_stealth'
+  | 'buff_precision'
+  | 'buff_rally'
+  | 'buff_holy'
+  | 'buff_fountain'
+  | 'heal_light';
+
 export interface SkillDef {
   id: string;
+  wikiId?: number;
   slotIndex: number; // 0..4 -> keys 1..5
   name: string;
   nameEn: string;
@@ -112,6 +171,13 @@ export interface SkillDef {
   kind: 'damage' | 'heal' | 'buff' | 'dash';
   color: string;
   isSpiritSkill?: boolean;
+  vfxStyle?: SkillVfxStyle;
+  buffProfile?: BuffProfileId;
+  hitCount?: number;
+  drainHpPct?: number;
+  drainMpPct?: number;
+  durationMs?: number;
+  element?: WeaponElement;
 }
 
 export interface WikiSkillEntry {
@@ -412,6 +478,7 @@ export interface PlayerState {
   killsTotal: number;
   skillCooldowns: Record<string, number>; // timestamp ms when ready
   buffUntil: number;
+  activeBuffProfile?: BuffProfileId | null;
   lastAttackAt: number;
   isMoving: boolean;
   activeElement?: WeaponElement;
@@ -437,11 +504,14 @@ export interface PublicPlayer {
   level: number;
   hp: number;
   maxHp: number;
+  weaponItemId?: string;
   weaponPlus: number;
   weaponColor?: DebiumColorId;
   isMoving: boolean;
   lastSwingAt: number;
+  lastAttackVfx?: SkillVfxStyle;
   buffActive: boolean;
+  buffProfile?: BuffProfileId | null;
   activePet?: { petId: number; name: string; imgUrl: string; level: number } | null;
   mountRank?: number;
   rebirthCount?: number;
@@ -509,6 +579,11 @@ export interface CombatEffectEvent {
     | 'projectile'
     | 'boss_slam'
     | 'level_up';
+  vfxStyle?: SkillVfxStyle;
+  hitCount?: number;
+  dirX?: number;
+  dirY?: number;
+  skillName?: string;
   x: number;
   y: number;
   targetX?: number;

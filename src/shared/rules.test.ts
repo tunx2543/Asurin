@@ -17,6 +17,7 @@ import {
   ensurePetSkillsForLevel,
   executeCharacterRebirth,
   expRequiredForLevel,
+  getBuffProfileLabel,
   getCharacterRebirthCheck,
   getDebiumAmberCount,
   getDebiumRankName,
@@ -27,6 +28,7 @@ import {
   getPetBonusSummary,
   getPetUnlockedSlotCount,
   getPowderForSnackItemId,
+  getWeaponVisualKind,
   inferSkillElement,
   petExpRequired,
   resolveMapPosition,
@@ -47,7 +49,8 @@ import {
   REBIRTH_RACE_SEALS,
   SOUL_GEM_OPTIONS,
 } from './asuraSystemsData';
-import { JOBS, JOB_ORDER, MAP_ORDER, MAPS, MONSTERS } from './gameData';
+import { resolveItemSpriteRect } from './asuraAssetsCatalog';
+import { ITEMS, JOBS, JOB_ORDER, MAP_ORDER, MAPS, MONSTERS } from './gameData';
 import {
   ASURA_PETS,
   ASURA_PET_SKILLS,
@@ -767,4 +770,68 @@ test('pet system populates 21 pets, 5 rental pets, 21 pet skills, Lv.21/41/61 ra
   const rolled = rollRandomDistinctPetSkill(pet.skills, () => 0.25);
   assert.ok(rolled > 0 && !pet.skills.includes(rolled));
 });
+
+test('weapon visual mapping, buff profiles, and all 22 job skills match specs', () => {
+  assert.equal(getWeaponVisualKind('wp_hunter_bow', 'ranger'), 'bow');
+  assert.equal(getWeaponVisualKind(undefined, 'ranger'), 'dagger');
+  assert.equal(getWeaponVisualKind('wp_gale_bow', 'sharpshooter'), 'bow');
+  assert.equal(getWeaponVisualKind('wp_shadow_dagger', 'assassin'), 'dagger');
+  assert.equal(getWeaponVisualKind('wp_asura_knuckle', 'champion'), 'knuckle');
+  assert.equal(getWeaponVisualKind('wp_flame_staff', 'warlock'), 'staff');
+  assert.equal(getWeaponVisualKind(undefined, 'wizard'), 'staff');
+
+  const p = createStarterPlayer('p_buff_test', 'TestBuff', 'berserker');
+  const base = calculateDerivedStats(p.baseStats, 30, p.equipped, 'berserker', false);
+  const berserk = calculateDerivedStats(p.baseStats, 30, p.equipped, 'berserker', 'berserk');
+  const guard = calculateDerivedStats(p.baseStats, 30, p.equipped, 'berserker', 'guard');
+  const speed = calculateDerivedStats(p.baseStats, 30, p.equipped, 'berserker', 'speed');
+  const aspd = calculateDerivedStats(p.baseStats, 30, p.equipped, 'berserker', 'aspd');
+  const stealth = calculateDerivedStats(p.baseStats, 30, p.equipped, 'assassin', 'stealth');
+
+  assert.ok(berserk.atk > base.atk && berserk.critChance > base.critChance);
+  assert.ok(guard.def > base.def && guard.mdef > base.mdef);
+  assert.ok(speed.moveSpeed > base.moveSpeed);
+  assert.ok(aspd.attackCooldownMs < base.attackCooldownMs);
+  assert.ok(stealth.flee > base.flee && stealth.critChance > base.critChance);
+  assert.ok(getBuffProfileLabel('berserk').length > 0);
+
+  for (const jobId of JOB_ORDER) {
+    const job = JOBS[jobId];
+    assert.ok(job.skills.length >= 4, `${jobId} should have skills`);
+    assert.ok(job.starterWeaponId && ITEMS[job.starterWeaponId], `${jobId} missing valid starterWeaponId`);
+    const starterItem = ITEMS[job.starterWeaponId!];
+    assert.ok(
+      resolveItemSpriteRect(starterItem.id, starterItem.wikiId),
+      `${jobId} starter weapon ${starterItem.id} missing sprite rect`,
+    );
+    for (const sk of job.skills) {
+      assert.ok(sk.vfxStyle, `${jobId}/${sk.id} missing vfxStyle`);
+      assert.ok(!sk.description.includes('›'), `${jobId}/${sk.id} has breadcrumb in description`);
+      if (sk.kind === 'buff') {
+        assert.ok(sk.buffProfile, `${jobId}/${sk.id} buff missing buffProfile`);
+      }
+    }
+  }
+
+  for (const item of Object.values(ITEMS)) {
+    if (item.category !== 'weapon') continue;
+    assert.ok(
+      resolveItemSpriteRect(item.id, item.wikiId),
+      `Weapon ${item.id} (wikiId=${item.wikiId}) missing sprite rect`,
+    );
+  }
+
+  // Dagger cooldown faster than sword cooldown, which is faster than heavy greatsword/spear cooldown
+  const daggerP = createStarterPlayer('wp_cd_1', 'Dagger', 'assassin');
+  const swordP = createStarterPlayer('wp_cd_2', 'Sword', 'cadet');
+  const spearP = createStarterPlayer('wp_cd_3', 'Spear', 'paladin');
+  spearP.equipped.weapon = { uid: 'sp1', itemId: 'wp_glacier_spear', quantity: 1, plusLevel: 0 };
+  daggerP.baseStats = { ...swordP.baseStats };
+  spearP.baseStats = { ...swordP.baseStats };
+  const daggerCd = calculateDerivedStats(daggerP.baseStats, 10, daggerP.equipped, 'assassin').attackCooldownMs;
+  const swordCd = calculateDerivedStats(swordP.baseStats, 10, swordP.equipped, 'cadet').attackCooldownMs;
+  const spearCd = calculateDerivedStats(spearP.baseStats, 10, spearP.equipped, 'paladin').attackCooldownMs;
+  assert.ok(daggerCd < swordCd && swordCd < spearCd, `Expected dagger(${daggerCd}) < sword(${swordCd}) < spear(${spearCd})`);
+});
+
 

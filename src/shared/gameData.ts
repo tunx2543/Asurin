@@ -159,7 +159,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_asura_knuckle: {
     id: 'wp_asura_knuckle',
-    wikiId: 43005,
+    wikiId: 43706,
     name: 'สนับมือจ้าวสังเวียน',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -173,7 +173,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_shadow_dagger: {
     id: 'wp_shadow_dagger',
-    wikiId: 60530,
+    wikiId: 50413,
     name: 'มีดสั้นเงาแอสแซสซิน',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -201,7 +201,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_flame_staff: {
     id: 'wp_flame_staff',
-    wikiId: 60507,
+    wikiId: 50631,
     name: 'คทาเพลิงอาทรัม',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -229,7 +229,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_gale_bow: {
     id: 'wp_gale_bow',
-    wikiId: 60528,
+    wikiId: 50507,
     name: 'ธนูวายุชาร์ปชูตเตอร์',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -243,7 +243,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_imperial_rifle: {
     id: 'wp_imperial_rifle',
-    wikiId: 60504,
+    wikiId: 50901,
     name: 'ปืนไรเฟิลแห่งเซนจูเรี่ยน',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -272,7 +272,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_celestial_rod: {
     id: 'wp_celestial_rod',
-    wikiId: 60509,
+    wikiId: 50673,
     name: 'ลูกแก้วเทพพยากรณ์',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -328,7 +328,7 @@ export const ITEMS: Record<string, ItemDef> = {
   // MVP Boss Drops from Asura Wiki
   wp_kaiser_flame: {
     id: 'wp_kaiser_flame',
-    wikiId: 60523,
+    wikiId: 50700,
     name: 'ดาบราชันย์เขี้ยวอัคคี',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -342,7 +342,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_dragon_blade: {
     id: 'wp_dragon_blade',
-    wikiId: 60522,
+    wikiId: 50149,
     name: 'กระบี่มังกรคลั่ง',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -356,7 +356,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_glacier_spear: {
     id: 'wp_glacier_spear',
-    wikiId: 60533,
+    wikiId: 50336,
     name: 'หอกทลายสวรรค์',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -371,7 +371,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_dullahan_bow: {
     id: 'wp_dullahan_bow',
-    wikiId: 60502,
+    wikiId: 50573,
     name: 'คันศรผู้พิชิต',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -385,7 +385,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_jack_rifle: {
     id: 'wp_jack_rifle',
-    wikiId: 60501,
+    wikiId: 50933,
     name: 'ปืนพกทลายมิติ',
     category: 'weapon',
     equipSlot: 'weapon',
@@ -399,7 +399,7 @@ export const ITEMS: Record<string, ItemDef> = {
   },
   wp_icy_staff: {
     id: 'wp_icy_staff',
-    wikiId: 60506,
+    wikiId: 50737,
     name: 'คฑาสุดขั้วจอมเวทมนตร์',
     category: 'weapon',
     equipSlot: 'weapon',

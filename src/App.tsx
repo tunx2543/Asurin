@@ -85,6 +85,8 @@ export default function App() {
   const lastMoveSentRef = useRef(0);
   const lastPortalCheckRef = useRef(0);
   const lastHudSyncRef = useRef(0);
+  const lastLocalSwingAtRef = useRef(0);
+  const lastLocalBasicAttackAtRef = useRef(0);
 
   useEffect(() => {
     document.body.dataset.state = gameState;
@@ -178,6 +180,10 @@ export default function App() {
               prevSnap.self.collectedSpirits.length !== snap.self.collectedSpirits.length ||
               prevSnap.self.ownedFashionKeys.length !== snap.self.ownedFashionKeys.length ||
               prevSnap.self.activeElement !== snap.self.activeElement ||
+              prevSnap.self.buffUntil !== snap.self.buffUntil ||
+              prevSnap.self.activeBuffProfile !== snap.self.activeBuffProfile ||
+              prevSnap.self.equipped.weapon?.itemId !== snap.self.equipped.weapon?.itemId ||
+              prevSnap.self.equipped.weapon?.plusLevel !== snap.self.equipped.weapon?.plusLevel ||
               prevSnap.self.mountRank !== snap.self.mountRank ||
               prevSnap.self.rebirthCount !== snap.self.rebirthCount ||
               prevSnap.self.rebirthBonusPoints !== snap.self.rebirthBonusPoints ||
@@ -237,8 +243,15 @@ export default function App() {
             rendererRef.current.pushEffects(msg.effects, msg.texts);
             for (const fx of msg.effects) {
               if (fx.kind === 'level_up') soundEngine.playLevelUp();
-              else if (fx.kind === 'heal') soundEngine.playHeal();
-              else if (fx.kind === 'firestorm' || fx.kind === 'arrow_rain' || fx.kind === 'holy_nova') {
+              else if (fx.kind === 'heal' || fx.vfxStyle === 'heal_light') soundEngine.playHeal();
+              else if (
+                fx.kind === 'firestorm' ||
+                fx.kind === 'arrow_rain' ||
+                fx.kind === 'holy_nova' ||
+                fx.kind === 'buff' ||
+                fx.kind === 'dash' ||
+                (fx.vfxStyle && fx.vfxStyle !== 'slash' && fx.vfxStyle !== 'arrow_shot')
+              ) {
                 soundEngine.playSkill();
               }
             }
@@ -319,6 +332,24 @@ export default function App() {
     const snap = snapshotRef.current;
     if (!snap || gameStateRef.current !== 'playing') return;
     const cls = CLASSES[snap.self.classId] ?? CLASSES.cadet;
+    const derived = calculateDerivedStats(
+      snap.self.baseStats,
+      snap.self.level,
+      snap.self.equipped,
+      snap.self.classId,
+      snap.self.buffUntil > Date.now() ? (snap.self.activeBuffProfile ?? true) : false,
+      snap.self.collectedSpirits,
+      snap.self.race,
+      snap.self.fashion,
+      snap.self.activePet,
+      snap.self.mountRank ?? 0,
+    );
+    const now = Date.now();
+    if (now - lastLocalBasicAttackAtRef.current < Math.max(250, derived.attackCooldownMs - 15)) {
+      return;
+    }
+    lastLocalBasicAttackAtRef.current = now;
+    lastLocalSwingAtRef.current = now;
     soundEngine.playSwing(cls.isMagicBasic);
     sendMsg({
       type: 'attack',
@@ -335,6 +366,13 @@ export default function App() {
       const cls = CLASSES[snap.self.classId] ?? CLASSES.cadet;
       const skill = cls.skills[slotIndex];
       if (!skill) return;
+
+      const now = Date.now();
+      if ((snap.self.skillCooldowns[skill.id] ?? 0) <= now && snap.self.mp >= skill.mpCost) {
+        if (skill.kind === 'damage' || skill.kind === 'dash') {
+          lastLocalSwingAtRef.current = now;
+        }
+      }
 
       let targetX = localPosRef.current.x + localPosRef.current.dirX * 140;
       let targetY = localPosRef.current.y + localPosRef.current.dirY * 140;
@@ -707,18 +745,56 @@ export default function App() {
       }
 
       moveTargetRef.current = null;
-      if (now - lastAtkAt < 420) return;
-      lastAtkAt = now;
+      const derived = calculateDerivedStats(
+        snap.self.baseStats,
+        snap.self.level,
+        snap.self.equipped,
+        snap.self.classId,
+        snap.self.buffUntil > now ? (snap.self.activeBuffProfile ?? true) : false,
+        snap.self.collectedSpirits,
+        snap.self.race,
+        snap.self.fashion,
+        snap.self.activePet,
+        snap.self.mountRank ?? 0,
+      );
+      const minGapMs = Math.max(280, Math.round(derived.attackCooldownMs * 0.92));
+      if (now - lastAtkAt < minGapMs) return;
 
-      const readySkillIdx = cls.skills.slice(0, 5).findIndex(
+      const readyBuffIdx =
+        snap.self.buffUntil <= now
+          ? cls.skills.slice(0, 5).findIndex(
+              (sk) =>
+                sk.kind === 'buff' &&
+                (snap.self.skillCooldowns[sk.id] ?? 0) <= now &&
+                snap.self.mp >= sk.mpCost,
+            )
+          : -1;
+      const readyHealIdx =
+        snap.self.hp / Math.max(1, snap.self.maxHp) < 0.65
+          ? cls.skills.slice(0, 5).findIndex(
+              (sk) =>
+                sk.kind === 'heal' &&
+                (snap.self.skillCooldowns[sk.id] ?? 0) <= now &&
+                snap.self.mp >= sk.mpCost,
+            )
+          : -1;
+      const readyDmgIdx = cls.skills.slice(0, 5).findIndex(
         (sk) =>
-          sk.kind === 'damage' &&
+          (sk.kind === 'damage' || sk.kind === 'dash') &&
           (snap.self.skillCooldowns[sk.id] ?? 0) <= now &&
           snap.self.mp >= sk.mpCost,
       );
-      if (readySkillIdx >= 0) {
-        triggerSkill(readySkillIdx);
+      if (readyHealIdx >= 0) {
+        lastAtkAt = now;
+        triggerSkill(readyHealIdx);
+      } else if (readyBuffIdx >= 0) {
+        lastAtkAt = now;
+        triggerSkill(readyBuffIdx);
+      } else if (readyDmgIdx >= 0) {
+        lastAtkAt = now;
+        triggerSkill(readyDmgIdx);
       } else {
+        lastAtkAt = now;
         triggerBasicAttack();
       }
     }, 200);
@@ -765,7 +841,7 @@ export default function App() {
           snap.self.level,
           snap.self.equipped,
           snap.self.classId,
-          snap.self.buffUntil > Date.now(),
+          snap.self.buffUntil > Date.now() ? (snap.self.activeBuffProfile ?? true) : false,
           snap.self.collectedSpirits,
           snap.self.race,
           snap.self.fashion,
@@ -849,6 +925,7 @@ export default function App() {
           selectedMonsterUid: selectedMonsterRef.current,
           quests: snap.self.quests,
           moveTarget: moveTargetRef.current,
+          localLastSwingAt: lastLocalSwingAtRef.current,
         });
       }
 

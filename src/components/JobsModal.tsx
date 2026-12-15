@@ -310,35 +310,50 @@ export const JobsModal: React.FC<JobsModalProps> = ({
                 สกิลประจำอาชีพที่ใช้ต่อสู้จริง (คีย์ลัด 1-{selectedJob.skills.length})
               </h4>
               <div className="space-y-1.5">
-                {selectedJob.skills.map((sk, idx) => (
-                  <div
-                    key={sk.id}
-                    className={`p-2 rounded border text-xs flex items-start gap-2.5 ${
-                      sk.isSpiritSkill
-                        ? 'bg-amber-950/30 border-amber-600/60'
-                        : 'bg-[#141824] border-stone-800'
-                    }`}
-                  >
-                    <AsuraSkillIcon
-                      skillId={sk.id}
-                      size={28}
-                      alt={sk.name}
-                      className="rounded border border-stone-700 bg-[#0b0e15] mt-0.5"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-stone-100 truncate">
-                          [{idx + 1}] {sk.name}{' '}
-                          {sk.isSpiritSkill && <span className="text-amber-300">(ทักษะแห่งจิต)</span>}
-                        </span>
-                        <span className="font-mono-num text-[11px] text-sky-300 shrink-0">
-                          {sk.mpCost} MP · {(sk.cooldownMs / 1000).toFixed(1)}วิ
-                        </span>
+                {selectedJob.skills.map((sk, idx) => {
+                  const kindLabel =
+                    sk.kind === 'buff'
+                      ? 'บัฟ'
+                      : sk.kind === 'heal'
+                        ? 'ฟื้นฟู'
+                        : sk.kind === 'dash'
+                          ? 'พุ่ง/โจมตี'
+                          : sk.aoeRadius >= 90
+                            ? 'โจมตีหมู่'
+                            : 'โจมตีเดี่ยว';
+                  return (
+                    <div
+                      key={sk.id}
+                      className={`p-2 rounded border text-xs flex items-start gap-2.5 ${
+                        sk.isSpiritSkill
+                          ? 'bg-amber-950/30 border-amber-600/60'
+                          : 'bg-[#141824] border-stone-800'
+                      }`}
+                    >
+                      <AsuraSkillIcon
+                        skillId={sk.id}
+                        size={28}
+                        alt={sk.name}
+                        className="rounded border border-stone-700 bg-[#0b0e15] mt-0.5"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-stone-100 truncate">
+                            [{idx + 1}] {sk.name}{' '}
+                            {sk.isSpiritSkill && <span className="text-amber-300">(ทักษะแห่งจิต)</span>}
+                          </span>
+                          <span className="font-mono-num text-[11px] text-sky-300 shrink-0">
+                            {kindLabel}
+                            {sk.element && sk.element !== 'ปกติ' ? ` · ${sk.element}` : ''}
+                            {sk.hitCount && sk.hitCount > 1 ? ` · ${sk.hitCount}ฮิต` : ''} · {sk.mpCost} MP ·{' '}
+                            {(sk.cooldownMs / 1000).toFixed(1)}วิ
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-stone-400 mt-0.5">{sk.description}</p>
                       </div>
-                      <p className="text-[11px] text-stone-400 mt-0.5">{sk.description}</p>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 

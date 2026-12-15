@@ -42,6 +42,7 @@ import {
   ensurePetSkillsForLevel,
   executeCharacterRebirth,
   expRequiredForLevel,
+  getBuffProfileLabel,
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
@@ -51,6 +52,7 @@ import {
   getPetBonusSummary,
   getPetUnlockedSlotCount,
   getPowderForSnackItemId,
+  getWeaponVisualKind,
   inferSkillElement,
   resolveMapPosition,
   rollFusionOptions,
@@ -75,6 +77,7 @@ import type {
   PlayerState,
   PublicPlayer,
   ServerMessage,
+  SkillVfxStyle,
 } from './src/shared/types';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -85,6 +88,7 @@ interface ClientSession {
   ws: WebSocket;
   player: PlayerState | null;
   lastSwingAt: number;
+  lastAttackVfx?: SkillVfxStyle;
   lastPetSkillAt: number;
 }
 
@@ -228,6 +232,8 @@ function getPlayersOnMap(mapId: MapId): ClientSession[] {
 
 function toPublicPlayer(s: ClientSession): PublicPlayer {
   const p = s.player!;
+  const now = Date.now();
+  const buffActive = p.buffUntil > now;
   return {
     id: p.id,
     name: p.name,
@@ -242,11 +248,14 @@ function toPublicPlayer(s: ClientSession): PublicPlayer {
     level: p.level,
     hp: p.hp,
     maxHp: p.maxHp,
+    weaponItemId: p.equipped.weapon?.itemId,
     weaponPlus: p.equipped.weapon?.plusLevel ?? 0,
     weaponColor: p.equipped.weapon?.debiumColor,
     isMoving: p.isMoving,
     lastSwingAt: s.lastSwingAt,
-    buffActive: p.buffUntil > Date.now(),
+    lastAttackVfx: s.lastAttackVfx,
+    buffActive,
+    buffProfile: buffActive ? (p.activeBuffProfile ?? null) : null,
     activePet: p.activePet
       ? { petId: p.activePet.petId, name: p.activePet.name, imgUrl: p.activePet.imgUrl, level: p.activePet.level }
       : null,
@@ -327,7 +336,7 @@ function refreshPlayerVitals(player: PlayerState) {
     player.level,
     player.equipped,
     player.classId,
-    player.buffUntil > Date.now(),
+    player.buffUntil > Date.now() ? (player.activeBuffProfile ?? true) : false,
     player.collectedSpirits,
     player.race,
     player.fashion,
@@ -370,7 +379,7 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     killer.level,
     killer.equipped,
     killer.classId,
-    killer.buffUntil > now,
+    killer.buffUntil > now ? (killer.activeBuffProfile ?? true) : false,
     killer.collectedSpirits,
     killer.race,
     killer.fashion,
@@ -846,7 +855,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         player.level,
         player.equipped,
         player.classId,
-        player.buffUntil > now,
+        player.buffUntil > now ? (player.activeBuffProfile ?? true) : false,
         player.collectedSpirits,
         player.race,
         player.fashion,
@@ -858,6 +867,19 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       session.lastSwingAt = now;
       player.dirX = msg.dirX;
       player.dirY = msg.dirY;
+
+      const wepKind = getWeaponVisualKind(player.equipped.weapon?.itemId, player.classId);
+      const atkVfx: SkillVfxStyle =
+        wepKind === 'spear'
+          ? 'spear_thrust'
+          : wepKind === 'bow' || wepKind === 'gun'
+            ? 'arrow_shot'
+            : wepKind === 'dagger' || wepKind === 'knuckle'
+              ? 'punch_combo'
+              : wepKind === 'staff' || wepKind === 'orb'
+                ? 'spirit_nova'
+                : 'slash';
+      session.lastAttackVfx = atkVfx;
 
       const mobs = monstersByMap[player.mapId];
       let target: MonsterEntity | undefined;
@@ -880,6 +902,9 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       if (!target) {
         addEffect(player.mapId, {
           kind: cls.isMagicBasic || cls.attackRange >= 180 ? 'projectile' : 'slash',
+          vfxStyle: atkVfx,
+          dirX: msg.dirX,
+          dirY: msg.dirY,
           x: player.x + msg.dirX * 36,
           y: player.y + msg.dirY * 36,
           targetX: player.x + msg.dirX * 80,
@@ -896,6 +921,9 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       if (cls.isMagicBasic || cls.attackRange >= 180) {
         addEffect(player.mapId, {
           kind: 'projectile',
+          vfxStyle: atkVfx,
+          dirX: target.x - player.x,
+          dirY: target.y - player.y,
           x: player.x,
           y: player.y - 10,
           targetX: target.x,
@@ -905,6 +933,9 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       } else {
         addEffect(player.mapId, {
           kind: 'slash',
+          vfxStyle: atkVfx,
+          dirX: target.x - player.x,
+          dirY: target.y - player.y,
           x: target.x,
           y: target.y,
           color: cls.accentColor,
@@ -959,13 +990,14 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       player.mp -= skill.mpCost;
       player.skillCooldowns[skill.id] = now + skill.cooldownMs;
       session.lastSwingAt = now;
+      session.lastAttackVfx = skill.vfxStyle;
 
       const derived = calculateDerivedStats(
         player.baseStats,
         player.level,
         player.equipped,
         player.classId,
-        player.buffUntil > now,
+        player.buffUntil > now ? (player.activeBuffProfile ?? true) : false,
         player.collectedSpirits,
         player.race,
         player.fashion,
@@ -974,21 +1006,116 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       );
 
       if (skill.kind === 'buff') {
-        player.buffUntil = now + 15000;
-        const healAmt = Math.round(derived.maxHp * Math.max(0.18, skill.multiplier));
-        player.hp = Math.min(derived.maxHp, player.hp + healAmt);
+        const durationMs = skill.durationMs ?? 18000;
+        const profile = skill.buffProfile ?? 'rally';
+        player.buffUntil = now + durationMs;
+        player.activeBuffProfile = profile;
         refreshPlayerVitals(player);
-        addEffect(player.mapId, { kind: 'buff', x: player.x, y: player.y, radius: 74, color: skill.color });
-        addFloatingText(player.mapId, { x: player.x, y: player.y - 34, text: `${skill.name}!`, tone: 'heal' });
+
+        const isPartyBuff =
+          skill.aoeRadius >= 150 &&
+          (profile === 'rally' ||
+            profile === 'elemental_field' ||
+            profile === 'fountain' ||
+            profile === 'guard' ||
+            profile === 'holy_ward');
+
+        if (isPartyBuff) {
+          const mapPeers = getPlayersOnMap(player.mapId);
+          const buffRadius = Math.max(190, skill.aoeRadius);
+          for (const peer of mapPeers) {
+            if (!peer.player || peer.player.hp <= 0) continue;
+            if (Math.hypot(peer.player.x - player.x, peer.player.y - player.y) <= buffRadius) {
+              peer.player.buffUntil = now + durationMs;
+              peer.player.activeBuffProfile = profile;
+              refreshPlayerVitals(peer.player);
+
+              if (profile === 'fountain') {
+                const hpGain = Math.max(25, Math.round(peer.player.maxHp * 0.22));
+                const mpGain = Math.max(20, Math.round(peer.player.maxMp * 0.32));
+                peer.player.hp = Math.min(peer.player.maxHp, peer.player.hp + hpGain);
+                peer.player.mp = Math.min(peer.player.maxMp, peer.player.mp + mpGain);
+                addFloatingText(player.mapId, {
+                  x: peer.player.x,
+                  y: peer.player.y - 36,
+                  text: `+${hpGain} HP +${mpGain} MP`,
+                  tone: 'heal',
+                });
+              } else if (skill.id === 'centurion_spirit_8950' && peer.player.id === player.id) {
+                peer.player.hp = peer.player.maxHp;
+                peer.player.mp = peer.player.maxMp;
+                addFloatingText(player.mapId, {
+                  x: peer.player.x,
+                  y: peer.player.y - 36,
+                  text: `${skill.name}! (ฟื้นเต็ม)`,
+                  tone: 'heal',
+                });
+              } else {
+                addFloatingText(player.mapId, {
+                  x: peer.player.x,
+                  y: peer.player.y - 34,
+                  text: getBuffProfileLabel(profile),
+                  tone: 'heal',
+                });
+              }
+            }
+          }
+        } else {
+          const healAmt =
+            skill.multiplier > 0
+              ? Math.round(derived.maxHp * Math.min(0.45, Math.max(0.1, skill.multiplier)))
+              : 0;
+          if (healAmt > 0) {
+            player.hp = Math.min(player.maxHp, player.hp + healAmt);
+          }
+          addFloatingText(player.mapId, {
+            x: player.x,
+            y: player.y - 34,
+            text: `${skill.name}! (${getBuffProfileLabel(profile)})`,
+            tone: 'heal',
+          });
+        }
+
+        // Berserker Blood Armor burst hurts nearby foes
+        if (skill.id === 'berserker_spirit_8250' && skill.aoeRadius > 0) {
+          for (const mob of monstersByMap[player.mapId]) {
+            if (!mob.alive) continue;
+            const mDef = MONSTERS[mob.monsterId];
+            if (Math.hypot(mob.x - player.x, mob.y - player.y) <= skill.aoeRadius + (mDef?.radius ?? 20)) {
+              const burstDmg = Math.max(15, Math.round(derived.atk * 1.15));
+              mob.hp = Math.max(0, mob.hp - burstDmg);
+              mob.lastHitAt = now;
+              mob.targetPlayerId = player.id;
+              addFloatingText(player.mapId, {
+                x: mob.x,
+                y: mob.y - 24,
+                text: `-${burstDmg}`,
+                tone: 'crit',
+              });
+              if (mob.hp <= 0) handleMonsterDeath(mob, player, now);
+            }
+          }
+        }
+
+        addEffect(player.mapId, {
+          kind: 'buff',
+          vfxStyle: skill.vfxStyle ?? 'buff_rally',
+          skillName: skill.name,
+          x: player.x,
+          y: player.y,
+          radius: Math.max(82, skill.aoeRadius),
+          color: skill.color,
+        });
         return;
       }
 
       if (skill.kind === 'heal') {
-        const healAmt = Math.round((derived.matk * 1.35 + player.level * 12) * skill.multiplier);
+        const healAmt = Math.round((derived.matk * 1.45 + player.level * 14) * skill.multiplier);
+        const healRadius = Math.max(130, skill.aoeRadius);
         const mapPeers = getPlayersOnMap(player.mapId);
         for (const peer of mapPeers) {
           if (!peer.player || peer.player.hp <= 0) continue;
-          if (Math.hypot(peer.player.x - player.x, peer.player.y - player.y) <= skill.aoeRadius) {
+          if (Math.hypot(peer.player.x - player.x, peer.player.y - player.y) <= healRadius) {
             peer.player.hp = Math.min(peer.player.maxHp, peer.player.hp + healAmt);
             addFloatingText(player.mapId, {
               x: peer.player.x,
@@ -1000,9 +1127,11 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         }
         addEffect(player.mapId, {
           kind: 'heal',
+          vfxStyle: skill.vfxStyle ?? 'heal_light',
+          skillName: skill.name,
           x: player.x,
           y: player.y,
-          radius: skill.aoeRadius,
+          radius: healRadius,
           color: skill.color,
         });
         return;
@@ -1012,35 +1141,48 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         const dx = msg.targetX - player.x;
         const dy = msg.targetY - player.y;
         const len = Math.hypot(dx, dy) || 1;
-        const nx = player.x + (dx / len) * skill.range;
-        const ny = player.y + (dy / len) * skill.range;
+        const dashRange = Math.max(120, skill.range || 160);
+        const nx = player.x + (dx / len) * dashRange;
+        const ny = player.y + (dy / len) * dashRange;
         const resolved = resolveMapPosition(player.mapId, nx, ny, 18);
         addEffect(player.mapId, {
           kind: 'dash',
+          vfxStyle: skill.vfxStyle ?? 'dash_strike',
+          skillName: skill.name,
+          dirX: dx / len,
+          dirY: dy / len,
           x: player.x,
           y: player.y,
           targetX: resolved.x,
           targetY: resolved.y,
+          radius: Math.max(70, skill.aoeRadius),
           color: skill.color,
         });
         player.x = resolved.x;
         player.y = resolved.y;
-        player.buffUntil = now + 8000;
-        // Dash strike also hits nearby enemy at destination if Assassin/Champion
+        player.dirX = dx / len;
+        player.dirY = dy / len;
+        if (player.buffUntil <= now) {
+          player.buffUntil = now + (skill.durationMs ?? 7000);
+          player.activeBuffProfile = skill.buffProfile ?? 'speed';
+          refreshPlayerVitals(player);
+        }
+        const dashRadius = Math.max(85, skill.aoeRadius);
+        const dashElement = skill.element ?? inferSkillElement(skill.name, player.activeElement ?? 'ปกติ');
         for (const mob of monstersByMap[player.mapId]) {
           if (!mob.alive) continue;
           const mDef = MONSTERS[mob.monsterId];
-          if (Math.hypot(mob.x - resolved.x, mob.y - resolved.y) <= 75 + (mDef?.radius ?? 20)) {
+          if (Math.hypot(mob.x - resolved.x, mob.y - resolved.y) <= dashRadius + (mDef?.radius ?? 20)) {
             const res = calculateDamage({
               atkPower: derived.atk,
               targetDef: mDef.def,
-              attackerHit: derived.hit + 20,
+              attackerHit: derived.hit + 24,
               targetFlee: mDef.flee,
-              critChance: derived.critChance + 0.1,
+              critChance: derived.critChance + 0.12,
               critMultiplier: derived.critMultiplier,
-              skillMultiplier: skill.multiplier,
-              isMagic: false,
-              attackerElement: inferSkillElement(skill.name, player.activeElement ?? 'ปกติ'),
+              skillMultiplier: Math.max(1.2, skill.multiplier),
+              isMagic: skill.isMagic,
+              attackerElement: dashElement,
               targetElement: mDef.element,
             });
             if (!res.isMiss) {
@@ -1061,12 +1203,16 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         return;
       }
 
-      // Damage skill (single or AoE)
+      // Damage skill (single, multi-hit, or AoE)
       let castX = msg.targetX;
       let castY = msg.targetY;
+      const effectiveRange = Math.max(80, skill.range);
       const distToTarget = Math.hypot(castX - player.x, castY - player.y);
-      if (distToTarget > skill.range) {
-        const ratio = skill.range / distToTarget;
+      if (skill.range <= 0) {
+        castX = player.x;
+        castY = player.y;
+      } else if (distToTarget > effectiveRange) {
+        const ratio = effectiveRange / distToTarget;
         castX = player.x + (castX - player.x) * ratio;
         castY = player.y + (castY - player.y) * ratio;
       }
@@ -1087,48 +1233,130 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
       addEffect(player.mapId, {
         kind: fxKind,
+        vfxStyle: skill.vfxStyle ?? (skill.isSpiritSkill ? 'spirit_nova' : skill.isMagic ? 'fire_pillar' : 'slash'),
+        hitCount: skill.hitCount,
+        dirX: castX - player.x,
+        dirY: castY - player.y,
+        skillName: skill.name,
         x: castX,
         y: castY,
-        radius: Math.max(65, skill.aoeRadius),
+        targetX: castX,
+        targetY: castY,
+        radius: Math.max(70, skill.aoeRadius),
         color: skill.color,
       });
 
-      const skillElement = inferSkillElement(skill.name, player.activeElement ?? 'ปกติ');
+      const skillElement = skill.element ?? inferSkillElement(skill.name, player.activeElement ?? 'ปกติ');
       const mobs = monstersByMap[player.mapId];
-      for (const mob of mobs) {
-        if (!mob.alive) continue;
+      const targets: MonsterEntity[] = [];
+
+      if (skill.aoeRadius <= 75) {
+        // Single-target or tight-radius skill: pick selected or nearest target near cast point
+        let picked: MonsterEntity | undefined;
+        if (msg.targetMonsterUid) {
+          const sel = mobs.find((m) => m.uid === msg.targetMonsterUid && m.alive);
+          if (sel) {
+            const r = MONSTERS[sel.monsterId]?.radius ?? 20;
+            if (Math.hypot(sel.x - player.x, sel.y - player.y) - r <= effectiveRange + 70) {
+              picked = sel;
+            }
+          }
+        }
+        if (!picked) {
+          let bestDist = 110;
+          for (const mob of mobs) {
+            if (!mob.alive) continue;
+            const r = MONSTERS[mob.monsterId]?.radius ?? 20;
+            const d = Math.hypot(mob.x - castX, mob.y - castY) - r;
+            if (d < bestDist) {
+              bestDist = d;
+              picked = mob;
+            }
+          }
+        }
+        if (picked) targets.push(picked);
+      } else {
+        for (const mob of mobs) {
+          if (!mob.alive) continue;
+          const mDef = MONSTERS[mob.monsterId];
+          const d = Math.hypot(mob.x - castX, mob.y - castY) - (mDef?.radius ?? 20);
+          if (d <= Math.max(70, skill.aoeRadius)) {
+            targets.push(mob);
+          }
+        }
+      }
+
+      const hits = Math.max(1, Math.min(6, skill.hitCount ?? 1));
+      let totalDealtAll = 0;
+
+      for (const mob of targets) {
         const mDef = MONSTERS[mob.monsterId];
-        const d = Math.hypot(mob.x - castX, mob.y - castY) - (mDef?.radius ?? 20);
-        if (d <= Math.max(50, skill.aoeRadius)) {
+        let mobTotalDmg = 0;
+        let anyCrit = false;
+        let weakTag = '';
+        let hitsLanded = 0;
+
+        for (let h = 0; h < hits; h += 1) {
           const res = calculateDamage({
             atkPower: skill.isMagic ? derived.matk : derived.atk,
             targetDef: mDef.def,
-            attackerHit: derived.hit + 15,
+            attackerHit: derived.hit + 18,
             targetFlee: mDef.flee,
-            critChance: derived.critChance + (cls.attackRange >= 200 ? 0.1 : 0.04),
+            critChance: derived.critChance + (cls.attackRange >= 200 ? 0.1 : 0.05),
             critMultiplier: derived.critMultiplier,
-            skillMultiplier: skill.multiplier,
+            skillMultiplier: skill.multiplier / hits,
             isMagic: skill.isMagic,
             attackerElement: skillElement,
             targetElement: mDef.element,
           });
-          if (res.isMiss) {
-            addFloatingText(player.mapId, { x: mob.x, y: mob.y - 26, text: 'MISS', tone: 'miss' });
-          } else {
-            mob.hp = Math.max(0, mob.hp - res.damage);
-            mob.lastHitAt = now;
-            mob.targetPlayerId = player.id;
-            const weakTag = res.elementRelation === 'weak' ? ' แพ้ธาตุ!' : '';
-            addFloatingText(player.mapId, {
-              x: mob.x + (Math.random() - 0.5) * 16,
-              y: mob.y - 30,
-              text: `${res.damage}${res.isCrit ? '!' : ''}${weakTag}`,
-              tone: res.isCrit ? 'crit' : skill.isMagic ? 'magic' : 'normal',
-            });
-            if (mob.hp <= 0) {
-              handleMonsterDeath(mob, player, now);
-            }
+          if (!res.isMiss) {
+            hitsLanded += 1;
+            mobTotalDmg += res.damage;
+            if (res.isCrit) anyCrit = true;
+            if (res.elementRelation === 'weak') weakTag = ' แพ้ธาตุ!';
           }
+        }
+
+        if (hitsLanded === 0) {
+          addFloatingText(player.mapId, { x: mob.x, y: mob.y - 26, text: 'MISS', tone: 'miss' });
+        } else {
+          mob.hp = Math.max(0, mob.hp - mobTotalDmg);
+          mob.lastHitAt = now;
+          mob.targetPlayerId = player.id;
+          totalDealtAll += mobTotalDmg;
+          const hitBadge = hits > 1 ? ` (${hits}ฮิต)` : '';
+          addFloatingText(player.mapId, {
+            x: mob.x + (Math.random() - 0.5) * 16,
+            y: mob.y - 30,
+            text: `${mobTotalDmg}${anyCrit ? '!' : ''}${hitBadge}${weakTag}`,
+            tone: anyCrit ? 'crit' : skill.isMagic ? 'magic' : 'normal',
+          });
+          if (mob.hp <= 0) {
+            handleMonsterDeath(mob, player, now);
+          }
+        }
+      }
+
+      if (totalDealtAll > 0) {
+        if (skill.drainHpPct && skill.drainHpPct > 0) {
+          const drainHp = Math.max(8, Math.round(totalDealtAll * skill.drainHpPct));
+          player.hp = Math.min(player.maxHp, player.hp + drainHp);
+          addFloatingText(player.mapId, {
+            x: player.x,
+            y: player.y - 34,
+            text: `+${drainHp} HP`,
+            tone: 'heal',
+          });
+        }
+        if (skill.drainMpPct && skill.drainMpPct > 0) {
+          const drainMp = Math.max(6, Math.round(totalDealtAll * skill.drainMpPct));
+          player.mp = Math.min(player.maxMp, player.mp + drainMp);
+          addFloatingText(player.mapId, {
+            x: player.x + 14,
+            y: player.y - 44,
+            text: `+${drainMp} MP`,
+            tone: 'magic',
+          });
         }
       }
       break;
@@ -1412,8 +1640,9 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         }
         if (def.buffDurationMs) {
           player.buffUntil = Math.max(player.buffUntil, now + def.buffDurationMs);
+          if (!player.activeBuffProfile) player.activeBuffProfile = 'rally';
           refreshPlayerVitals(player);
-          addEffect(player.mapId, { kind: 'buff', x: player.x, y: player.y, radius: 68, color: '#fbbf24' });
+          addEffect(player.mapId, { kind: 'buff', vfxStyle: 'buff_rally', x: player.x, y: player.y, radius: 68, color: '#fbbf24' });
         }
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
@@ -2721,13 +2950,18 @@ setInterval(() => {
     for (const s of sessions.values()) {
       const p = s.player;
       if (!p || p.hp <= 0) continue;
+      if (p.buffUntil > 0 && now >= p.buffUntil) {
+        p.buffUntil = 0;
+        p.activeBuffProfile = null;
+        refreshPlayerVitals(p);
+      }
       const inTown = p.mapId === 'town';
       const derived = calculateDerivedStats(
         p.baseStats,
         p.level,
         p.equipped,
         p.classId,
-        p.buffUntil > now,
+        p.buffUntil > now ? (p.activeBuffProfile ?? true) : false,
         p.collectedSpirits,
         p.race,
         p.fashion,
@@ -3193,12 +3427,14 @@ function applyMonsterHit(
   mapId: MapId,
   now: number,
 ) {
+  const buffActive = player.buffUntil > now;
+  const buffProfile = buffActive ? (player.activeBuffProfile ?? 'rally') : null;
   const derived = calculateDerivedStats(
     player.baseStats,
     player.level,
     player.equipped,
     player.classId,
-    player.buffUntil > now,
+    buffProfile ?? false,
     player.collectedSpirits,
     player.race,
     player.fashion,
@@ -3218,11 +3454,17 @@ function applyMonsterHit(
     addFloatingText(mapId, { x: player.x, y: player.y - 32, text: 'DODGE', tone: 'miss' });
     return;
   }
-  player.hp = Math.max(0, player.hp - res.damage);
+  let finalDamage = res.damage;
+  if (buffProfile === 'guard') {
+    finalDamage = Math.max(1, Math.round(finalDamage * 0.75));
+  } else if (buffProfile === 'holy_ward') {
+    finalDamage = Math.max(1, Math.round(finalDamage * 0.65));
+  }
+  player.hp = Math.max(0, player.hp - finalDamage);
   addFloatingText(mapId, {
     x: player.x + (Math.random() - 0.5) * 14,
     y: player.y - 34,
-    text: `-${res.damage}`,
+    text: `-${finalDamage}`,
     tone: 'player_hurt',
   });
 }
@@ -3233,7 +3475,7 @@ async function startServer() {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws) => {
-    sessions.set(ws, { ws, player: null, lastSwingAt: 0, lastPetSkillAt: 0 });
+    sessions.set(ws, { ws, player: null, lastSwingAt: 0, lastAttackVfx: undefined, lastPetSkillAt: 0 });
     ws.on('message', (raw) => {
       try {
         const msg = JSON.parse(raw.toString()) as ClientMessage;
