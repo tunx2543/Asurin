@@ -11,7 +11,9 @@ import {
   drawAsuraItemOnCanvas,
   getMapBigSpriteImage,
   getNpcSpriteImage,
+  getPortalSpritesheetImage,
   getShadowSpriteImage,
+  PORTAL_SHEET_META,
 } from './itemSpriteCache';
 import {
   drawEntityWallOcclusion,
@@ -71,7 +73,7 @@ export class WorldRenderer {
   private activeTexts: ActiveFloatText[] = [];
   private camX = 0;
   private camY = 0;
-  private zoom = 1.0;
+  private zoom = 0.65;
   private camInitialized = false;
   private trauma = 0;
   private playerOcclusionBlend = 0;
@@ -99,7 +101,7 @@ export class WorldRenderer {
   }
 
   public setZoom(nextZoom: number) {
-    this.zoom = Math.max(0.7, Math.min(2.0, Number(nextZoom) || 1.0));
+    this.zoom = Math.max(0.35, Math.min(2.0, Number(nextZoom) || 0.65));
   }
 
   public getZoom(): number {
@@ -598,8 +600,22 @@ export class WorldRenderer {
     ctx.save();
     const mapImg = getMapBigSpriteImage(mapDef.id);
     if (mapImg.complete && mapImg.naturalWidth > 0) {
-      ensureClientMapCollision(mapDef.id, mapImg);
-      ctx.imageSmoothingEnabled = false;
+      const collAssets = ensureClientMapCollision(mapDef.id, mapImg);
+      const sourceCanvasOrImg =
+        this.graphicsQuality === 'high' && collAssets?.sharpenedCanvas
+          ? collAssets.sharpenedCanvas
+          : mapImg;
+      const srcW =
+        this.graphicsQuality === 'high' && collAssets?.sharpenedCanvas
+          ? collAssets.sharpW
+          : mapImg.naturalWidth;
+      const srcH =
+        this.graphicsQuality === 'high' && collAssets?.sharpenedCanvas
+          ? collAssets.sharpH
+          : mapImg.naturalHeight;
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       const destLeft = Math.max(0, Math.floor(vp.left - 32));
       const destTop = Math.max(0, Math.floor(vp.top - 32));
       const destRight = Math.min(mapDef.width, Math.ceil(vp.right + 32));
@@ -607,10 +623,10 @@ export class WorldRenderer {
       const dw = destRight - destLeft;
       const dh = destBottom - destTop;
       if (dw > 0 && dh > 0) {
-        const scaleX = mapImg.naturalWidth / mapDef.width;
-        const scaleY = mapImg.naturalHeight / mapDef.height;
+        const scaleX = srcW / mapDef.width;
+        const scaleY = srcH / mapDef.height;
         ctx.drawImage(
-          mapImg,
+          sourceCanvasOrImg,
           destLeft * scaleX,
           destTop * scaleY,
           dw * scaleX,
@@ -666,51 +682,69 @@ export class WorldRenderer {
     nowPerf: number,
   ) {
     ctx.save();
-    const rot = nowPerf * 0.0022;
     const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.004 + isoX * 0.02);
-    const rx = Math.min(54, portal.radius * 0.96);
-    const ry = rx * 0.5;
+    const rx = Math.min(56, portal.radius * 0.98);
+    const ry = rx * 0.52;
+    const sheet = getPortalSpritesheetImage();
 
-    // Classic Asura Online golden-yellow warp portal base & rising cylinder
-    const grad = ctx.createRadialGradient(isoX, isoY, 4, isoX, isoY, rx);
-    grad.addColorStop(0, 'rgba(254, 240, 138, 0.88)');
-    grad.addColorStop(0.55, 'rgba(250, 204, 21, 0.44)');
-    grad.addColorStop(1, 'rgba(234, 179, 8, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(isoX, isoY, rx, ry, 0, 0, Math.PI * 2);
-    ctx.fill();
+    let labelY = isoY - ry - 26;
 
-    ctx.strokeStyle = `rgba(253, 224, 71, ${0.72 + pulse * 0.24})`;
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.ellipse(isoX, isoY, rx * 0.92, ry * 0.92, 0, 0, Math.PI * 2);
-    ctx.stroke();
+    if (sheet.complete && sheet.naturalWidth > 0) {
+      // Subtle cyan-violet ground aura under the animated spritesheet portal
+      const aura = ctx.createRadialGradient(isoX, isoY + 4, 6, isoX, isoY + 4, rx * 1.08);
+      aura.addColorStop(0, `rgba(129, 140, 248, ${0.28 + pulse * 0.1})`);
+      aura.addColorStop(0.55, `rgba(56, 189, 248, ${0.22 + pulse * 0.08})`);
+      aura.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.ellipse(isoX, isoY + 4, rx * 1.08, ry * 1.08, 0, 0, Math.PI * 2);
+      ctx.fill();
 
-    ctx.strokeStyle = 'rgba(254, 249, 195, 0.85)';
-    ctx.lineWidth = 1.6;
-    ctx.setLineDash([8, 6]);
-    ctx.beginPath();
-    ctx.ellipse(isoX, isoY, rx * 0.68, ry * 0.68, 0, rot, rot + Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
+      const { cols, totalFrames, cellW, cellH, fps } = PORTAL_SHEET_META;
+      const phaseOffset = Math.abs(Math.floor(isoX * 0.13 + isoY * 0.07)) % totalFrames;
+      const frameIdx = (Math.floor((nowPerf * fps) / 1000) + phaseOffset) % totalFrames;
+      const col = frameIdx % cols;
+      const row = Math.floor(frameIdx / cols);
+      const sx = col * cellW;
+      const sy = row * cellH;
 
-    // Rising golden cylinder beam matching Asura Online warp gates
-    const beamH = 112;
-    const beamW = rx * 1.15;
-    const beam = ctx.createLinearGradient(isoX, isoY + ry * 0.35, isoX, isoY - beamH);
-    beam.addColorStop(0, `rgba(250, 204, 21, ${0.42 + pulse * 0.14})`);
-    beam.addColorStop(0.55, `rgba(254, 240, 138, ${0.24 + pulse * 0.08})`);
-    beam.addColorStop(1, 'rgba(254, 240, 138, 0)');
-    ctx.fillStyle = beam;
-    ctx.fillRect(isoX - beamW / 2, isoY - beamH, beamW, beamH + ry * 0.25);
+      const drawW = Math.max(114, Math.min(138, portal.radius * 2.2));
+      const drawH = drawW * (cellH / cellW);
+      const drawX = isoX - drawW * 0.5;
+      const drawY = isoY - drawH * 0.62;
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sheet, sx, sy, cellW, cellH, drawX, drawY, drawW, drawH);
+
+      labelY = drawY - 6;
+    } else {
+      // Fallback while spritesheet is loading
+      const rot = nowPerf * 0.0022;
+      const grad = ctx.createRadialGradient(isoX, isoY, 4, isoX, isoY, rx);
+      grad.addColorStop(0, 'rgba(186, 230, 253, 0.85)');
+      grad.addColorStop(0.55, 'rgba(56, 189, 248, 0.42)');
+      grad.addColorStop(1, 'rgba(99, 102, 241, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(isoX, isoY, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(125, 211, 252, ${0.72 + pulse * 0.24})`;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.ellipse(isoX, isoY, rx * 0.78, ry * 0.78, 0, rot, rot + Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
 
     ctx.font = '700 12px "Noto Sans Thai", sans-serif';
     ctx.textAlign = 'center';
-    const labelY = isoY - ry - 20;
-    ctx.fillStyle = 'rgba(10,12,18,0.92)';
-    ctx.fillText(portal.label, isoX + 1, labelY + 1);
-    ctx.fillStyle = '#fef08a';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(8, 12, 24, 0.92)';
+    ctx.strokeText(portal.label, isoX, labelY);
+    ctx.fillStyle = '#e0f2fe';
     ctx.fillText(portal.label, isoX, labelY);
     ctx.restore();
   }
@@ -858,7 +892,8 @@ export class WorldRenderer {
       const h = Math.min(46, Math.max(30, frame.height));
       const w = Math.min(54, h * (frame.width / Math.max(1, frame.height)));
       ctx.save();
-      ctx.imageSmoothingEnabled = false;
+      ctx.imageSmoothingEnabled = this.zoom < 0.95;
+      ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(frame.drawable, isoX - w / 2, isoY + 10 - h + hover, w, h);
       ctx.restore();
       labelTop = isoY + 10 - h - 6 + hover;
@@ -905,7 +940,8 @@ export class WorldRenderer {
       const drawH = Math.min(72, Math.max(52, npcImg.naturalHeight * 1.02));
       const drawW = drawH * (npcImg.naturalWidth / Math.max(1, npcImg.naturalHeight));
       ctx.save();
-      ctx.imageSmoothingEnabled = false;
+      ctx.imageSmoothingEnabled = this.zoom < 0.95;
+      ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(npcImg, isoX - drawW / 2, isoY + 14 - drawH, drawW, drawH);
       ctx.restore();
       badgeAnchorY = isoY + 14 - drawH - 8;
@@ -1075,7 +1111,8 @@ export class WorldRenderer {
       const drawY = mDef.radius * 0.5 - drawH;
       topOffset = drawY - 12;
 
-      ctx.imageSmoothingEnabled = false;
+      ctx.imageSmoothingEnabled = this.zoom < 0.95;
+      ctx.imageSmoothingQuality = 'high';
       if (isHitFlash) {
         ctx.filter = 'brightness(2.2) saturate(0.4)';
       }

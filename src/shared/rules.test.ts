@@ -67,6 +67,7 @@ import {
   isPointWalkableOnGrid,
   registerMapCollision,
 } from './mapCollision';
+import { getMapTitleBanner, TITLEMAP_ASSETS } from './mapTitleBanner';
 import { WORLD_PX_PER_CELL, worldSizeForWikiGrid } from './worldBuilder';
 import {
   ASURA_PETS,
@@ -475,6 +476,46 @@ test('Asura World Map & 250-map directory are fully populated, playable, and 100
         );
       }
     }
+  }
+
+  // Every WORLD_MAP_ROUTES line connects bidirectionally with synthesized route portals placed on the polyline exit edge
+  const cellById = new Map(WORLD_MAP_CELLS.map((c) => [c.id, c]));
+  const cellAtXY = new Map(WORLD_MAP_CELLS.map((c) => [`${c.x},${c.y}`, c]));
+  for (const r of WORLD_MAP_ROUTES) {
+    const cA = cellById.get(r.from);
+    const cB = cellById.get(r.to);
+    assert.ok(cA && cB, `Route cells missing for ${r.from} -> ${r.to}`);
+    const pAB = MAPS[cA.slug].portals.find((p) => p.targetMap === cB.slug);
+    const pBA = MAPS[cB.slug].portals.find((p) => p.targetMap === cA.slug);
+    assert.ok(pAB, `Missing route portal ${cA.slug} -> ${cB.slug}`);
+    assert.ok(pBA, `Missing return route portal ${cB.slug} -> ${cA.slug}`);
+  }
+
+  // Every same-zone adjacent cell pair connects bidirectionally
+  for (const c of WORLD_MAP_CELLS) {
+    for (const [dx, dy] of [
+      [1, 0],
+      [0, 1],
+    ] as const) {
+      const nb = cellAtXY.get(`${c.x + dx},${c.y + dy}`);
+      if (!nb || nb.zone !== c.zone) continue;
+      assert.ok(
+        MAPS[c.slug].portals.some((p) => p.targetMap === nb.slug),
+        `Missing grid border portal ${c.slug} -> ${nb.slug}`,
+      );
+      assert.ok(
+        MAPS[nb.slug].portals.some((p) => p.targetMap === c.slug),
+        `Missing grid border portal ${nb.slug} -> ${c.slug}`,
+      );
+    }
+  }
+
+  // Starting town directly hosts real Southern Fort World Map exits
+  for (const exitSlug of ['southern_fort_market', 'southern_fort_south', 'southern_fort_church', 'southern_fort_town_hall']) {
+    assert.ok(
+      MAPS.town.portals.some((p) => p.targetMap === exitSlug),
+      `Expected town to directly connect to ${exitSlug}`,
+    );
   }
 
   assert.equal(getPlayableMapForWikiMap('southern_fort/town', 7, null, true), 'town');
@@ -975,6 +1016,55 @@ test('uniform 16px/cell maps, 2:1 isometric math, skill scaling, and ServerDatab
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('map title banner resolver maps all 257 maps accurately and every referenced PNG exists cleanly on disk', () => {
+  // Verify every unique asset in TITLEMAP_ASSETS exists under public/ and has valid PNG signature + IEND
+  for (const [key, asset] of Object.entries(TITLEMAP_ASSETS)) {
+    const diskPath = path.join(process.cwd(), 'public', asset.imageUrl.replace(/^\/+/, ''));
+    assert.ok(fs.existsSync(diskPath), `Missing PNG file for ${key}: ${diskPath}`);
+    const buf = fs.readFileSync(diskPath);
+    assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', `Invalid PNG header for ${key}`);
+    assert.ok(buf.includes(Buffer.from('IEND')), `Truncated PNG missing IEND for ${key}`);
+  }
+
+  // Every map in MAPS resolves a valid MapTitleBannerInfo
+  let withImageCount = 0;
+  for (const mapId of Object.keys(MAPS)) {
+    const info = getMapTitleBanner(mapId);
+    assert.equal(info.mapId, mapId);
+    assert.ok(info.mapName.length > 0, `Empty mapName for ${mapId}`);
+    assert.ok(info.bannerTitle.length > 0, `Empty bannerTitle for ${mapId}`);
+    if (info.imageUrl) {
+      withImageCount += 1;
+      const diskPath = path.join(process.cwd(), 'public', info.imageUrl.replace(/^\/+/, ''));
+      assert.ok(fs.existsSync(diskPath), `Resolved image missing for ${mapId}: ${diskPath}`);
+    }
+  }
+  assert.ok(withImageCount >= 210, `Expected >=210 maps with uploaded title banners, got ${withImageCount}`);
+
+  // Key spot-checks against system map names
+  assert.equal(getMapTitleBanner('town').imageUrl, TITLEMAP_ASSETS.southernFortCity.imageUrl);
+  assert.equal(getMapTitleBanner('southern_fort_market').imageUrl, TITLEMAP_ASSETS.southernFortCity.imageUrl);
+  assert.equal(getMapTitleBanner('southern_fort_market').subLabel, 'ตลาด');
+  assert.equal(getMapTitleBanner('meadow').imageUrl, TITLEMAP_ASSETS.southernShireMeadow.imageUrl);
+  assert.equal(getMapTitleBanner('southern_shire_field01').subLabel, 'ส่วนที่ 1');
+  assert.equal(getMapTitleBanner('southern_shire_field12').imageUrl, TITLEMAP_ASSETS.southernShireLake.imageUrl);
+  assert.equal(getMapTitleBanner('southern_shire_town').imageUrl, TITLEMAP_ASSETS.southernShireVillage.imageUrl);
+  assert.equal(getMapTitleBanner('windle_wood_field02').imageUrl, TITLEMAP_ASSETS.windleWoodEdge.imageUrl);
+  assert.equal(getMapTitleBanner('windle_wood_field05').imageUrl, TITLEMAP_ASSETS.windleWoodForest.imageUrl);
+  assert.equal(getMapTitleBanner('windle_wood_field08').imageUrl, TITLEMAP_ASSETS.darkFangHideout.imageUrl);
+  assert.equal(getMapTitleBanner('windle_wood_town').imageUrl, TITLEMAP_ASSETS.windleWoodVillage.imageUrl);
+  assert.equal(getMapTitleBanner('windle_wood_bamboo_dun01').imageUrl, TITLEMAP_ASSETS.bambooMaze.imageUrl);
+  assert.equal(getMapTitleBanner('elven_ruin_field01').imageUrl, TITLEMAP_ASSETS.elvenRuin.imageUrl);
+  assert.equal(getMapTitleBanner('elven_ruin_field04').imageUrl, TITLEMAP_ASSETS.saurianCamp.imageUrl);
+  assert.equal(getMapTitleBanner('grand_forest_elf_town').imageUrl, TITLEMAP_ASSETS.elfVillage.imageUrl);
+  assert.equal(getMapTitleBanner('asura_desert_town').imageUrl, TITLEMAP_ASSETS.afrahaCity.imageUrl);
+  assert.equal(getMapTitleBanner('china_field_jinzhou').imageUrl, TITLEMAP_ASSETS.jinzhouCity.imageUrl);
+  assert.equal(getMapTitleBanner('vampire_castle_entrance').imageUrl, TITLEMAP_ASSETS.nightmareCastle.imageUrl);
+  assert.equal(getMapTitleBanner('ice_cave_field01').imageUrl, null);
+  assert.equal(getMapTitleBanner('ice_cave_field01').bannerTitle, 'ถ้ำน้ำแข็ง ชั้นที่1');
+});
+
 
 
 

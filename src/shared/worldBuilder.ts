@@ -323,18 +323,91 @@ function oppositeSide(side: EdgeSide): EdgeSide {
   return 'E';
 }
 
+function sideFromDelta(dx: number, dy: number, fallbackIdx = 0): EdgeSide {
+  if (dx === 0 && dy === 0) {
+    const sides: EdgeSide[] = ['E', 'S', 'W', 'N'];
+    return sides[fallbackIdx % sides.length];
+  }
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx > 0 ? 'E' : 'W';
+  }
+  return dy > 0 ? 'S' : 'N';
+}
+
 function directionSide(fromCell: WorldMapCell | undefined, toCell: WorldMapCell | undefined, fallbackIdx = 0): EdgeSide {
   if (fromCell && toCell) {
-    const dx = toCell.x - fromCell.x;
-    const dy = toCell.y - fromCell.y;
-    if (Math.abs(dx) >= Math.abs(dy)) {
-      return dx >= 0 ? 'E' : 'W';
-    }
-    return dy >= 0 ? 'S' : 'N';
+    return sideFromDelta(toCell.x - fromCell.x, toCell.y - fromCell.y, fallbackIdx);
   }
   const sides: EdgeSide[] = ['E', 'S', 'W', 'N'];
   return sides[fallbackIdx % sides.length];
 }
+
+/**
+ * Extracts the exact exit side along a WORLD_MAP_ROUTES polyline leaving either the
+ * start cell (`atStart = true`) or the end cell (`atStart = false`).
+ */
+function routeEndpointSide(
+  points: Array<[number, number]>,
+  atStart: boolean,
+  fallbackFrom: WorldMapCell | undefined,
+  fallbackTo: WorldMapCell | undefined,
+): EdgeSide {
+  if (points.length >= 2) {
+    if (atStart) {
+      const [x0, y0] = points[0];
+      for (let i = 1; i < points.length; i += 1) {
+        const dx = points[i][0] - x0;
+        const dy = points[i][1] - y0;
+        if (dx !== 0 || dy !== 0) return sideFromDelta(dx, dy);
+      }
+    } else {
+      const [xLast, yLast] = points[points.length - 1];
+      for (let i = points.length - 2; i >= 0; i -= 1) {
+        const dx = points[i][0] - xLast;
+        const dy = points[i][1] - yLast;
+        if (dx !== 0 || dy !== 0) return sideFromDelta(dx, dy);
+      }
+    }
+  }
+  return atStart ? directionSide(fallbackFrom, fallbackTo) : directionSide(fallbackTo, fallbackFrom);
+}
+
+function arrowForSide(side: EdgeSide): string {
+  if (side === 'N') return '↑';
+  if (side === 'S') return '↓';
+  if (side === 'E') return '→';
+  return '←';
+}
+
+function arrowForDelta(dx: number, dy: number): string {
+  if (dx === 0 && dy === 0) return '';
+  if (dx === 0) return dy < 0 ? '↑' : '↓';
+  if (dy === 0) return dx > 0 ? '→' : '←';
+  const ratio = Math.abs(dx) / Math.abs(dy);
+  if (ratio > 2.2) return dx > 0 ? '→' : '←';
+  if (ratio < 0.45) return dy < 0 ? '↑' : '↓';
+  if (dx > 0 && dy < 0) return '↗';
+  if (dx > 0 && dy > 0) return '↘';
+  if (dx < 0 && dy > 0) return '↙';
+  return '↖';
+}
+
+function withDirectionArrow(label: string, arrow: string): string {
+  if (!arrow) return label;
+  const trimmed = label.trim();
+  if (/^[↑↓←→↗↘↙↖]/.test(trimmed)) return trimmed;
+  return `${arrow} ${trimmed}`;
+}
+
+export const CORE_WIKI_ALIAS: Record<string, string> = {
+  town: 'southern_fort_center',
+  meadow: 'southern_shire_field01',
+  forest: 'windle_wood_field05',
+  ruins: 'jaturakon_temple_field01',
+  snowfield: 'windonia_town',
+  volcano: 'magma_dungeon_field01',
+  boss_sanctum: 'dungeon_event_creature_spirit_sanctuary',
+};
 
 function portalCoordsForSide(
   side: EdgeSide,
@@ -478,9 +551,32 @@ export function buildAllConnectedMaps(
     cellByXY.set(`${cell.x},${cell.y}`, cell);
   }
 
+  // Record exact polyline exit sides for every WORLD_MAP_ROUTES pair so both portal placement & arrows match the drawn line
+  const routeSideLookup = new Map<string, EdgeSide>();
+  for (const route of WORLD_MAP_ROUTES) {
+    const fromCell = cellById.get(route.from);
+    const toCell = cellById.get(route.to);
+    if (!fromCell || !toCell) continue;
+    const sA = routeEndpointSide(route.points, true, fromCell, toCell);
+    const sB = routeEndpointSide(route.points, false, fromCell, toCell);
+    routeSideLookup.set(`${fromCell.slug}->${toCell.slug}`, sA);
+    routeSideLookup.set(`${toCell.slug}->${fromCell.slug}`, sB);
+  }
+
+  const directionArrowBetween = (fromMapId: string, toMapId: string): string => {
+    const fromSlug = CORE_WIKI_ALIAS[fromMapId] ?? fromMapId;
+    const toSlug = CORE_WIKI_ALIAS[toMapId] ?? toMapId;
+    if (fromSlug === toSlug) return '';
+    const routeSide = routeSideLookup.get(`${fromSlug}->${toSlug}`);
+    if (routeSide) return arrowForSide(routeSide);
+    const cA = cellBySlug.get(fromSlug);
+    const cB = cellBySlug.get(toSlug);
+    if (cA && cB) return arrowForDelta(cB.x - cA.x, cB.y - cA.y);
+    return '';
+  };
+
   const allMapIds = Object.keys(maps);
   const directedEdges = new Set<string>();
-  const undirectedEdgeKeys = new Set<string>();
   const adj = new Map<string, Set<string>>();
   for (const id of allMapIds) adj.set(id, new Set());
 
@@ -488,8 +584,6 @@ export function buildAllConnectedMaps(
   for (const cm of Object.values(coreMaps)) {
     for (const pt of cm.portals) {
       directedEdges.add(`${cm.id}->${pt.targetMap}`);
-      const key = cm.id < pt.targetMap ? `${cm.id}|${pt.targetMap}` : `${pt.targetMap}|${cm.id}`;
-      undirectedEdgeKeys.add(key);
       adj.get(cm.id)?.add(pt.targetMap);
     }
   }
@@ -505,6 +599,7 @@ export function buildAllConnectedMaps(
       const target = maps[targetSlug];
       const rawPt = wikiCellToWorld(cx, cy, detail.g, mDef.width);
       const safePt = snapClearPos(rawPt.x, rawPt.y, mDef.obstacles, mDef.width, mDef.height, 20, mDef.portals, 80);
+      const baseLabel = `${target.name}${target.recommendedLevel !== 'Safe Zone' ? ` (${target.recommendedLevel})` : ''}`;
       mDef.portals.push({
         id: `p_${dir.slug}_to_${targetSlug}_${ptIdx}`,
         x: safePt.x,
@@ -513,49 +608,40 @@ export function buildAllConnectedMaps(
         targetMap: targetSlug,
         targetX: target.spawnX,
         targetY: target.spawnY,
-        label: `${target.name}${target.recommendedLevel !== 'Safe Zone' ? ` (${target.recommendedLevel})` : ''}`,
+        label: withDirectionArrow(baseLabel, directionArrowBetween(dir.slug, targetSlug)),
       });
       ptIdx += 1;
       directedEdges.add(`${dir.slug}->${targetSlug}`);
-      const key = dir.slug < targetSlug ? `${dir.slug}|${targetSlug}` : `${targetSlug}|${dir.slug}`;
-      undirectedEdgeKeys.add(key);
       adj.get(dir.slug)?.add(targetSlug);
     }
   }
 
-  // 2. Collect supplemental bridge edges for core hubs, world map grid/routes, and any missing return/disconnected paths
+  // 2. Collect supplemental bridge edges for World Map routes, grid adjacency, return portals, and event chains
   const extraEdges: GraphEdge[] = [];
-  const addBridgeEdge = (a: string, b: string, sideA: EdgeSide, sideB: EdgeSide, isBridge = false) => {
+  const addDirectedEdge = (a: string, b: string, sideA: EdgeSide, sideB: EdgeSide, isBridge = false) => {
     if (a === b || !maps[a] || !maps[b]) return;
     if (!directedEdges.has(`${a}->${b}`)) {
       directedEdges.add(`${a}->${b}`);
       extraEdges.push({ from: a, to: b, fromSide: sideA, toSide: sideB, isBridge });
       adj.get(a)?.add(b);
     }
-    if (!directedEdges.has(`${b}->${a}`)) {
-      directedEdges.add(`${b}->${a}`);
-      extraEdges.push({ from: b, to: a, fromSide: sideB, toSide: sideA, isBridge });
-      adj.get(b)?.add(a);
-    }
-    const key = a < b ? `${a}|${b}` : `${b}|${a}`;
-    undirectedEdgeKeys.add(key);
+  };
+  const addBridgeEdge = (a: string, b: string, sideA: EdgeSide, sideB: EdgeSide, isBridge = false) => {
+    addDirectedEdge(a, b, sideA, sideB, isBridge);
+    addDirectedEdge(b, a, sideB, sideA, isBridge);
   };
 
-  // Link the 7 core maps to their matching Wiki hub maps
-  const coreToWikiHubs: Array<[string, string, EdgeSide, EdgeSide]> = [
-    ['town', 'southern_fort_center', 'W', 'E'],
-    ['meadow', 'southern_shire_field01', 'N', 'S'],
-    ['forest', 'windle_wood_field05', 'N', 'S'],
-    ['ruins', 'jaturakon_temple_field01', 'N', 'S'],
-    ['snowfield', 'windonia_town', 'N', 'S'],
-    ['volcano', 'magma_dungeon_field01', 'N', 'S'],
-    ['boss_sanctum', 'dungeon_event_creature_spirit_sanctuary', 'N', 'S'],
-  ];
-  for (const [coreId, wikiSlug, sA, sB] of coreToWikiHubs) {
-    addBridgeEdge(coreId, wikiSlug, sA, sB);
+  // Connect EVERY WORLD_MAP_ROUTES line in BOTH directions along its exact polyline exit direction
+  for (const route of WORLD_MAP_ROUTES) {
+    const fromCell = cellById.get(route.from);
+    const toCell = cellById.get(route.to);
+    if (!fromCell || !toCell) continue;
+    const sA = routeEndpointSide(route.points, true, fromCell, toCell);
+    const sB = routeEndpointSide(route.points, false, fromCell, toCell);
+    addBridgeEdge(fromCell.slug, toCell.slug, sA, sB);
   }
 
-  // Connect grid-adjacent cells within the same zone if not already linked by Wiki portals
+  // Connect EVERY grid-adjacent cell pair within the same zone in BOTH directions along the exact shared border
   for (const cell of WORLD_MAP_CELLS) {
     const dirs: Array<[number, number, EdgeSide, EdgeSide]> = [
       [1, 0, 'E', 'W'],
@@ -564,28 +650,12 @@ export function buildAllConnectedMaps(
     for (const [dx, dy, sA, sB] of dirs) {
       const nb = cellByXY.get(`${cell.x + dx},${cell.y + dy}`);
       if (nb && nb.zone === cell.zone) {
-        const key = cell.slug < nb.slug ? `${cell.slug}|${nb.slug}` : `${nb.slug}|${cell.slug}`;
-        if (!undirectedEdgeKeys.has(key)) {
-          addBridgeEdge(cell.slug, nb.slug, sA, sB);
-        }
+        addBridgeEdge(cell.slug, nb.slug, sA, sB);
       }
     }
   }
 
-  // Connect WORLD_MAP_ROUTES if not already connected in either direction
-  for (const route of WORLD_MAP_ROUTES) {
-    const fromCell = cellById.get(route.from);
-    const toCell = cellById.get(route.to);
-    if (!fromCell || !toCell) continue;
-    const key =
-      fromCell.slug < toCell.slug ? `${fromCell.slug}|${toCell.slug}` : `${toCell.slug}|${fromCell.slug}`;
-    if (!undirectedEdgeKeys.has(key)) {
-      const sA = directionSide(fromCell, toCell);
-      addBridgeEdge(fromCell.slug, toCell.slug, sA, oppositeSide(sA));
-    }
-  }
-
-  // Ensure any one-way Wiki portal also has a safe return portal if its target isn't linked back
+  // Ensure any one-way Wiki portal also has a safe return portal placed on the matching World Map direction
   for (const dir of WIKI_MAP_DIRECTORY) {
     const detail = WIKI_MAP_DETAILS[dir.slug];
     if (!detail) continue;
@@ -594,8 +664,8 @@ export function buildAllConnectedMaps(
       if (!directedEdges.has(`${targetSlug}->${dir.slug}`)) {
         const cFrom = cellBySlug.get(dir.slug);
         const cTo = cellBySlug.get(targetSlug);
-        const sA = directionSide(cFrom, cTo);
-        addBridgeEdge(dir.slug, targetSlug, sA, oppositeSide(sA));
+        const sBack = routeSideLookup.get(`${targetSlug}->${dir.slug}`) ?? directionSide(cTo, cFrom);
+        addDirectedEdge(targetSlug, dir.slug, sBack, oppositeSide(sBack));
       }
     }
   }
@@ -610,6 +680,86 @@ export function buildAllConnectedMaps(
   }
   addBridgeEdge('town', 'dungeon_event_secret_catacomb_bronze', 'S', 'N', true);
   addBridgeEdge('dungeon_event_secret_catacomb_bronze', 'dungeon_event_secret_catacomb_silver', 'E', 'W', true);
+
+  // 2b. Mirror real World Map portals from each Core map's matching Wiki hub directly onto the Core map
+  // so players starting in town (or any core map) immediately walk map-to-map following the World Map!
+  const materializedExtraCount = extraEdges.length;
+  {
+    // First materialize non-core extraEdges on Wiki maps so core mirrors inherit route/grid portals too
+    const wikiExtraByMap = new Map<string, Array<{ to: string; side: EdgeSide }>>();
+    for (const id of allMapIds) wikiExtraByMap.set(id, []);
+    for (const e of extraEdges) {
+      if (!coreMaps[e.from]) {
+        wikiExtraByMap.get(e.from)?.push({ to: e.to, side: e.fromSide });
+      }
+    }
+    for (const mapId of allMapIds) {
+      if (coreMaps[mapId]) continue;
+      const mDef = maps[mapId];
+      const list = wikiExtraByMap.get(mapId) ?? [];
+      const bySide: Record<EdgeSide, Array<{ to: string; side: EdgeSide }>> = { N: [], S: [], E: [], W: [] };
+      for (const item of list) bySide[item.side].push(item);
+
+      for (const side of ['N', 'S', 'E', 'W'] as EdgeSide[]) {
+        const sideItems = bySide[side];
+        sideItems.sort((a, b) => a.to.localeCompare(b.to));
+        for (let i = 0; i < sideItems.length; i += 1) {
+          const targetId = sideItems[i].to;
+          const target = maps[targetId];
+          const rawPt = portalCoordsForSide(side, i, sideItems.length, mDef.width, mDef.height);
+          const safePt = snapClearPos(rawPt.x, rawPt.y, mDef.obstacles, mDef.width, mDef.height, 20, mDef.portals, 80);
+          const baseLabel = `${target.name}${target.recommendedLevel !== 'Safe Zone' ? ` (${target.recommendedLevel})` : ''}`;
+          mDef.portals.push({
+            id: `p_${mapId}_to_${targetId}`,
+            x: safePt.x,
+            y: safePt.y,
+            radius: 44,
+            targetMap: targetId,
+            targetX: target.spawnX,
+            targetY: target.spawnY,
+            label: withDirectionArrow(baseLabel, directionArrowBetween(mapId, targetId) || arrowForSide(side)),
+          });
+        }
+      }
+    }
+
+    // Mirror every World Map portal from the matching Wiki map directly onto its Core map
+    for (const [coreId, wikiSlug] of Object.entries(CORE_WIKI_ALIAS)) {
+      const coreDef = maps[coreId];
+      const wikiDef = maps[wikiSlug];
+      if (!coreDef || !wikiDef) continue;
+
+      // Also keep return access from wikiSlug back to coreId so players can always return to core NPCs
+      addDirectedEdge(wikiSlug, coreId, 'E', 'W');
+
+      let mirrorIdx = 0;
+      for (const wPt of wikiDef.portals) {
+        if (wPt.targetMap === coreId || wPt.targetMap === wikiSlug) continue;
+        const safePt = snapClearPos(wPt.x, wPt.y, coreDef.obstacles, coreDef.width, coreDef.height, 20, coreDef.portals, 80);
+        const target = maps[wPt.targetMap];
+        if (!target) continue;
+        coreDef.portals.push({
+          id: `p_${coreId}_wm_${wPt.targetMap}_${mirrorIdx}`,
+          x: safePt.x,
+          y: safePt.y,
+          radius: 44,
+          targetMap: wPt.targetMap,
+          targetX: target.spawnX,
+          targetY: target.spawnY,
+          label: wPt.label,
+        });
+        mirrorIdx += 1;
+        directedEdges.add(`${coreId}->${wPt.targetMap}`);
+        adj.get(coreId)?.add(wPt.targetMap);
+      }
+
+      // Add directional arrows to original core-to-core portals as well
+      for (const pt of coreDef.portals) {
+        const arrow = directionArrowBetween(coreId, pt.targetMap);
+        if (arrow) pt.label = withDirectionArrow(pt.label, arrow);
+      }
+    }
+  }
 
   // Directed BFS from town to ensure 100% reachability of all 257 maps
   const getReachableFromTown = () => {
@@ -668,7 +818,7 @@ export function buildAllConnectedMaps(
     reachable = getReachableFromTown();
   }
 
-  // 3. Materialize supplemental bridge portals without overlapping existing Wiki or Core portals
+  // 3. Materialize remaining extraEdges (core edges + return edges from wiki hubs to core + any fallback island bridges)
   const corePortalCoords = (
     mapId: string,
     side: EdgeSide,
@@ -692,15 +842,18 @@ export function buildAllConnectedMaps(
     return { x: mDef.width - 150, y: Math.round(mDef.height / 2 + offset) };
   };
 
-  const extraByMap = new Map<string, Array<{ to: string; side: EdgeSide }>>();
-  for (const id of allMapIds) extraByMap.set(id, []);
-  for (const e of extraEdges) {
-    extraByMap.get(e.from)?.push({ to: e.to, side: e.fromSide });
+  const remainingByMap = new Map<string, Array<{ to: string; side: EdgeSide }>>();
+  for (const id of allMapIds) remainingByMap.set(id, []);
+  for (let idx = 0; idx < extraEdges.length; idx += 1) {
+    const e = extraEdges[idx];
+    // Non-core edges before materializedExtraCount were already placed above
+    if (idx < materializedExtraCount && !coreMaps[e.from]) continue;
+    remainingByMap.get(e.from)?.push({ to: e.to, side: e.fromSide });
   }
 
   for (const mapId of allMapIds) {
     const mDef = maps[mapId];
-    const list = extraByMap.get(mapId) ?? [];
+    const list = remainingByMap.get(mapId) ?? [];
     const bySide: Record<EdgeSide, Array<{ to: string; side: EdgeSide }>> = { N: [], S: [], E: [], W: [] };
     for (const item of list) bySide[item.side].push(item);
 
@@ -709,11 +862,17 @@ export function buildAllConnectedMaps(
       sideItems.sort((a, b) => a.to.localeCompare(b.to));
       for (let i = 0; i < sideItems.length; i += 1) {
         const targetId = sideItems[i].to;
+        if (mDef.portals.some((p) => p.targetMap === targetId)) continue;
         const target = maps[targetId];
         const rawPt = coreMaps[mapId]
           ? corePortalCoords(mapId, side, i, sideItems.length, mDef)
           : portalCoordsForSide(side, i, sideItems.length, mDef.width, mDef.height);
         const safePt = snapClearPos(rawPt.x, rawPt.y, mDef.obstacles, mDef.width, mDef.height, 20, mDef.portals, 80);
+        const baseLabel = coreMaps[mapId]
+          ? `ไป ${target.name}`
+          : coreMaps[targetId] && CORE_WIKI_ALIAS[targetId] === mapId
+            ? `จัตุรัสหลัก (${target.name})`
+            : `${target.name}${target.recommendedLevel !== 'Safe Zone' ? ` (${target.recommendedLevel})` : ''}`;
         mDef.portals.push({
           id: `p_${mapId}_to_${targetId}`,
           x: safePt.x,
@@ -722,9 +881,7 @@ export function buildAllConnectedMaps(
           targetMap: targetId,
           targetX: target.spawnX,
           targetY: target.spawnY,
-          label: coreMaps[mapId]
-            ? `ไป ${target.name}`
-            : `${target.name}${target.recommendedLevel !== 'Safe Zone' ? ` (${target.recommendedLevel})` : ''}`,
+          label: withDirectionArrow(baseLabel, directionArrowBetween(mapId, targetId) || arrowForSide(side)),
         });
       }
     }
@@ -733,6 +890,7 @@ export function buildAllConnectedMaps(
   // 4. Final pass: guarantee every portal's arrival targetX/targetY is clear of obstacles, bounds, and destination portals
   for (const mapId of allMapIds) {
     const mDef = maps[mapId];
+    const aliasSlug = CORE_WIKI_ALIAS[mapId];
     for (const pt of mDef.portals) {
       const target = maps[pt.targetMap];
       if (!target) continue;
@@ -745,18 +903,22 @@ export function buildAllConnectedMaps(
         continue;
       }
 
-      const reciprocal = target.portals.find((tp) => tp.targetMap === mapId);
+      // Match direct reciprocal portal first, or alias reciprocal portal (e.g. town -> southern_fort_market arrives by southern_fort_center door)
+      const reciprocal =
+        target.portals.find((tp) => tp.targetMap === mapId) ??
+        (aliasSlug ? target.portals.find((tp) => tp.targetMap === aliasSlug) : undefined);
+
       let prefX = target.spawnX;
       let prefY = target.spawnY;
       if (reciprocal) {
         const dx = target.width / 2 - reciprocal.x;
         const dy = target.height / 2 - reciprocal.y;
         const len = Math.hypot(dx, dy) || 1;
-        prefX = Math.round(reciprocal.x + (dx / len) * 105);
-        prefY = Math.round(reciprocal.y + (dy / len) * 105);
+        prefX = Math.round(reciprocal.x + (dx / len) * 115);
+        prefY = Math.round(reciprocal.y + (dy / len) * 115);
       }
 
-      const safeArrive = snapClearPos(prefX, prefY, target.obstacles, target.width, target.height, 24, target.portals, 82);
+      const safeArrive = snapClearPos(prefX, prefY, target.obstacles, target.width, target.height, 24, target.portals, 88);
       pt.targetX = safeArrive.x;
       pt.targetY = safeArrive.y;
     }

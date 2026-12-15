@@ -14,13 +14,100 @@ import { WIKI_MAP_DETAILS } from '../shared/wikiMapDetails';
 export interface ClientMapCollisionAssets {
   data: MapCollisionData;
   occluderCanvas: HTMLCanvasElement;
+  sharpenedCanvas: HTMLCanvasElement;
   imgW: number;
   imgH: number;
+  sharpW: number;
+  sharpH: number;
 }
 
+const MAX_CLIENT_MAP_CACHE = 6;
 const clientAssetsCache = new Map<string, ClientMapCollisionAssets>();
 const failedMaps = new Set<string>();
 const snappedNpcMaps = new Set<string>();
+
+function buildSharpenedMapCanvas(
+  mapImg: HTMLImageElement,
+  imgW: number,
+  imgH: number,
+): { canvas: HTMLCanvasElement; width: number; height: number } {
+  const maxDim = Math.max(imgW, imgH);
+  const upscale = Math.max(1, Math.min(2, 2048 / Math.max(1, maxDim)));
+  const outW = Math.max(imgW, Math.round(imgW * upscale));
+  const outH = Math.max(imgH, Math.round(imgH * upscale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { canvas, width: outW, height: outH };
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(mapImg, 0, 0, outW, outH);
+
+  // One-time halo-clamped 3x3 Unsharp Mask + subtle clarity contrast pass
+  try {
+    const imgData = ctx.getImageData(0, 0, outW, outH);
+    const src = imgData.data;
+    const dst = new Uint8ClampedArray(src.length);
+    const amount = 0.62;
+    const maxDelta = 34;
+
+    // Copy border rows/cols intact
+    dst.set(src);
+
+    for (let y = 1; y < outH - 1; y += 1) {
+      const row = y * outW;
+      const rowUp = (y - 1) * outW;
+      const rowDn = (y + 1) * outW;
+      for (let x = 1; x < outW - 1; x += 1) {
+        const o = (row + x) * 4;
+        const a = src[o + 3];
+        if (a === 0) continue;
+
+        const r = src[o];
+        const g = src[o + 1];
+        const b = src[o + 2];
+
+        // Skip near-black void areas so we never introduce noise in empty map margins
+        if (r + g + b < 24) continue;
+
+        const oL = o - 4;
+        const oR = o + 4;
+        const oU = (rowUp + x) * 4;
+        const oD = (rowDn + x) * 4;
+
+        const avgR = (src[oL] + src[oR] + src[oU] + src[oD]) * 0.25;
+        const avgG = (src[oL + 1] + src[oR + 1] + src[oU + 1] + src[oD + 1]) * 0.25;
+        const avgB = (src[oL + 2] + src[oR + 2] + src[oU + 2] + src[oD + 2]) * 0.25;
+
+        let dR = (r - avgR) * amount;
+        let dG = (g - avgG) * amount;
+        let dB = (b - avgB) * amount;
+
+        if (dR > maxDelta) dR = maxDelta;
+        else if (dR < -maxDelta) dR = -maxDelta;
+        if (dG > maxDelta) dG = maxDelta;
+        else if (dG < -maxDelta) dG = -maxDelta;
+        if (dB > maxDelta) dB = maxDelta;
+        else if (dB < -maxDelta) dB = -maxDelta;
+
+        // Subtle midtone clarity (+3.5% contrast)
+        dst[o] = (r + dR - 128) * 1.035 + 128;
+        dst[o + 1] = (g + dG - 128) * 1.035 + 128;
+        dst[o + 2] = (b + dB - 128) * 1.035 + 128;
+        dst[o + 3] = a;
+      }
+    }
+
+    ctx.putImageData(new ImageData(dst, outW, outH), 0, 0);
+  } catch {
+    // Keep high-quality upscaled canvas if getImageData fails
+  }
+
+  return { canvas, width: outW, height: outH };
+}
 
 function buildExtraWalkSeeds(mapId: MapId): Array<{ nx: number; ny: number }> {
   const mapDef = MAPS[mapId];
@@ -149,12 +236,20 @@ export function ensureClientMapCollision(
     snapMapEntitiesDeterministically(mapId);
 
     const occluderCanvas = buildOccluderCanvas(imgData.data, imgW, imgH, data);
+    const sharpened = buildSharpenedMapCanvas(mapImg, imgW, imgH);
     const assets: ClientMapCollisionAssets = {
       data,
       occluderCanvas,
+      sharpenedCanvas: sharpened.canvas,
       imgW,
       imgH,
+      sharpW: sharpened.width,
+      sharpH: sharpened.height,
     };
+    if (clientAssetsCache.size >= MAX_CLIENT_MAP_CACHE) {
+      const oldest = clientAssetsCache.keys().next().value;
+      if (oldest) clientAssetsCache.delete(oldest);
+    }
     clientAssetsCache.set(mapId, assets);
     return assets;
   } catch {
@@ -203,7 +298,8 @@ export function drawEntityWallOcclusion(
   let anyOccluded = false;
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.imageSmoothingEnabled = false;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
   for (let cx = colMin; cx <= colMax; cx += 1) {
     let runStart = -1;

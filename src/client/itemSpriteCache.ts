@@ -418,6 +418,27 @@ export function getNpcSpriteImage(url?: string): HTMLImageElement | null {
   return img;
 }
 
+export const PORTAL_SHEET_META = {
+  src: '/assets/portal_spritesheet.png',
+  cols: 6,
+  rows: 4,
+  totalFrames: 24,
+  cellW: 128,
+  cellH: 104,
+  fps: 18,
+} as const;
+
+let portalSpritesheetImg: HTMLImageElement | null = null;
+
+export function getPortalSpritesheetImage(): HTMLImageElement {
+  if (!portalSpritesheetImg) {
+    portalSpritesheetImg = new Image();
+    portalSpritesheetImg.decoding = 'async';
+    portalSpritesheetImg.src = PORTAL_SHEET_META.src;
+  }
+  return portalSpritesheetImg;
+}
+
 export function getMapBigSpriteImage(mapId: string): HTMLImageElement {
   const existing = mapImages.get(mapId);
   if (existing) return existing;

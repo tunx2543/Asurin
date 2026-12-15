@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Maximize2, RotateCw, X } from 'lucide-react';
 import { soundEngine } from './client/audio';
 import { hasMapCollisionLoaded } from './client/mapCollisionClient';
 import { WorldRenderer } from './client/renderer';
 import { GameHUD, type HudModalId } from './components/GameHUD';
 import { GameModals } from './components/GameModals';
+import { MapTitleBanner } from './components/MapTitleBanner';
 import { MobileControls } from './components/MobileControls';
 import { TitleScreen } from './components/TitleScreen';
 import { CLASSES, MAPS, MONSTERS, NPCS } from './shared/gameData';
@@ -40,10 +42,10 @@ type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
 const SAVE_STORAGE_KEY = 'asurin_online_save_v1';
 const ACCOUNT_STORAGE_KEY = 'asurin_account_key_v1';
-const SETTINGS_STORAGE_KEY = 'asurin_settings_v3';
+const SETTINGS_STORAGE_KEY = 'asurin_settings_v4';
 
 const DEFAULT_SETTINGS: ClientSettings = {
-  cameraZoom: 1.0,
+  cameraZoom: 0.65,
   hudScale: 1.0,
   showTouchControls: 'auto',
   graphicsQuality: 'high',
@@ -94,7 +96,7 @@ function loadClientSettings(): ClientSettings {
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<ClientSettings>;
     return {
-      cameraZoom: typeof parsed.cameraZoom === 'number' ? Math.max(0.7, Math.min(2.0, parsed.cameraZoom)) : 1.0,
+      cameraZoom: typeof parsed.cameraZoom === 'number' ? Math.max(0.35, Math.min(2.0, parsed.cameraZoom)) : 0.65,
       hudScale: typeof parsed.hudScale === 'number' ? Math.max(0.85, Math.min(1.15, parsed.hudScale)) : 1.0,
       showTouchControls:
         parsed.showTouchControls === 'on' || parsed.showTouchControls === 'off' ? parsed.showTouchControls : 'auto',
@@ -149,6 +151,7 @@ export default function App() {
     },
   ]);
   const [notice, setNotice] = useState<{ text: string; tone: string } | null>(null);
+  const [mapBannerEvent, setMapBannerEvent] = useState<{ mapId: MapId; seq: number } | null>(null);
   const [gachaResults, setGachaResults] = useState<GachaRewardResult[] | null>(null);
   const [pendingInvite, setPendingInvite] = useState<PendingInvite | null>(null);
   const [selectedMonsterUid, setSelectedMonsterUid] = useState<string | null>(null);
@@ -157,6 +160,17 @@ export default function App() {
   const [activeNpc, setActiveNpc] = useState<NpcDef | null>(null);
   const [muted, setMuted] = useState(false);
   const [autoHunt, setAutoHunt] = useState(false);
+  const [cleanHud, setCleanHud] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return false;
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    return Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+  });
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 720,
+  }));
+  const [portraitHintDismissed, setPortraitHintDismissed] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -183,9 +197,14 @@ export default function App() {
   const lastHudSyncRef = useRef(0);
   const lastLocalSwingAtRef = useRef(0);
   const lastLocalBasicAttackAtRef = useRef(0);
+  const pinchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
 
   const isTouchLayout =
     settings.showTouchControls === 'on' || (settings.showTouchControls === 'auto' && deviceIsTouch);
+  const isShortLandscape = viewportSize.height <= 540 && viewportSize.width > viewportSize.height;
+  const isPortraitMobile =
+    deviceIsTouch && viewportSize.height > viewportSize.width && viewportSize.width < 900;
 
   // Sync settings to renderer & localStorage
   useEffect(() => {
@@ -203,17 +222,31 @@ export default function App() {
     }
   }, [settings]);
 
-  // Track responsive touch / viewport size
+  // Track responsive touch / viewport size / fullscreen state
   useEffect(() => {
-    const checkTouch = () => {
+    const syncViewport = () => {
+      setViewportSize({ width: window.innerWidth, height: window.innerHeight });
       setDeviceIsTouch(
         window.matchMedia('(pointer: coarse)').matches ||
           navigator.maxTouchPoints > 0 ||
           window.innerWidth < 960,
       );
     };
-    window.addEventListener('resize', checkTouch);
-    return () => window.removeEventListener('resize', checkTouch);
+    const syncFullscreen = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
+      syncViewport();
+    };
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+    };
   }, []);
 
   useEffect(() => {
@@ -265,6 +298,66 @@ export default function App() {
       setNotice((prev) => (prev?.text === text ? null : prev));
     }, 3200);
   }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const rootEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    const activeFs = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+
+    if (activeFs) {
+      try {
+        if (doc.exitFullscreen) {
+          await doc.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
+      } catch {
+        // ignore exit errors
+      }
+      try {
+        (screen.orientation as { unlock?: () => void } | undefined)?.unlock?.();
+      } catch {
+        // ignore unsupported orientation unlock
+      }
+      setIsFullscreen(false);
+      return;
+    }
+
+    let enteredNative = false;
+    try {
+      if (rootEl.requestFullscreen) {
+        await rootEl.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+        enteredNative = true;
+      } else if (rootEl.webkitRequestFullscreen) {
+        await rootEl.webkitRequestFullscreen();
+        enteredNative = true;
+      }
+    } catch {
+      enteredNative = false;
+    }
+
+    try {
+      const orient = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
+      if (orient && typeof orient.lock === 'function') {
+        await orient.lock('landscape');
+      }
+    } catch {
+      // Orientation lock requires fullscreen on supported mobile browsers; safe to ignore
+    }
+
+    if (enteredNative) {
+      setIsFullscreen(true);
+      showNotice('เข้าสู่โหมดเต็มจอแนวนอนแล้ว', 'success');
+    } else {
+      setCleanHud((prev) => !prev);
+      showNotice('สลับโหมดจอโล่งเต็มพื้นที่ (เบราว์เซอร์จำกัด Fullscreen ภายนอก)', 'info');
+    }
+  }, [showNotice]);
 
   const sendMsg = useCallback((msg: ClientMessage) => {
     const ws = wsRef.current;
@@ -408,7 +501,9 @@ export default function App() {
               moveTargetRef.current = null;
               if (msg.type === 'welcome' || prevSnap?.mapId !== snap.mapId) {
                 rendererRef.current.resetCamera(snap.self.x, snap.self.y);
+                setMapBannerEvent((prev) => ({ mapId: snap.mapId, seq: (prev?.seq ?? 0) + 1 }));
                 if (prevSnap && prevSnap.mapId !== snap.mapId) {
+                  lastPortalCheckRef.current = Date.now() + 350;
                   soundEngine.playPortal();
                 }
               }
@@ -934,6 +1029,14 @@ export default function App() {
         setActiveModal((m) => (m === 'settings' ? null : 'settings'));
         return;
       }
+      if (code === 'KeyH' && !e.repeat) {
+        setCleanHud((prev) => {
+          const next = !prev;
+          showNotice(next ? 'เปิดโหมดจอโล่ง ซ่อน UI เสริม [H]' : 'แสดง UI ปกติ [H]', 'info');
+          return next;
+        });
+        return;
+      }
 
       if (activeModalRef.current || activeNpcRef.current) return;
 
@@ -1125,15 +1228,22 @@ export default function App() {
     if (!ctx) return;
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      canvas.width = Math.floor(window.innerWidth * dpr);
-      canvas.height = Math.floor(window.innerHeight * dpr);
-      canvas.style.width = `${window.innerWidth}px`;
-      canvas.style.height = `${window.innerHeight}px`;
+      const maxDpr = settingsRef.current.graphicsQuality === 'medium' ? 2 : 3;
+      const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     resize();
     window.addEventListener('resize', resize);
+    window.addEventListener('orientationchange', resize);
+    document.addEventListener('fullscreenchange', resize);
+    document.addEventListener('webkitfullscreenchange', resize);
+    window.visualViewport?.addEventListener('resize', resize);
 
     let rafId = 0;
     let lastTime = performance.now();
@@ -1294,11 +1404,25 @@ export default function App() {
     return () => {
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
+      window.removeEventListener('orientationchange', resize);
+      document.removeEventListener('fullscreenchange', resize);
+      document.removeEventListener('webkitfullscreenchange', resize);
+      window.visualViewport?.removeEventListener('resize', resize);
     };
-  }, [gameState, sendMsg]);
+  }, [gameState, sendMsg, settings.graphicsQuality]);
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (gameState !== 'playing' || !snapshot || activeModal || activeNpc) return;
+    if (e.pointerType === 'touch') {
+      pinchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinchPointersRef.current.size === 2) {
+        const pts = Array.from(pinchPointersRef.current.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        pinchStartRef.current = { dist: Math.max(10, dist), zoom: settingsRef.current.cameraZoom };
+        moveTargetRef.current = null;
+        return;
+      }
+    }
     if (document.activeElement instanceof HTMLElement && document.activeElement !== canvasRef.current) {
       document.activeElement.blur();
     }
@@ -1417,6 +1541,8 @@ export default function App() {
         serverCharacters={serverCharacters}
         loadingServerChars={loadingServerChars}
         savedPlayer={savedPlayer}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={() => void toggleFullscreen()}
         onStartNew={startNewGame}
         onContinueServerChar={continueServerCharacter}
         onDeleteServerChar={(id) => void deleteServerCharacter(id)}
@@ -1430,15 +1556,40 @@ export default function App() {
   }
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#0b0e16]">
+    <div className="fixed inset-0 w-dvw h-dvh overflow-hidden bg-[#0b0e16]">
       <canvas
         ref={canvasRef}
         data-testid="game-canvas"
         onPointerDown={handleCanvasPointerDown}
+        onPointerMove={(e) => {
+          if (e.pointerType !== 'touch' || !pinchPointersRef.current.has(e.pointerId)) return;
+          pinchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (pinchPointersRef.current.size === 2 && pinchStartRef.current) {
+            const pts = Array.from(pinchPointersRef.current.values());
+            const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+            const ratio = dist / pinchStartRef.current.dist;
+            const nextZoom = Number(
+              Math.max(0.35, Math.min(2.0, pinchStartRef.current.zoom * ratio)).toFixed(2),
+            );
+            updateSettings({ cameraZoom: nextZoom });
+          }
+        }}
+        onPointerUp={(e) => {
+          if (e.pointerType === 'touch') {
+            pinchPointersRef.current.delete(e.pointerId);
+            if (pinchPointersRef.current.size < 2) pinchStartRef.current = null;
+          }
+        }}
+        onPointerCancel={(e) => {
+          if (e.pointerType === 'touch') {
+            pinchPointersRef.current.delete(e.pointerId);
+            if (pinchPointersRef.current.size < 2) pinchStartRef.current = null;
+          }
+        }}
         onWheel={(e) => {
           if (activeModal || activeNpc || gameState !== 'playing') return;
-          const delta = e.deltaY > 0 ? -0.1 : 0.1;
-          const nextZoom = Number(Math.max(0.7, Math.min(2.0, settings.cameraZoom + delta)).toFixed(2));
+          const delta = e.deltaY > 0 ? -0.05 : 0.05;
+          const nextZoom = Number(Math.max(0.35, Math.min(2.0, settings.cameraZoom + delta)).toFixed(2));
           updateSettings({ cameraZoom: nextZoom });
         }}
         className="block w-full h-full cursor-crosshair touch-none"
@@ -1492,6 +1643,16 @@ export default function App() {
 
       {self && snapshot && (
         <>
+          {gameState === 'playing' && mapBannerEvent && (
+            <MapTitleBanner
+              key={mapBannerEvent.seq}
+              mapId={mapBannerEvent.mapId}
+              onDone={() =>
+                setMapBannerEvent((prev) => (prev?.seq === mapBannerEvent.seq ? null : prev))
+              }
+            />
+          )}
+
           <GameHUD
             self={self}
             players={snapshot.players}
@@ -1510,6 +1671,11 @@ export default function App() {
             activeModal={activeModal}
             settings={settings}
             isTouchLayout={isTouchLayout}
+            isShortLandscape={isShortLandscape}
+            isFullscreen={isFullscreen}
+            cleanHud={cleanHud}
+            onToggleFullscreen={() => void toggleFullscreen()}
+            onToggleCleanHud={() => setCleanHud((prev) => !prev)}
             onChangeZoom={(zoom) => updateSettings({ cameraZoom: zoom })}
             onSaveCharacter={() => {
               soundEngine.playPickup();
@@ -1559,6 +1725,7 @@ export default function App() {
               self={self}
               autoHunt={autoHunt}
               interactLabel={interactLabel}
+              isShortLandscape={isShortLandscape}
               onJoystickMove={(sx, sy) => {
                 joystickVecRef.current = { sx, sy };
               }}
@@ -1577,6 +1744,36 @@ export default function App() {
                 });
               }}
             />
+          )}
+
+          {isPortraitMobile && !portraitHintDismissed && gameState === 'playing' && !activeModal && !activeNpc && (
+            <div className="fixed top-16 left-1/2 -translate-x-1/2 z-35 w-[92vw] max-w-[340px] flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#0d111a]/92 backdrop-blur-sm border border-amber-500/75 shadow-2xl">
+              <div className="flex items-center gap-2 min-w-0">
+                <RotateCw className="w-4 h-4 text-amber-300 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-amber-100 leading-tight">แนะนำหมุนหน้าจอแนวนอน</div>
+                  <div className="text-[9.5px] text-stone-300 leading-tight">มุมมองกว้าง เต็มจอ และ UI ไม่บังฉาก</div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  className="px-2 py-1 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-[10px] flex items-center gap-1 cursor-pointer"
+                >
+                  <Maximize2 className="w-3 h-3" />
+                  <span>เต็มจอ</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="ปิดคำแนะนำหมุนหน้าจอ"
+                  onClick={() => setPortraitHintDismissed(true)}
+                  className="w-6 h-6 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
           )}
 
           <GameModals
@@ -1764,6 +1961,7 @@ export default function App() {
               setSnapshot(null);
               setActiveModal(null);
               setActiveNpc(null);
+              setMapBannerEvent(null);
               setGameState('title');
             }}
           />

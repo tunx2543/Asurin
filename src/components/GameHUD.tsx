@@ -2,12 +2,19 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Backpack,
   BookOpen,
+  ChevronDown,
+  ChevronUp,
   Crown,
+  Eye,
+  EyeOff,
   Gem,
   Globe,
   Hammer,
   LayoutGrid,
   Library,
+  Maximize2,
+  MessageSquare,
+  Minimize2,
   Minus,
   Package,
   Pause,
@@ -89,6 +96,11 @@ interface GameHUDProps {
   activeModal: HudModalId | null;
   settings: ClientSettings;
   isTouchLayout: boolean;
+  isShortLandscape: boolean;
+  isFullscreen: boolean;
+  cleanHud: boolean;
+  onToggleFullscreen: () => void;
+  onToggleCleanHud: () => void;
   onChangeZoom: (zoom: number) => void;
   onSaveCharacter: () => void;
   onInviteParty: (playerId: string) => void;
@@ -124,6 +136,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   activeModal,
   settings,
   isTouchLayout,
+  isShortLandscape,
+  isFullscreen,
+  cleanHud,
+  onToggleFullscreen,
+  onToggleCleanHud,
   onChangeZoom,
   onSaveCharacter,
   onInviteParty,
@@ -146,7 +163,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [chatText, setChatText] = useState('');
   const [chatChannel, setChatChannel] = useState<'world' | 'map' | 'party' | 'guild'>('world');
   const [menuOpen, setMenuOpen] = useState(false);
-  const [chatOpenOnMobile, setChatOpenOnMobile] = useState(false);
+  const [chatExpanded, setChatExpanded] = useState(false);
+  const [minimapCollapsed, setMinimapCollapsed] = useState(false);
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const [partyCollapsed, setPartyCollapsed] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const chatInputRef = useRef<HTMLInputElement>(null);
   const chatLogRef = useRef<HTMLDivElement>(null);
@@ -170,10 +190,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   }, [cls.skills, self.buffUntil, self.skillCooldowns]);
 
   useEffect(() => {
-    if (chatLogRef.current) {
+    if (chatExpanded && chatLogRef.current) {
       chatLogRef.current.scrollTop = chatLogRef.current.scrollHeight;
     }
-  }, [chatMessages.length]);
+  }, [chatMessages.length, chatExpanded]);
 
   const countItem = (itemId: string) =>
     self.inventory.reduce((sum, it) => (it.itemId === itemId ? sum + it.quantity : sum), 0);
@@ -220,12 +240,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       ? self.hotbarBindings
       : createDefaultHotbar(self.classId);
 
-  const mmW = 148;
-  const mmH = Math.max(92, Math.min(148, Math.round((mapDef.height / mapDef.width) * mmW)));
+  const mmW = isShortLandscape ? 94 : 122;
+  const mmH = isShortLandscape
+    ? Math.max(58, Math.min(72, Math.round((mapDef.height / mapDef.width) * mmW)))
+    : Math.max(74, Math.min(102, Math.round((mapDef.height / mapDef.width) * mmW)));
   const toMiniX = (wx: number) => (wx / mapDef.width) * mmW;
   const toMiniY = (wy: number) => (wy / mapDef.height) * mmH;
   const tileX = Math.floor(self.x / TILE_LOGICAL);
   const tileY = Math.floor(self.y / TILE_LOGICAL);
+
+  const latestChat = chatMessages[chatMessages.length - 1];
+  const hasAlerts =
+    hasJobOrSpiritAlert || completedQuestsCount > 0 || self.statPoints > 0 || (self.skillPoints ?? 0) > 0;
+  const showExpandedVitals = !isShortLandscape || detailsExpanded;
 
   const menuItems: Array<{
     id: HudModalId;
@@ -234,39 +261,48 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     icon: React.ReactNode;
     badge?: number | string;
   }> = [
-    { id: 'status', label: 'ตัวละคร & สกิล', keyHint: 'C', icon: <Shield className="w-4 h-4" />, badge: self.statPoints + (self.skillPoints ?? 0) || undefined },
-    { id: 'inventory', label: 'กระเป๋า & สวมใส่', keyHint: 'I', icon: <Backpack className="w-4 h-4" /> },
-    { id: 'jobs', label: 'สายอาชีพ/ดวงจิต', keyHint: 'J', icon: <Crown className="w-4 h-4" />, badge: hasJobOrSpiritAlert ? '!' : undefined },
-    { id: 'dressroom', label: 'ห้องลองชุดแฟชั่น', keyHint: 'F', icon: <Shirt className="w-4 h-4" /> },
-    { id: 'quests', label: 'ภารกิจ', keyHint: 'Q', icon: <BookOpen className="w-4 h-4" />, badge: completedQuestsCount || undefined },
-    { id: 'party', label: 'ปาร์ตี้ & ผู้เล่น', keyHint: '', icon: <Users className="w-4 h-4 text-emerald-300" />, badge: party?.members.length },
-    { id: 'guild', label: 'สมาคมกิลด์', keyHint: '', icon: <Shield className="w-4 h-4 text-amber-300" /> },
-    { id: 'storage', label: 'คลังเก็บของ', keyHint: '', icon: <Package className="w-4 h-4 text-amber-200" /> },
-    { id: 'gacha', label: 'ตู้กาชาปอง', keyHint: '', icon: <Sparkles className="w-4 h-4 text-amber-300" /> },
-    { id: 'premiumshop', label: 'ร้านเพชรพรีเมียม', keyHint: '', icon: <Store className="w-4 h-4 text-sky-300" /> },
-    { id: 'professions', label: 'การงาน 20 สาย', keyHint: 'P', icon: <Hammer className="w-4 h-4 text-emerald-300" /> },
-    { id: 'systems', label: 'ตีบวก/จุติ/คู่หู', keyHint: 'U', icon: <Sparkles className="w-4 h-4 text-fuchsia-300" /> },
-    { id: 'bosses', label: 'เรดาร์บอสโลก', keyHint: 'B', icon: <Skull className="w-4 h-4 text-red-400" />, badge: aliveWorldBossCount || undefined },
-    { id: 'worldmap', label: 'แผนที่ 257 แมพ', keyHint: 'G', icon: <Globe className="w-4 h-4 text-sky-300" /> },
-    { id: 'wiki', label: 'สารานุกรม Wiki', keyHint: 'K', icon: <Library className="w-4 h-4 text-sky-200" /> },
-    { id: 'settings', label: 'ตั้งค่า & GM', keyHint: '', icon: <Settings className="w-4 h-4 text-stone-200" /> },
+    { id: 'status', label: 'ตัวละคร & สกิล', keyHint: 'C', icon: <Shield className="w-3.5 h-3.5" />, badge: self.statPoints + (self.skillPoints ?? 0) || undefined },
+    { id: 'inventory', label: 'กระเป๋า & สวมใส่', keyHint: 'I', icon: <Backpack className="w-3.5 h-3.5" /> },
+    { id: 'jobs', label: 'สายอาชีพ/ดวงจิต', keyHint: 'J', icon: <Crown className="w-3.5 h-3.5" />, badge: hasJobOrSpiritAlert ? '!' : undefined },
+    { id: 'dressroom', label: 'ห้องลองชุดแฟชั่น', keyHint: 'F', icon: <Shirt className="w-3.5 h-3.5" /> },
+    { id: 'quests', label: 'ภารกิจ', keyHint: 'Q', icon: <BookOpen className="w-3.5 h-3.5" />, badge: completedQuestsCount || undefined },
+    { id: 'party', label: 'ปาร์ตี้ & ผู้เล่น', keyHint: '', icon: <Users className="w-3.5 h-3.5 text-emerald-300" />, badge: party?.members.length },
+    { id: 'guild', label: 'สมาคมกิลด์', keyHint: '', icon: <Shield className="w-3.5 h-3.5 text-amber-300" /> },
+    { id: 'storage', label: 'คลังเก็บของ', keyHint: '', icon: <Package className="w-3.5 h-3.5 text-amber-200" /> },
+    { id: 'gacha', label: 'ตู้กาชาปอง', keyHint: '', icon: <Sparkles className="w-3.5 h-3.5 text-amber-300" /> },
+    { id: 'premiumshop', label: 'ร้านเพชรพรีเมียม', keyHint: '', icon: <Store className="w-3.5 h-3.5 text-sky-300" /> },
+    { id: 'professions', label: 'การงาน 20 สาย', keyHint: 'P', icon: <Hammer className="w-3.5 h-3.5 text-emerald-300" /> },
+    { id: 'systems', label: 'ตีบวก/จุติ/คู่หู', keyHint: 'U', icon: <Sparkles className="w-3.5 h-3.5 text-fuchsia-300" /> },
+    { id: 'bosses', label: 'เรดาร์บอสโลก', keyHint: 'B', icon: <Skull className="w-3.5 h-3.5 text-red-400" />, badge: aliveWorldBossCount || undefined },
+    { id: 'worldmap', label: 'แผนที่ 257 แมพ', keyHint: 'G', icon: <Globe className="w-3.5 h-3.5 text-sky-300" /> },
+    { id: 'wiki', label: 'สารานุกรม Wiki', keyHint: 'K', icon: <Library className="w-3.5 h-3.5 text-sky-200" /> },
+    { id: 'settings', label: 'ตั้งค่า & GM', keyHint: '', icon: <Settings className="w-3.5 h-3.5 text-stone-200" /> },
   ];
 
   return (
-    <div className="fixed inset-0 pointer-events-none z-20 flex flex-col justify-between p-2 sm:p-3 pb-3.5">
+    <div className="fixed inset-0 pointer-events-none z-20 flex flex-col justify-between hud-safe-inset">
       {hpPct < 30 && hpPct > 0 && (
         <div
           className="fixed inset-0 pointer-events-none"
-          style={{ boxShadow: 'inset 0 0 90px rgba(220, 38, 38, 0.48)' }}
+          style={{ boxShadow: 'inset 0 0 80px rgba(220, 38, 38, 0.42)' }}
         />
       )}
 
-      {/* TOP ROW */}
+      {/* TOP ROW — Sleek Edge-Pinned Corners */}
       <div className="flex items-start justify-between gap-2">
-        {/* TOP-LEFT: Asura-style Avatar + Vitals + Party List */}
-        <div className="pointer-events-auto flex flex-col gap-1.5 max-w-[235px] sm:max-w-[345px]">
-          <div className="flex items-center gap-2 bg-[#121622]/92 border-2 border-[#a17b3e]/80 rounded-lg p-2 shadow-xl">
-            <div className="relative w-11 h-11 sm:w-12 sm:h-12 rounded-md overflow-hidden border border-amber-400/75 shrink-0 bg-[#0b0e15] flex items-center justify-center">
+        {/* TOP-LEFT: Compact Asura-Style Avatar + Vitals */}
+        <div className="pointer-events-auto flex flex-col gap-1 max-w-[230px] sm:max-w-[270px]">
+          <div className="flex items-center gap-1.5 bg-[#0d111a]/72 backdrop-blur-xs border border-[#a17b3e]/65 rounded-lg p-1 sm:p-1.5 shadow-lg">
+            {/* Compact Avatar with Level Pill */}
+            <button
+              type="button"
+              tabIndex={-1}
+              title="ข้อมูลตัวละคร [C]"
+              onClick={() => onToggleModal('status')}
+              className={`relative rounded-md overflow-hidden border border-amber-400/70 shrink-0 bg-[#0b0e15] flex items-center justify-center cursor-pointer ${
+                isShortLandscape ? 'w-9 h-9' : 'w-10 h-10 sm:w-11 sm:h-11'
+              }`}
+            >
               <CharacterPreviewCanvas
                 race={self.race}
                 classId={self.classId}
@@ -278,21 +314,25 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 rebirthCount={self.rebirthCount ?? 0}
                 buffActive={self.buffUntil > nowTick}
                 buffProfile={self.activeBuffProfile ?? null}
-                width={44}
-                height={44}
-                scale={0.76}
+                width={40}
+                height={40}
+                scale={0.72}
               />
-            </div>
+              <span className="absolute bottom-0 inset-x-0 bg-black/75 text-amber-300 font-mono-num text-[8px] font-bold leading-tight text-center">
+                Lv.{self.level}
+              </span>
+            </button>
 
-            <div className="min-w-[148px] sm:min-w-[210px] space-y-1">
-              <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs">
+            {/* Name + HP/MP Bars */}
+            <div className="min-w-[136px] sm:min-w-[168px] flex-1 space-y-0.5">
+              <div className="flex items-center justify-between gap-1 text-[10px] sm:text-[11px] leading-tight">
                 <div className="flex items-center gap-1 min-w-0">
                   {self.isGm && (
-                    <span className="px-1 rounded bg-violet-600 text-white text-[9px] font-bold shrink-0">GM</span>
+                    <span className="px-1 rounded bg-violet-600 text-white text-[8px] font-bold shrink-0">GM</span>
                   )}
                   {(self.rebirthCount ?? 0) > 0 && (
                     <span
-                      className={`px-1 rounded text-[9px] font-bold shrink-0 ${
+                      className={`px-1 rounded text-[8px] font-bold shrink-0 ${
                         (self.rebirthCount ?? 0) >= 6 ? 'bg-red-600 text-white' : 'bg-sky-500 text-stone-950'
                       }`}
                     >
@@ -301,148 +341,197 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   )}
                   <span className="font-bold text-amber-100 truncate">{self.name}</span>
                 </div>
-                <span className="font-mono-num font-bold text-amber-400 shrink-0">
-                  Lv.{self.level} {cls.name}
-                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <span className="text-[9px] text-amber-300/90 font-semibold truncate max-w-[62px]">
+                    {cls.name}
+                  </span>
+                  {isShortLandscape && !cleanHud && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label="ซ่อนหรือแสดงรายละเอียดตัวละคร"
+                      onClick={() => setDetailsExpanded((v) => !v)}
+                      className="w-4 h-4 rounded bg-stone-800/80 text-stone-300 flex items-center justify-center cursor-pointer"
+                    >
+                      {detailsExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {(self.title || guild?.name) && (
-                <div className="flex items-center gap-1.5 text-[10px] leading-none truncate">
-                  {guild?.name && <span className="text-sky-300 font-semibold">[{guild.name}]</span>}
-                  {self.title && <span className="text-amber-300/85 truncate">&lt;{self.title}&gt;</span>}
-                </div>
-              )}
-
-              {/* HP */}
-              <div className="relative h-3.5 bg-stone-950 rounded-sm overflow-hidden border border-stone-700/80">
-                <div className="absolute inset-y-0 left-0 bg-amber-300/65 transition-all duration-300" style={{ width: `${ghostHpPct}%` }} />
-                <div className="absolute inset-y-0 left-0 bg-gradient-to-r from-red-700 to-red-500 transition-all duration-100" style={{ width: `${hpPct}%` }} />
-                <div className="relative z-10 flex items-center justify-between px-1.5 text-[10px] font-mono-num font-bold text-white leading-[14px]">
+              {/* HP Bar (Asura vivid green -> crimson on low HP) */}
+              <div className="relative h-3 bg-stone-950/90 rounded-sm overflow-hidden border border-stone-700/75">
+                <div
+                  className="absolute inset-y-0 left-0 bg-amber-300/60 transition-all duration-300"
+                  style={{ width: `${ghostHpPct}%` }}
+                />
+                <div
+                  className={`absolute inset-y-0 left-0 transition-all duration-100 ${
+                    hpPct < 35
+                      ? 'bg-gradient-to-r from-red-700 to-rose-500'
+                      : 'bg-gradient-to-r from-emerald-600 to-green-500'
+                  }`}
+                  style={{ width: `${hpPct}%` }}
+                />
+                <div className="relative z-10 flex items-center justify-between px-1.5 text-[9px] font-mono-num font-bold text-white leading-[12px] drop-shadow">
                   <span>HP</span>
-                  <span>{Math.round(self.hp)}/{Math.round(self.maxHp)}</span>
+                  <span>
+                    {Math.round(self.hp)}/{Math.round(self.maxHp)}
+                  </span>
                 </div>
               </div>
 
-              {/* MP */}
-              <div className="relative h-3 bg-stone-950 rounded-sm overflow-hidden border border-stone-700/80">
-                <div className="absolute inset-y-0 left-0 bg-gradient-to-r from-blue-700 to-sky-500 transition-all duration-100" style={{ width: `${mpPct}%` }} />
-                <div className="relative z-10 flex items-center justify-between px-1.5 text-[10px] font-mono-num font-bold text-white leading-[12px]">
+              {/* MP Bar */}
+              <div className="relative h-2.5 bg-stone-950/90 rounded-sm overflow-hidden border border-stone-700/75">
+                <div
+                  className="absolute inset-y-0 left-0 bg-gradient-to-r from-blue-600 to-sky-400 transition-all duration-100"
+                  style={{ width: `${mpPct}%` }}
+                />
+                <div className="relative z-10 flex items-center justify-between px-1.5 text-[8.5px] font-mono-num font-bold text-white leading-[10px] drop-shadow">
                   <span>MP</span>
-                  <span>{Math.round(self.mp)}/{Math.round(self.maxMp)}</span>
+                  <span>
+                    {Math.round(self.mp)}/{Math.round(self.maxMp)}
+                  </span>
                 </div>
               </div>
 
-              {/* Currency, Element & Points */}
-              <div className="flex items-center justify-between gap-1 pt-0.5 text-[10px] font-mono-num">
-                <span className="text-amber-300 font-bold">{self.gold.toLocaleString()} G</span>
-                <span className="text-sky-300 font-bold flex items-center gap-0.5">
-                  <Gem className="w-2.5 h-2.5" />
-                  {(self.cashGems ?? 0).toLocaleString()}
-                </span>
-                {onSelectElement && (
-                  <select
-                    aria-label="เลือกธาตุอาวุธ"
-                    value={self.activeElement ?? 'ปกติ'}
-                    onChange={(e) => {
-                      e.currentTarget.blur();
-                      onSelectElement(e.target.value as WeaponElement);
-                    }}
-                    className="bg-[#0b0e15] border border-amber-700/60 rounded px-1 py-0.2 text-[9px] text-amber-200 cursor-pointer"
-                  >
-                    {ELEMENT_OPTIONS.map((el) => (
-                      <option key={el} value={el}>{el}</option>
-                    ))}
-                  </select>
-                )}
-                {(self.statPoints > 0 || (self.skillPoints ?? 0) > 0) && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => onToggleModal('status')}
-                    className="px-1.5 py-0.2 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-[9px] cursor-pointer"
-                  >
-                    +{self.statPoints + (self.skillPoints ?? 0)}
-                  </button>
-                )}
-              </div>
-
-              {self.buffUntil > nowTick && (
-                <div className="flex items-center justify-between gap-1 text-[10px] text-amber-200 bg-amber-950/50 border border-amber-500/40 rounded px-1.5 py-0.5">
-                  <span className="truncate font-semibold flex items-center gap-1">
-                    <Sparkles className="w-3 h-3 text-amber-300 shrink-0" />
-                    {getBuffProfileLabel(self.activeBuffProfile)}
+              {/* Compact Currency, Element & Points Row */}
+              {!cleanHud && showExpandedVitals && (
+                <div className="flex items-center justify-between gap-1 pt-0.5 text-[9.5px] font-mono-num">
+                  <span className="text-amber-300 font-bold truncate">{self.gold.toLocaleString()} G</span>
+                  <span className="text-sky-300 font-bold flex items-center gap-0.5 shrink-0">
+                    <Gem className="w-2.5 h-2.5" />
+                    {(self.cashGems ?? 0).toLocaleString()}
                   </span>
-                  <span className="font-mono-num text-amber-300 shrink-0">
-                    {Math.max(1, Math.ceil((self.buffUntil - nowTick) / 1000))}s
-                  </span>
+                  {onSelectElement && (
+                    <select
+                      aria-label="เลือกธาตุอาวุธ"
+                      value={self.activeElement ?? 'ปกติ'}
+                      onChange={(e) => {
+                        e.currentTarget.blur();
+                        onSelectElement(e.target.value as WeaponElement);
+                      }}
+                      className="bg-[#0b0e15]/90 border border-amber-700/55 rounded px-1 py-0 text-[9px] text-amber-200 cursor-pointer"
+                    >
+                      {ELEMENT_OPTIONS.map((el) => (
+                        <option key={el} value={el}>
+                          {el}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {(self.statPoints > 0 || (self.skillPoints ?? 0) > 0) && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => onToggleModal('status')}
+                      className="px-1 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-[8.5px] cursor-pointer shrink-0"
+                    >
+                      +{self.statPoints + (self.skillPoints ?? 0)}
+                    </button>
+                  )}
                 </div>
-              )}
-
-              {self.activePet && (
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  onClick={() => onToggleModal('systems')}
-                  className="w-full flex items-center justify-between gap-1 text-[10px] text-pink-200 border-t border-stone-800/80 pt-1 hover:text-pink-100 cursor-pointer text-left"
-                >
-                  <span className="truncate">
-                    คู่หู: {self.activePet.name} Lv.{self.activePet.level}
-                  </span>
-                  <span className="flex items-center gap-1 shrink-0">
-                    {(self.activePet.skills ?? []).slice(0, 3).map((sid) => (
-                      <AsuraSkillIcon key={sid} skillId={String(sid)} size={13} className="rounded border border-pink-400/50" />
-                    ))}
-                  </span>
-                </button>
               )}
             </div>
           </div>
 
-          {/* Party Members Strip */}
-          {party && party.members.length > 0 && (
-            <div className="bg-[#121622]/85 border border-emerald-600/50 rounded-md p-1.5 space-y-1">
-              <div className="flex items-center justify-between text-[10px] text-emerald-300 font-bold px-1">
-                <span>ปาร์ตี้ ({party.members.length}/5)</span>
-                <button type="button" onClick={() => onToggleModal('party')} className="text-stone-300 hover:text-white cursor-pointer">
+          {/* Compact Inline Chips: Buff, Pet, Guild/Title (hidden in cleanHud) */}
+          {!cleanHud && (self.buffUntil > nowTick || self.activePet || (self.statPoints > 0 && !showExpandedVitals)) && (
+            <div className="flex flex-wrap items-center gap-1">
+              {!showExpandedVitals && (self.statPoints > 0 || (self.skillPoints ?? 0) > 0) && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => onToggleModal('status')}
+                  className="px-1.5 py-0.5 rounded bg-amber-500 text-stone-950 font-bold text-[9px] shadow cursor-pointer"
+                >
+                  อัปแต้ม +{self.statPoints + (self.skillPoints ?? 0)}
+                </button>
+              )}
+              {self.buffUntil > nowTick && (
+                <div className="flex items-center gap-1 text-[9px] text-amber-200 bg-[#0d111a]/75 border border-amber-500/45 rounded px-1.5 py-0.5">
+                  <Sparkles className="w-2.5 h-2.5 text-amber-300 shrink-0" />
+                  <span className="truncate max-w-[96px]">{getBuffProfileLabel(self.activeBuffProfile)}</span>
+                  <span className="font-mono-num text-amber-300">
+                    {Math.max(1, Math.ceil((self.buffUntil - nowTick) / 1000))}s
+                  </span>
+                </div>
+              )}
+              {self.activePet && showExpandedVitals && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => onToggleModal('systems')}
+                  className="flex items-center gap-1 text-[9px] text-pink-200 bg-[#0d111a]/75 border border-pink-500/40 rounded px-1.5 py-0.5 hover:border-pink-400 cursor-pointer"
+                >
+                  <span className="truncate max-w-[90px]">
+                    {self.activePet.name} Lv.{self.activePet.level}
+                  </span>
+                  {(self.activePet.skills ?? []).slice(0, 2).map((sid) => (
+                    <AsuraSkillIcon key={sid} skillId={String(sid)} size={11} className="rounded" />
+                  ))}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Compact Collapsible Party Strip */}
+          {!cleanHud && party && party.members.length > 0 && (
+            <div className="bg-[#0d111a]/72 backdrop-blur-xs border border-emerald-600/45 rounded-md px-1.5 py-1 space-y-0.5 max-w-[190px]">
+              <div className="flex items-center justify-between text-[9.5px] text-emerald-300 font-bold">
+                <button
+                  type="button"
+                  onClick={() => setPartyCollapsed((c) => !c)}
+                  className="flex items-center gap-1 cursor-pointer"
+                >
+                  <Users className="w-3 h-3" />
+                  <span>ปาร์ตี้ ({party.members.length}/5)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleModal('party')}
+                  className="text-stone-300 hover:text-white cursor-pointer"
+                >
                   จัดการ
                 </button>
               </div>
-              {party.members
-                .filter((m) => m.id !== self.id)
-                .map((m) => {
-                  const mHpPct = Math.max(0, Math.min(100, (m.hp / Math.max(1, m.maxHp)) * 100));
-                  return (
-                    <div key={m.id} className="px-1 space-y-0.5 text-[10px]">
-                      <div className="flex justify-between text-stone-200">
-                        <span className="truncate">{m.name}</span>
-                        <span className="font-mono-num text-amber-300">Lv.{m.level}</span>
+              {!partyCollapsed &&
+                party.members
+                  .filter((m) => m.id !== self.id)
+                  .map((m) => {
+                    const mHpPct = Math.max(0, Math.min(100, (m.hp / Math.max(1, m.maxHp)) * 100));
+                    return (
+                      <div key={m.id} className="space-y-0.5 text-[9px]">
+                        <div className="flex justify-between text-stone-200">
+                          <span className="truncate max-w-[110px]">{m.name}</span>
+                          <span className="font-mono-num text-amber-300">Lv.{m.level}</span>
+                        </div>
+                        <div className="h-1 bg-stone-950 rounded-sm overflow-hidden">
+                          <div className="h-full bg-emerald-500" style={{ width: `${mHpPct}%` }} />
+                        </div>
                       </div>
-                      <div className="h-1.5 bg-stone-950 rounded-sm overflow-hidden">
-                        <div className="h-full bg-emerald-500" style={{ width: `${mHpPct}%` }} />
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
             </div>
           )}
         </div>
 
-        {/* TOP-CENTER: Target Monster / Boss OR Selected Player */}
-        <div className="pointer-events-auto flex flex-col items-center gap-1.5">
+        {/* TOP-CENTER: Slim Target Monster / Boss OR Selected Player */}
+        <div className="pointer-events-auto flex flex-col items-center gap-1 min-w-0">
           {selectedMonster && selectedMonster.alive && MONSTERS[selectedMonster.monsterId] && (() => {
             const mDef = MONSTERS[selectedMonster.monsterId];
             const pct = Math.max(0, Math.min(100, (selectedMonster.hp / Math.max(1, selectedMonster.maxHp)) * 100));
             const isBoss = Boolean(mDef.isBoss);
             return (
               <div
-                className={`flex items-center gap-2.5 rounded-lg px-3 py-1.5 shadow-xl border ${
+                className={`flex items-center gap-2 rounded-lg px-2.5 py-1 shadow-lg border backdrop-blur-xs ${
                   isBoss
-                    ? 'bg-gradient-to-r from-[#231018]/95 via-[#181524]/95 to-[#231018]/95 border-amber-500/85 min-w-[200px] sm:min-w-[300px]'
-                    : 'bg-[#141722]/92 border-red-700/75 min-w-[180px] sm:min-w-[240px]'
+                    ? 'bg-gradient-to-r from-[#231018]/88 via-[#181524]/88 to-[#231018]/88 border-amber-500/80 min-w-[175px] sm:min-w-[240px]'
+                    : 'bg-[#0d111a]/78 border-red-700/70 min-w-[155px] sm:min-w-[205px]'
                 }`}
               >
-                {mDef.wikiImgUrl && (
-                  <div className="hidden sm:flex w-9 h-9 rounded-md bg-[#0b0e15] border border-stone-700 items-center justify-center shrink-0 overflow-hidden">
+                {mDef.wikiImgUrl && !isShortLandscape && (
+                  <div className="hidden sm:flex w-7 h-7 rounded bg-[#0b0e15] border border-stone-700 items-center justify-center shrink-0 overflow-hidden">
                     <img
                       src={toProxiedMonsterUrl(mDef.wikiImgUrl) ?? mDef.wikiImgUrl}
                       alt={mDef.name}
@@ -451,15 +540,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     />
                   </div>
                 )}
-                <div className="flex-1 min-w-[140px]">
-                  <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs mb-0.5">
+                <div className="flex-1 min-w-[125px]">
+                  <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] mb-0.5 leading-tight">
                     <span className={`font-bold truncate ${isBoss ? 'text-amber-200' : 'text-amber-100'}`}>
                       {isBoss ? `[${mDef.rank ?? 'บอส'}] ` : ''}
                       {mDef.name}
                     </span>
                     <span className="font-mono-num text-stone-300 shrink-0">Lv.{mDef.level}</span>
                   </div>
-                  <div className="w-full h-2.5 bg-stone-950 rounded-sm overflow-hidden border border-stone-700">
+                  <div className="w-full h-2 bg-stone-950 rounded-sm overflow-hidden border border-stone-700">
                     <div
                       className={`h-full transition-all duration-100 ${
                         isBoss ? 'bg-gradient-to-r from-red-600 via-orange-500 to-amber-400' : 'bg-red-500'
@@ -467,8 +556,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       style={{ width: `${pct}%` }}
                     />
                   </div>
-                  <div className="flex items-center justify-between text-[10px] font-mono-num text-stone-300 mt-0.5">
-                    <span>{Math.round(selectedMonster.hp).toLocaleString()} / {Math.round(selectedMonster.maxHp).toLocaleString()}</span>
+                  <div className="flex items-center justify-between text-[9px] font-mono-num text-stone-300 mt-0.5 leading-none">
+                    <span>
+                      {Math.round(selectedMonster.hp).toLocaleString()}/{Math.round(selectedMonster.maxHp).toLocaleString()}
+                    </span>
                     <span className="text-sky-300">{mDef.element ?? 'ปกติ'}</span>
                   </div>
                 </div>
@@ -477,7 +568,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           })()}
 
           {selectedPeer && selectedPeer.id !== self.id && (
-            <div className="flex flex-wrap items-center gap-2 bg-[#141824]/95 border border-sky-500/75 rounded-lg px-3 py-2 text-xs shadow-xl">
+            <div className="flex flex-wrap items-center gap-1.5 bg-[#0d111a]/88 backdrop-blur-xs border border-sky-500/70 rounded-lg px-2.5 py-1.5 text-[11px] shadow-xl">
               <div>
                 <span className="font-bold text-sky-200">{selectedPeer.name}</span>{' '}
                 <span className="font-mono-num text-amber-300">Lv.{selectedPeer.level}</span>
@@ -485,25 +576,25 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <button
                 type="button"
                 onClick={() => onInviteParty(selectedPeer.id)}
-                className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-stone-950 font-bold text-[11px] cursor-pointer"
+                className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-stone-950 font-bold text-[10px] cursor-pointer"
               >
-                ชวนปาร์ตี้
+                ปาร์ตี้
               </button>
               {guild && guild.leaderName === self.name && !selectedPeer.guildId && (
                 <button
                   type="button"
                   onClick={() => onInviteGuild(selectedPeer.id)}
-                  className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold text-[11px] cursor-pointer"
+                  className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold text-[10px] cursor-pointer"
                 >
-                  ชวนกิลด์
+                  กิลด์
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => onRequestTrade(selectedPeer.id)}
-                className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-stone-950 font-bold text-[11px] cursor-pointer"
+                className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-stone-950 font-bold text-[10px] cursor-pointer"
               >
-                แลกเปลี่ยน
+                แลกของ
               </button>
               <button
                 type="button"
@@ -516,166 +607,213 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           )}
         </div>
 
-        {/* TOP-RIGHT: Minimap + Zoom + Quick Utility + Collapsible RPG Menu */}
+        {/* TOP-RIGHT: Side-by-Side Utility Strip + Compact Translucent Minimap */}
         <div className="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
-          {/* Mobile Map Pill */}
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={() => onToggleModal('worldmap')}
-            className="sm:hidden bg-[#121622]/92 border border-[#a17b3e]/75 rounded-md px-2.5 py-1 text-[11px] font-bold text-amber-200 max-w-[155px] truncate cursor-pointer"
-          >
-            {mapDef.name} ({tileX},{tileY})
-          </button>
-
-          {/* Desktop Minimap */}
-          <div className="hidden sm:block bg-[#121622]/92 border-2 border-[#a17b3e]/75 rounded-lg p-2 shadow-xl">
-            <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
-              <button
-                type="button"
-                onClick={() => onToggleModal('worldmap')}
-                className="font-semibold text-amber-200 hover:text-amber-100 truncate max-w-[105px] cursor-pointer text-left"
-              >
-                {mapDef.name}
-              </button>
-              <span className="font-mono-num text-[10px] text-stone-300">
-                ({tileX},{tileY}) · {onlineCount}
-              </span>
-            </div>
-            <div
-              role="button"
-              tabIndex={-1}
-              title="เปิดแผนที่โลก & 257 แมพ [G]"
-              onClick={() => onToggleModal('worldmap')}
-              className="relative bg-[#0b0e15] border border-stone-700 rounded overflow-hidden cursor-pointer"
-              style={{ width: mmW, height: mmH }}
-            >
-              <img
-                src={toProxiedMinimapUrl(self.mapId)}
-                alt={mapDef.name}
-                className="absolute inset-0 w-full h-full object-cover opacity-80 pointer-events-none"
-                onError={(e) => {
-                  e.currentTarget.style.display = 'none';
-                }}
-              />
-              {mapDef.portals.map((pt) => (
-                <div
-                  key={pt.id}
-                  className="absolute w-2 h-2 rounded-full bg-sky-400 -translate-x-1 -translate-y-1"
-                  style={{ left: toMiniX(pt.x), top: toMiniY(pt.y) }}
-                />
-              ))}
-              {NPCS.filter((n) => n.mapId === self.mapId).map((n) => (
-                <div
-                  key={n.id}
-                  className="absolute w-1.5 h-1.5 rounded-full bg-amber-300 -translate-x-0.5 -translate-y-0.5"
-                  style={{ left: toMiniX(n.x), top: toMiniY(n.y) }}
-                />
-              ))}
-              {monsters
-                .filter((m) => m.alive)
-                .map((m) => (
-                  <div
-                    key={m.uid}
-                    className={`absolute rounded-full -translate-x-0.5 -translate-y-0.5 ${
-                      MONSTERS[m.monsterId]?.isBoss ? 'w-2.5 h-2.5 bg-red-500' : 'w-1 h-1 bg-rose-400/80'
-                    }`}
-                    style={{ left: toMiniX(m.x), top: toMiniY(m.y) }}
-                  />
-                ))}
-              {players
-                .filter((p) => p.id !== self.id)
-                .map((p) => (
-                  <div
-                    key={p.id}
-                    className="absolute w-1.5 h-1.5 rounded-full bg-cyan-300 -translate-x-0.5 -translate-y-0.5"
-                    style={{ left: toMiniX(p.x), top: toMiniY(p.y) }}
-                  />
-                ))}
-              <div
-                className="absolute w-2.5 h-2.5 rounded-full bg-emerald-400 border border-white -translate-x-1 -translate-y-1"
-                style={{ left: toMiniX(self.x), top: toMiniY(self.y) }}
-              />
-            </div>
-
-            {/* Camera Zoom Row */}
-            <div className="flex items-center justify-between gap-1 mt-1.5 text-[10px]">
-              <button
-                type="button"
-                aria-label="ซูมออก"
-                onClick={() => onChangeZoom(Math.max(0.7, Number((settings.cameraZoom - 0.1).toFixed(2))))}
-                className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer"
-              >
-                <Minus className="w-3 h-3" />
-              </button>
-              <span className="font-mono-num text-stone-300">ซูม {settings.cameraZoom.toFixed(1)}x</span>
-              <button
-                type="button"
-                aria-label="ซูมเข้า"
-                onClick={() => onChangeZoom(Math.min(2.0, Number((settings.cameraZoom + 0.1).toFixed(2))))}
-                className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer"
-              >
-                <Plus className="w-3 h-3" />
-              </button>
-            </div>
-          </div>
-
-          {/* Primary Top-Right Action Strip */}
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              title="บันทึกตัวละครลงเซิร์ฟเวอร์"
-              onClick={onSaveCharacter}
-              className="h-8 sm:h-9 px-2 rounded-md bg-emerald-700/85 hover:bg-emerald-600 border border-emerald-400/60 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">เซฟ</span>
-            </button>
-            <button
-              type="button"
-              title="ร้านเพชร & กาชา"
-              onClick={() => onToggleModal('gacha')}
-              className="h-8 sm:h-9 px-2 rounded-md bg-amber-600/90 hover:bg-amber-500 border border-amber-300 text-stone-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">กาชา</span>
-            </button>
-            <button
-              type="button"
-              title="เสียง [M]"
-              onClick={onToggleMute}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-md bg-[#121622]/90 border border-[#a17b3e]/70 text-amber-100 hover:bg-stone-800 flex items-center justify-center cursor-pointer"
-            >
-              {muted ? <VolumeX className="w-4 h-4 text-stone-400" /> : <Volume2 className="w-4 h-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMenuOpen((o) => !o)}
-              className={`h-8 sm:h-9 px-2.5 rounded-md border flex items-center gap-1.5 text-xs font-bold cursor-pointer ${
-                menuOpen
-                  ? 'bg-amber-500 border-amber-200 text-stone-950'
-                  : 'bg-[#121622]/92 border-[#a17b3e]/80 text-amber-200 hover:bg-stone-800'
-              }`}
-            >
-              <LayoutGrid className="w-4 h-4" />
-              <span>เมนู</span>
-              {(hasJobOrSpiritAlert || completedQuestsCount > 0 || self.statPoints > 0 || (self.skillPoints ?? 0) > 0) && (
-                <span className="w-2 h-2 rounded-full bg-red-500" />
+          <div className="flex items-start gap-1.5">
+            {/* Compact Single-Row Utility Buttons */}
+            <div className="flex items-center gap-1">
+              {!cleanHud && (
+                <>
+                  <button
+                    type="button"
+                    title="บันทึกตัวละครลงเซิร์ฟเวอร์"
+                    onClick={onSaveCharacter}
+                    className="h-7 sm:h-8 px-1.5 sm:px-2 rounded-md bg-emerald-700/75 hover:bg-emerald-600 border border-emerald-400/50 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer backdrop-blur-xs"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span className="hidden lg:inline">เซฟ</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="ตู้กาชา & ร้านค้า"
+                    onClick={() => onToggleModal('gacha')}
+                    className="h-7 sm:h-8 px-1.5 sm:px-2 rounded-md bg-amber-600/80 hover:bg-amber-500 border border-amber-300/70 text-stone-950 text-[10px] font-bold flex items-center gap-1 cursor-pointer backdrop-blur-xs"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span className="hidden lg:inline">กาชา</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="เสียง [M]"
+                    onClick={onToggleMute}
+                    className="w-7 h-7 sm:w-8 sm:h-8 rounded-md bg-[#0d111a]/72 border border-[#a17b3e]/55 text-amber-100 hover:bg-stone-800/90 flex items-center justify-center cursor-pointer backdrop-blur-xs"
+                  >
+                    {muted ? <VolumeX className="w-3.5 h-3.5 text-stone-400" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  </button>
+                </>
               )}
-            </button>
-            <button
-              type="button"
-              aria-label="หยุดเกม [Esc]"
-              onClick={onPause}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-md bg-[#121622]/90 border border-[#a17b3e]/70 text-amber-100 hover:bg-stone-800 flex items-center justify-center cursor-pointer"
-            >
-              <Pause className="w-4 h-4" />
-            </button>
+
+              {/* Clean HUD Toggle (Hide/Show Extra Chrome) */}
+              <button
+                type="button"
+                title={cleanHud ? 'แสดง UI ปกติ [H]' : 'โหมดจอโล่ง ซ่อน UI [H]'}
+                onClick={onToggleCleanHud}
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-md border flex items-center justify-center cursor-pointer backdrop-blur-xs ${
+                  cleanHud
+                    ? 'bg-sky-500/85 border-sky-200 text-stone-950'
+                    : 'bg-[#0d111a]/72 border-[#a17b3e]/55 text-amber-100 hover:bg-stone-800/90'
+                }`}
+              >
+                {cleanHud ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+              </button>
+
+              {/* True Fullscreen + Landscape Lock Button */}
+              <button
+                type="button"
+                title={isFullscreen ? 'ออกจากเต็มจอ' : 'เล่นเต็มจอแนวนอน'}
+                onClick={onToggleFullscreen}
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-md border flex items-center justify-center cursor-pointer backdrop-blur-xs ${
+                  isFullscreen
+                    ? 'bg-amber-500/85 border-amber-200 text-stone-950'
+                    : 'bg-[#0d111a]/72 border-[#a17b3e]/55 text-amber-100 hover:bg-stone-800/90'
+                }`}
+              >
+                {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              </button>
+
+              {/* Main RPG Menu Button */}
+              <button
+                type="button"
+                onClick={() => setMenuOpen((o) => !o)}
+                className={`relative h-7 sm:h-8 px-2 rounded-md border flex items-center gap-1 text-[11px] font-bold cursor-pointer backdrop-blur-xs ${
+                  menuOpen
+                    ? 'bg-amber-500 border-amber-200 text-stone-950'
+                    : 'bg-[#0d111a]/78 border-[#a17b3e]/70 text-amber-200 hover:bg-stone-800/90'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">เมนู</span>
+                {hasAlerts && <span className="w-1.5 h-1.5 rounded-full bg-red-500" />}
+              </button>
+
+              {/* Pause Button */}
+              {!cleanHud && (
+                <button
+                  type="button"
+                  aria-label="หยุดเกม [Esc]"
+                  onClick={onPause}
+                  className="w-7 h-7 sm:w-8 sm:h-8 rounded-md bg-[#0d111a]/72 border border-[#a17b3e]/55 text-amber-100 hover:bg-stone-800/90 flex items-center justify-center cursor-pointer backdrop-blur-xs"
+                >
+                  <Pause className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Compact Translucent Minimap (Collapsible, Side-by-Side!) */}
+            {!cleanHud && (
+              <div className="bg-[#0d111a]/62 backdrop-blur-xs border border-[#a17b3e]/55 rounded-lg p-1 shadow-lg">
+                {/* Inline Zoom & Collapse Header */}
+                <div className="flex items-center justify-between gap-1 text-[9px] mb-0.5">
+                  <button
+                    type="button"
+                    aria-label="ซ่อนหรือแสดงแผนที่ย่อ"
+                    onClick={() => setMinimapCollapsed((c) => !c)}
+                    className="w-4 h-4 rounded bg-stone-800/80 hover:bg-stone-700 text-stone-200 flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    {minimapCollapsed ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
+                  </button>
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      aria-label="ซูมออก"
+                      onClick={() => onChangeZoom(Math.max(0.35, Number((settings.cameraZoom - 0.1).toFixed(2))))}
+                      className="w-4 h-4 rounded bg-stone-800/80 hover:bg-stone-700 text-stone-200 flex items-center justify-center cursor-pointer"
+                    >
+                      <Minus className="w-2.5 h-2.5" />
+                    </button>
+                    <span className="font-mono-num text-amber-200 px-0.5 font-semibold">
+                      x{settings.cameraZoom.toFixed(2).replace(/0$/, '')}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="ซูมเข้า"
+                      onClick={() => onChangeZoom(Math.min(2.0, Number((settings.cameraZoom + 0.1).toFixed(2))))}
+                      className="w-4 h-4 rounded bg-stone-800/80 hover:bg-stone-700 text-stone-200 flex items-center justify-center cursor-pointer"
+                    >
+                      <Plus className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {minimapCollapsed ? (
+                  <button
+                    type="button"
+                    onClick={() => onToggleModal('worldmap')}
+                    className="block max-w-[106px] truncate text-[9px] font-semibold text-amber-200 hover:text-amber-100 cursor-pointer px-0.5"
+                  >
+                    {mapDef.name} ({tileX},{tileY})
+                  </button>
+                ) : (
+                  <div
+                    role="button"
+                    tabIndex={-1}
+                    title={`${mapDef.name} — กดเพื่อเปิดแผนที่โลก [G]`}
+                    onClick={() => onToggleModal('worldmap')}
+                    className="relative bg-[#090c12]/80 border border-stone-700/70 rounded overflow-hidden cursor-pointer"
+                    style={{ width: mmW, height: mmH }}
+                  >
+                    <img
+                      src={toProxiedMinimapUrl(self.mapId)}
+                      alt={mapDef.name}
+                      className="absolute inset-0 w-full h-full object-cover opacity-80 pointer-events-none"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                    />
+                    {mapDef.portals.map((pt) => (
+                      <div
+                        key={pt.id}
+                        className="absolute w-1.5 h-1.5 rounded-full bg-sky-400 -translate-x-0.5 -translate-y-0.5"
+                        style={{ left: toMiniX(pt.x), top: toMiniY(pt.y) }}
+                      />
+                    ))}
+                    {NPCS.filter((n) => n.mapId === self.mapId).map((n) => (
+                      <div
+                        key={n.id}
+                        className="absolute w-1 h-1 rounded-full bg-amber-300 -translate-x-0.5 -translate-y-0.5"
+                        style={{ left: toMiniX(n.x), top: toMiniY(n.y) }}
+                      />
+                    ))}
+                    {monsters
+                      .filter((m) => m.alive)
+                      .map((m) => (
+                        <div
+                          key={m.uid}
+                          className={`absolute rounded-full -translate-x-0.5 -translate-y-0.5 ${
+                            MONSTERS[m.monsterId]?.isBoss ? 'w-2 h-2 bg-red-500' : 'w-1 h-1 bg-rose-400/80'
+                          }`}
+                          style={{ left: toMiniX(m.x), top: toMiniY(m.y) }}
+                        />
+                      ))}
+                    {players
+                      .filter((p) => p.id !== self.id)
+                      .map((p) => (
+                        <div
+                          key={p.id}
+                          className="absolute w-1.5 h-1.5 rounded-full bg-cyan-300 -translate-x-0.5 -translate-y-0.5"
+                          style={{ left: toMiniX(p.x), top: toMiniY(p.y) }}
+                        />
+                      ))}
+                    <div
+                      className="absolute w-2 h-2 rounded-full bg-emerald-400 border border-white -translate-x-1 -translate-y-1"
+                      style={{ left: toMiniX(self.x), top: toMiniY(self.y) }}
+                    />
+                    {/* Map name & coordinates overlay at bottom */}
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-1 py-0.5 flex items-center justify-between text-[8px] leading-none">
+                      <span className="text-amber-200 font-semibold truncate max-w-[56px]">{mapDef.name}</span>
+                      <span className="font-mono-num text-stone-200">
+                        {tileX},{tileY}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* Collapsible 4x4 RPG Menu Grid */}
+          {/* Collapsible 4x4 RPG Menu Grid (Landscape-scrollable!) */}
           {menuOpen && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-[#121622]/96 border-2 border-[#a17b3e]/80 rounded-lg p-2 shadow-2xl w-[260px] sm:w-[440px]">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 bg-[#0d111a]/94 backdrop-blur-sm border border-[#a17b3e]/80 rounded-lg p-1.5 shadow-2xl w-[248px] sm:w-[420px] max-h-[calc(100dvh-64px)] overflow-y-auto rpg-scroll">
               {menuItems.map((item) => (
                 <button
                   key={item.id}
@@ -684,19 +822,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     setMenuOpen(false);
                     onToggleModal(item.id);
                   }}
-                  className={`relative flex items-center gap-2 px-2 py-2 rounded border text-left text-[11px] font-semibold cursor-pointer transition-colors ${
+                  className={`relative flex items-center gap-1.5 px-2 py-1.5 rounded border text-left text-[10.5px] font-semibold cursor-pointer transition-colors ${
                     activeModal === item.id
                       ? 'bg-amber-600 border-amber-300 text-stone-950'
-                      : 'bg-[#0b0e15] hover:bg-stone-800 border-stone-700/80 text-stone-100'
+                      : 'bg-[#0b0e15]/90 hover:bg-stone-800 border-stone-700/75 text-stone-100'
                   }`}
                 >
                   {item.icon}
                   <span className="truncate">{item.label}</span>
                   {item.keyHint && (
-                    <span className="ml-auto text-[9px] font-mono-num text-stone-400">[{item.keyHint}]</span>
+                    <span className="ml-auto text-[8.5px] font-mono-num text-stone-400">[{item.keyHint}]</span>
                   )}
                   {item.badge !== undefined && (
-                    <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-amber-400 text-stone-950 text-[9px] font-bold flex items-center justify-center">
+                    <span className="absolute -top-1 -right-1 min-w-3.5 h-3.5 px-1 rounded-full bg-amber-400 text-stone-950 text-[8.5px] font-bold flex items-center justify-center">
                       {item.badge}
                     </span>
                   )}
@@ -707,133 +845,158 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       </div>
 
-      {/* BOTTOM ROW: Chat + Customizable 8-Slot Hotbar (Desktop) */}
-      <div className="flex items-end justify-between gap-2 sm:gap-4 mb-1.5">
-        {/* Multi-tab Chat Box */}
-        <div className="pointer-events-auto flex flex-col">
-          {isTouchLayout && !chatOpenOnMobile ? (
-            <button
-              type="button"
-              onClick={() => setChatOpenOnMobile(true)}
-              className="mb-36 px-2.5 py-1 rounded bg-[#121622]/85 border border-stone-700 text-[11px] text-amber-200 cursor-pointer"
-            >
-              แชท ({chatMessages.length})
-            </button>
-          ) : (
-            <div
-              className={`flex flex-col w-[260px] sm:w-[310px] bg-[#101420]/90 border border-[#8c6a36]/60 rounded-lg overflow-hidden shadow-xl ${
-                isTouchLayout ? 'mb-36' : ''
-              }`}
-            >
-              <div className="flex items-center justify-between px-1.5 py-1 bg-[#0b0e17] border-b border-stone-800 text-[10px]">
-                <div className="flex items-center gap-1">
-                  {(
-                    [
-                      ['world', 'โลก'],
-                      ['map', 'แมพ'],
-                      ['party', 'ปาร์ตี้'],
-                      ['guild', 'กิลด์'],
-                    ] as const
-                  ).map(([ch, label]) => (
-                    <button
-                      key={ch}
-                      type="button"
-                      onClick={() => setChatChannel(ch)}
-                      className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
-                        chatChannel === ch ? 'bg-amber-600 text-stone-950' : 'text-stone-400 hover:text-stone-200'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                {isTouchLayout && (
+      {/* BOTTOM ROW — Unobtrusive Collapsible Chat + Compact Hotbar */}
+      <div className="relative flex items-end justify-center sm:justify-between gap-2 mb-1">
+        {/* Bottom-Left / Bottom-Center Sleek Collapsible Chat */}
+        {!cleanHud && (
+          <div
+            className={`pointer-events-auto flex flex-col ${
+              isTouchLayout ? 'mx-auto items-center' : 'items-start'
+            }`}
+          >
+            {!chatExpanded ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setChatExpanded(true);
+                  setTimeout(() => chatInputRef.current?.focus(), 40);
+                }}
+                className={`flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-[#0d111a]/65 hover:bg-[#0d111a]/82 backdrop-blur-xs border border-[#8c6a36]/45 text-[10.5px] text-stone-200 shadow cursor-pointer ${
+                  isTouchLayout ? 'max-w-[220px] sm:max-w-[290px]' : 'w-[250px] sm:w-[290px]'
+                }`}
+              >
+                <MessageSquare className="w-3 h-3 text-amber-300 shrink-0" />
+                <span className="truncate flex-1 text-left">
+                  {latestChat
+                    ? latestChat.channel === 'system'
+                      ? latestChat.text
+                      : `${latestChat.sender}: ${latestChat.text}`
+                    : 'แตะเพื่อเปิดแชท...'}
+                </span>
+                <ChevronUp className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              </button>
+            ) : (
+              <div
+                className={`flex flex-col bg-[#0d111a]/88 backdrop-blur-sm border border-[#8c6a36]/65 rounded-lg overflow-hidden shadow-2xl ${
+                  isTouchLayout ? 'w-[270px] sm:w-[320px] mb-1' : 'w-[280px] sm:w-[320px]'
+                }`}
+              >
+                <div className="flex items-center justify-between px-1.5 py-1 bg-[#090c14]/90 border-b border-stone-800 text-[10px]">
+                  <div className="flex items-center gap-0.5">
+                    {(
+                      [
+                        ['world', 'โลก'],
+                        ['map', 'แมพ'],
+                        ['party', 'ปาร์ตี้'],
+                        ['guild', 'กิลด์'],
+                      ] as const
+                    ).map(([ch, label]) => (
+                      <button
+                        key={ch}
+                        type="button"
+                        onClick={() => setChatChannel(ch)}
+                        className={`px-1.5 py-0.5 rounded font-bold cursor-pointer ${
+                          chatChannel === ch ? 'bg-amber-600 text-stone-950' : 'text-stone-400 hover:text-stone-200'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setChatOpenOnMobile(false)}
-                    className="text-stone-400 hover:text-white px-1 cursor-pointer"
+                    onClick={() => setChatExpanded(false)}
+                    className="flex items-center gap-0.5 text-stone-300 hover:text-white px-1 cursor-pointer"
                   >
-                    ซ่อน
+                    <span>ย่อ</span>
+                    <ChevronDown className="w-3 h-3" />
                   </button>
-                )}
+                </div>
+                <div
+                  ref={chatLogRef}
+                  className={`${
+                    isShortLandscape ? 'h-[66px]' : 'h-[92px]'
+                  } overflow-y-auto px-2 py-1 space-y-0.5 text-[10.5px] rpg-scroll`}
+                >
+                  {chatMessages.map((msg) => (
+                    <div key={msg.id} className="leading-snug break-words">
+                      {msg.channel === 'system' ? (
+                        <span className="text-amber-300">{msg.text}</span>
+                      ) : (
+                        <>
+                          <span
+                            className={`font-semibold ${
+                              msg.channel === 'party'
+                                ? 'text-emerald-300'
+                                : msg.channel === 'guild'
+                                  ? 'text-amber-300'
+                                  : msg.channel === 'map'
+                                    ? 'text-teal-300'
+                                    : 'text-sky-300'
+                            }`}
+                          >
+                            [
+                            {msg.channel === 'world'
+                              ? 'โลก'
+                              : msg.channel === 'map'
+                                ? 'แมพ'
+                                : msg.channel === 'party'
+                                  ? 'ปาร์ตี้'
+                                  : 'กิลด์'}
+                            ] {msg.sender}:{' '}
+                          </span>
+                          <span className="text-stone-100">{msg.text}</span>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <form onSubmit={handleChatSubmit} className="flex items-center border-t border-stone-800 bg-[#090c14]/90">
+                  <input
+                    ref={chatInputRef}
+                    type="text"
+                    value={chatText}
+                    onChange={(e) => setChatText(e.target.value)}
+                    placeholder="พิมพ์แชท หรือ /gm heal ... (Enter)"
+                    className="flex-1 bg-transparent px-2 py-1 text-[11px] text-stone-100 focus:outline-none"
+                  />
+                </form>
               </div>
-              <div ref={chatLogRef} className="h-[88px] overflow-y-auto px-2.5 py-1.5 space-y-1 text-[11px] rpg-scroll">
-                {chatMessages.map((msg) => (
-                  <div key={msg.id} className="leading-snug break-words">
-                    {msg.channel === 'system' ? (
-                      <span className="text-amber-300">{msg.text}</span>
-                    ) : (
-                      <>
-                        <span
-                          className={`font-semibold ${
-                            msg.channel === 'party'
-                              ? 'text-emerald-300'
-                              : msg.channel === 'guild'
-                                ? 'text-amber-300'
-                                : msg.channel === 'map'
-                                  ? 'text-teal-300'
-                                  : 'text-sky-300'
-                          }`}
-                        >
-                          [
-                          {msg.channel === 'world'
-                            ? 'โลก'
-                            : msg.channel === 'map'
-                              ? 'แมพ'
-                              : msg.channel === 'party'
-                                ? 'ปาร์ตี้'
-                                : 'กิลด์'}
-                          ] {msg.sender}:{' '}
-                        </span>
-                        <span className="text-stone-100">{msg.text}</span>
-                      </>
-                    )}
-                  </div>
-                ))}
-              </div>
-              <form onSubmit={handleChatSubmit} className="flex items-center border-t border-stone-800 bg-[#0b0e17]">
-                <input
-                  ref={chatInputRef}
-                  type="text"
-                  value={chatText}
-                  onChange={(e) => setChatText(e.target.value)}
-                  placeholder="พิมพ์แชท หรือ /gm heal ... (Enter)"
-                  className="flex-1 bg-transparent px-2.5 py-1.5 text-xs text-stone-100 focus:outline-none"
-                />
-              </form>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
-        {/* Desktop Hotbar (hidden when touch controls active) */}
+        {/* Desktop Compact Translucent Hotbar (hidden when touch controls active) */}
         {!isTouchLayout && (
-          <div className="pointer-events-auto mx-auto md:mx-0 flex flex-col items-center gap-1.5">
+          <div className="pointer-events-auto mx-auto flex flex-col items-center gap-1">
             {interactLabel && (
               <button
                 type="button"
                 tabIndex={-1}
                 onClick={onInteractOrPickup}
-                className="px-4 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs shadow-lg cursor-pointer"
+                className="px-3.5 py-1 rounded-md bg-amber-500/95 hover:bg-amber-400 text-stone-950 font-bold text-[11px] shadow-lg cursor-pointer"
               >
                 {interactLabel}
               </button>
             )}
 
-            <div className="flex items-center gap-1 bg-[#121622]/94 border-2 border-[#a17b3e]/80 rounded-lg p-1.5 shadow-2xl">
+            <div className="flex items-center gap-1 bg-[#0d111a]/74 backdrop-blur-xs border border-[#a17b3e]/65 rounded-lg p-1 shadow-xl">
               {onToggleAutoHunt && (
                 <button
                   type="button"
                   tabIndex={-1}
-                  title="บอทล่ามอนสเตอร์อัตโนมัติ"
+                  title="บอทล่ามอนสเตอร์อัตโนมัติ [Z]"
                   onClick={onToggleAutoHunt}
-                  className={`relative w-11 h-11 rounded-md border flex flex-col items-center justify-center cursor-pointer ${
+                  className={`relative ${
+                    isShortLandscape ? 'w-9 h-9' : 'w-10 h-10'
+                  } rounded-md border flex flex-col items-center justify-center cursor-pointer ${
                     autoHunt
                       ? 'bg-emerald-500 border-emerald-200 text-stone-950 animate-pulse'
-                      : 'bg-stone-900 hover:bg-stone-800 border-stone-600 text-emerald-300'
+                      : 'bg-stone-900/85 hover:bg-stone-800 border-stone-600/80 text-emerald-300'
                   }`}
                 >
                   <Swords className="w-3.5 h-3.5" />
-                  <span className="text-[8px] font-bold">{autoHunt ? 'บอท ON' : 'ออโต้'}</span>
+                  <span className="text-[7.5px] font-bold leading-none mt-0.5">{autoHunt ? 'ON' : 'ออโต้'}</span>
                 </button>
               )}
 
@@ -842,10 +1005,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 tabIndex={-1}
                 title="โจมตีปกติ"
                 onClick={onBasicAttack}
-                className="relative w-11 h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-stone-600 flex flex-col items-center justify-center cursor-pointer"
+                className={`relative ${
+                  isShortLandscape ? 'w-9 h-9' : 'w-10 h-10'
+                } rounded-md bg-stone-900/85 hover:bg-stone-800 border border-stone-600/80 flex flex-col items-center justify-center cursor-pointer`}
               >
-                <span className="text-[10px] font-bold text-amber-200">โจมตี</span>
-                <span className="text-[8px] font-mono-num text-stone-400">
+                <span className="text-[9.5px] font-bold text-amber-200 leading-tight">โจมตี</span>
+                <span className="text-[7.5px] font-mono-num text-stone-400 leading-none">
                   [{settings.keybinds.attack.replace('Space', 'SPC').replace('Key', '')}]
                 </span>
               </button>
@@ -854,6 +1019,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 const keyLabel = (settings.keybinds.slots[idx] ?? `Digit${idx + 1}`)
                   .replace('Digit', '')
                   .replace('Key', '');
+                const slotBox = isShortLandscape ? 'w-9 h-9' : 'w-10 h-10';
 
                 if (!entry) {
                   return (
@@ -861,9 +1027,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       key={idx}
                       type="button"
                       onClick={() => onToggleModal('status')}
-                      className="relative w-11 h-11 rounded-md bg-stone-950/80 border border-stone-800 flex items-center justify-center text-[10px] text-stone-600 cursor-pointer"
+                      className={`relative ${slotBox} rounded-md bg-stone-950/65 border border-stone-800/80 flex items-center justify-center text-[9px] text-stone-600 cursor-pointer`}
                     >
-                      <span className="absolute top-0.5 left-1 text-[8px] font-mono-num text-stone-500">{keyLabel}</span>
+                      <span className="absolute top-0.5 left-1 text-[7.5px] font-mono-num text-stone-500">{keyLabel}</span>
                       ว่าง
                     </button>
                   );
@@ -883,23 +1049,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       tabIndex={-1}
                       title={`${sk.name} Lv.${skLv} (MP ${eff.mpCost})`}
                       onClick={() => onTriggerHotbarSlot(idx)}
-                      className={`relative w-11 h-11 rounded-md border flex flex-col items-center justify-center overflow-hidden cursor-pointer ${
+                      className={`relative ${slotBox} rounded-md border flex flex-col items-center justify-center overflow-hidden cursor-pointer ${
                         notEnoughMp
-                          ? 'bg-stone-900/70 border-stone-700 opacity-65'
-                          : 'bg-stone-900 hover:bg-stone-800 border-amber-700/80'
+                          ? 'bg-stone-900/65 border-stone-700 opacity-65'
+                          : 'bg-stone-900/85 hover:bg-stone-800 border-amber-700/75'
                       }`}
                     >
-                      <AsuraSkillIcon skillId={sk.id} size={20} alt={sk.name} />
-                      <span className="text-[8px] font-semibold text-stone-100 truncate max-w-[40px] leading-tight">
+                      <AsuraSkillIcon skillId={sk.id} size={18} alt={sk.name} />
+                      <span className="text-[7.5px] font-semibold text-stone-100 truncate max-w-[36px] leading-tight">
                         {sk.name}
                       </span>
-                      <span className="text-[7px] font-mono-num text-sky-300 leading-none">{eff.mpCost}</span>
-                      <span className="absolute top-0.5 left-0.5 text-[8px] font-mono-num font-bold text-amber-300">{keyLabel}</span>
+                      <span className="absolute top-0.5 left-0.5 text-[7.5px] font-mono-num font-bold text-amber-300">
+                        {keyLabel}
+                      </span>
                       {skLv > 1 && (
-                        <span className="absolute top-0.5 right-0.5 text-[7px] font-mono-num text-emerald-300">L{skLv}</span>
+                        <span className="absolute top-0.5 right-0.5 text-[6.5px] font-mono-num text-emerald-300">
+                          L{skLv}
+                        </span>
                       )}
                       {cdRem > 0 && (
-                        <div className="absolute inset-0 bg-stone-950/80 flex items-center justify-center text-[11px] font-mono-num font-bold text-amber-300">
+                        <div className="absolute inset-0 bg-stone-950/80 flex items-center justify-center text-[10px] font-mono-num font-bold text-amber-300">
                           {(cdRem / 1000).toFixed(1)}
                         </div>
                       )}
@@ -919,11 +1088,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     tabIndex={-1}
                     title={def?.name ?? entry.refId}
                     onClick={() => onTriggerHotbarSlot(idx)}
-                    className="relative w-11 h-11 rounded-md bg-stone-900 hover:bg-stone-800 border border-sky-700/70 flex flex-col items-center justify-center gap-0.5 cursor-pointer"
+                    className={`relative ${slotBox} rounded-md bg-stone-900/85 hover:bg-stone-800 border border-sky-700/65 flex flex-col items-center justify-center gap-0.5 cursor-pointer`}
                   >
-                    <AsuraItemIcon itemId={entry.refId} wikiId={def?.wikiId} size={20} alt={def?.name ?? entry.refId} />
-                    <span className="text-[9px] font-mono-num font-bold text-stone-100 leading-none">x{qty}</span>
-                    <span className="absolute top-0.5 left-0.5 text-[8px] font-mono-num font-bold text-amber-300">{keyLabel}</span>
+                    <AsuraItemIcon itemId={entry.refId} wikiId={def?.wikiId} size={18} alt={def?.name ?? entry.refId} />
+                    <span className="text-[8.5px] font-mono-num font-bold text-stone-100 leading-none">x{qty}</span>
+                    <span className="absolute top-0.5 left-0.5 text-[7.5px] font-mono-num font-bold text-amber-300">
+                      {keyLabel}
+                    </span>
                   </button>
                 );
               })}
@@ -931,17 +1102,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         )}
 
-        <div className="hidden md:block w-[110px]" />
+        {!isTouchLayout && !cleanHud && (
+          <div className="hidden lg:flex items-center text-[9.5px] font-mono-num text-stone-400/80 bg-[#0d111a]/55 px-2 py-1 rounded border border-stone-800/60">
+            ออนไลน์ {onlineCount}
+          </div>
+        )}
       </div>
 
-      {/* FULL-WIDTH CLASSIC MMORPG BOTTOM EXP BAR */}
-      <div className="fixed inset-x-0 bottom-0 h-3 bg-stone-950/95 border-t border-[#8c6a36]/70 pointer-events-none z-20">
+      {/* ULTRA-SLIM BOTTOM EXP BAR */}
+      <div className="fixed inset-x-0 bottom-0 h-2.5 bg-stone-950/85 border-t border-[#8c6a36]/55 pointer-events-none z-20">
         <div
           className="h-full bg-gradient-to-r from-amber-600 via-yellow-400 to-amber-300 transition-all duration-200"
           style={{ width: `${expPct}%` }}
         />
-        <div className="absolute inset-0 flex items-center justify-center text-[9px] font-mono-num font-bold text-white drop-shadow">
-          EXP {self.exp.toLocaleString()} / {self.expToNext.toLocaleString()} ({expPct.toFixed(1)}%)
+        <div className="absolute inset-0 flex items-center justify-center text-[8px] font-mono-num font-bold text-white drop-shadow leading-none">
+          EXP {expPct.toFixed(1)}% ({self.exp.toLocaleString()} / {self.expToNext.toLocaleString()})
         </div>
       </div>
     </div>

@@ -3112,13 +3112,32 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       if (!portal) return;
       if (Math.hypot(player.x - portal.x, player.y - portal.y) > portal.radius + 70) return;
 
+      const destMap = MAPS[portal.targetMap];
+      if (!destMap) return;
       player.mapId = portal.targetMap;
       activateServerMapCollision(portal.targetMap);
-      const pos = resolveMapPosition(portal.targetMap, portal.targetX, portal.targetY, 18);
+      let pos = resolveMapPosition(portal.targetMap, portal.targetX, portal.targetY, 18);
+      const tooClosePortal = destMap.portals.find(
+        (dp) => Math.hypot(pos.x - dp.x, pos.y - dp.y) < dp.radius * 0.95,
+      );
+      if (tooClosePortal) {
+        const dx = destMap.width / 2 - tooClosePortal.x;
+        const dy = destMap.height / 2 - tooClosePortal.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const nudged = resolveMapPosition(
+          portal.targetMap,
+          Math.round(tooClosePortal.x + (dx / len) * (tooClosePortal.radius + 76)),
+          Math.round(tooClosePortal.y + (dy / len) * (tooClosePortal.radius + 76)),
+          18,
+        );
+        if (Math.hypot(nudged.x - tooClosePortal.x, nudged.y - tooClosePortal.y) > Math.hypot(pos.x - tooClosePortal.x, pos.y - tooClosePortal.y)) {
+          pos = nudged;
+        }
+      }
       player.x = pos.x;
       player.y = pos.y;
       player.isMoving = false;
-      sendTo(ws, { type: 'notice', text: `เดินทางเข้าสู่ ${MAPS[portal.targetMap].name}`, tone: 'info' });
+      sendTo(ws, { type: 'notice', text: `เดินทางเข้าสู่ ${destMap.name}`, tone: 'info' });
       break;
     }
 

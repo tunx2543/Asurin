@@ -780,8 +780,8 @@ export const SocialAndShopModals: React.FC<SocialAndShopModalsProps> = ({
                   </div>
                   <input
                     type="range"
-                    min={1.0}
-                    max={2.4}
+                    min={0.35}
+                    max={2.0}
                     step={0.05}
                     value={settings.cameraZoom}
                     onChange={(e) => onUpdateSettings({ cameraZoom: Number(e.target.value) })}

@@ -581,7 +581,7 @@ export interface KeybindConfig {
 }
 
 export interface ClientSettings {
-  cameraZoom: number; // 0.7 .. 1.6
+  cameraZoom: number; // 0.35 .. 2.0
   hudScale: number; // 0.85 .. 1.15
   showTouchControls: 'auto' | 'on' | 'off';
   graphicsQuality: 'high' | 'medium';

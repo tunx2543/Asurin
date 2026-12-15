@@ -26,6 +26,7 @@ import {
 } from '../shared/asuraAssetsCatalog';
 import { MAPS, WORLD_BRIDGE_LINKS } from '../shared/gameData';
 import type { MapId, PlayerState } from '../shared/types';
+import { CORE_WIKI_ALIAS } from '../shared/worldBuilder';
 import {
   getPlayableMapForWikiMap,
   WIKI_MAP_DIRECTORY,
@@ -136,6 +137,41 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
     for (const c of WORLD_MAP_CELLS) m.set(`${c.x},${c.y}`, c);
     return m;
   }, []);
+
+  const currentWorldSlug = CORE_WIKI_ALIAS[self.mapId] ?? self.mapId;
+
+  // Extra direct portal edges between World Map cells not already drawn as same-zone cardinal grid bars or WORLD_MAP_ROUTES
+  const extraPortalLinks = useMemo(() => {
+    const routeKeys = new Set<string>();
+    const cellById = new Map(WORLD_MAP_CELLS.map((c) => [c.id, c]));
+    for (const r of WORLD_MAP_ROUTES) {
+      const a = cellById.get(r.from);
+      const b = cellById.get(r.to);
+      if (!a || !b) continue;
+      const k = a.slug < b.slug ? `${a.slug}|${b.slug}` : `${b.slug}|${a.slug}`;
+      routeKeys.add(k);
+    }
+    const seen = new Set<string>();
+    const links: Array<{ a: WorldMapCell; b: WorldMapCell }> = [];
+    for (const c of WORLD_MAP_CELLS) {
+      const mDef = MAPS[c.slug];
+      if (!mDef) continue;
+      for (const pt of mDef.portals) {
+        const targetSlug = CORE_WIKI_ALIAS[pt.targetMap] ?? pt.targetMap;
+        if (targetSlug === c.slug) continue;
+        const nb = cellBySlug.get(targetSlug);
+        if (!nb) continue;
+        const k = c.slug < nb.slug ? `${c.slug}|${nb.slug}` : `${nb.slug}|${c.slug}`;
+        if (seen.has(k) || routeKeys.has(k)) continue;
+        const isSameZoneCardinal =
+          nb.zone === c.zone && Math.abs(nb.x - c.x) + Math.abs(nb.y - c.y) === 1;
+        if (isSameZoneCardinal) continue;
+        seen.add(k);
+        links.push({ a: c, b: nb });
+      }
+    }
+    return links;
+  }, [cellBySlug]);
 
   const matchedSearchCellIds = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -317,6 +353,21 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
           }
         }
 
+        // Extra direct portal links (diagonal town exits, cross-zone doors, etc.)
+        if (extraPortalLinks.length > 0) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(45, 212, 191, 0.32)';
+          ctx.lineWidth = Math.max(1.5, t * 0.42);
+          for (const lk of extraPortalLinks) {
+            if (zoneFilter !== 0 && lk.a.zone !== zoneFilter && lk.b.zone !== zoneFilter) continue;
+            ctx.beginPath();
+            ctx.moveTo(ox + (lk.a.x + 0.5) * s, oy + (lk.a.y + 0.5) * s);
+            ctx.lineTo(ox + (lk.b.x + 0.5) * s, oy + (lk.b.y + 0.5) * s);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
         // Auto-bridged island links (dashed gold lines)
         if (zoneFilter === 0 && WORLD_BRIDGE_LINKS.length > 0) {
           const cellMap = new Map(WORLD_MAP_CELLS.map((c) => [c.id, c]));
@@ -419,18 +470,49 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
         ctx.restore();
       }
 
-      // 6. Highlight player's current playable region & selected/hovered cell
+      // 6. Highlight player's current playable region, active walkable portal neighbors, & selected/hovered cell
+      const focusSlug = selectedSlug ?? currentWorldSlug;
+      const focusCell = focusSlug ? cellBySlug.get(focusSlug) : undefined;
+      const focusMapDef = focusSlug ? MAPS[focusSlug] : undefined;
+      const focusNeighborSlugs = new Set<string>();
+      if (focusCell && focusMapDef && showRoutes) {
+        ctx.save();
+        ctx.strokeStyle = selectedSlug ? 'rgba(34, 211, 238, 0.92)' : 'rgba(52, 211, 153, 0.85)';
+        ctx.lineWidth = Math.max(2, (s * 4) / 64);
+        for (const pt of focusMapDef.portals) {
+          const tSlug = CORE_WIKI_ALIAS[pt.targetMap] ?? pt.targetMap;
+          if (tSlug === focusCell.slug) continue;
+          const nb = cellBySlug.get(tSlug);
+          if (!nb) continue;
+          if (zoneFilter !== 0 && nb.zone !== zoneFilter) continue;
+          if (focusNeighborSlugs.has(tSlug)) continue;
+          focusNeighborSlugs.add(tSlug);
+          ctx.beginPath();
+          ctx.moveTo(ox + (focusCell.x + 0.5) * s, oy + (focusCell.y + 0.5) * s);
+          ctx.lineTo(ox + (nb.x + 0.5) * s, oy + (nb.y + 0.5) * s);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
       for (const c of WORLD_MAP_CELLS) {
         if (!isVisible(c)) continue;
         const x0 = ox + c.x * s;
         const y0 = oy + c.y * s;
         const isCurrentHere =
           c.slug === self.mapId ||
+          c.slug === currentWorldSlug ||
           (!MAPS[self.mapId] && getPlayableMapForWikiMap(c.slug, c.zone, c.levelMin, c.saveZone) === self.mapId);
         if (isCurrentHere) {
           ctx.save();
-          ctx.strokeStyle = 'rgba(52, 211, 153, 0.9)';
-          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = 'rgba(52, 211, 153, 0.98)';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(x0 + 1, y0 + 1, s - 2, s - 2);
+          ctx.restore();
+        } else if (focusNeighborSlugs.has(c.slug)) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(34, 211, 238, 0.72)';
+          ctx.lineWidth = 2;
           ctx.strokeRect(x0 + 1, y0 + 1, s - 2, s - 2);
           ctx.restore();
         }
@@ -458,6 +540,9 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, [
+    cellBySlug,
+    currentWorldSlug,
+    extraPortalLinks,
     hoveredCell,
     matchedSearchCellIds,
     renderTick,
@@ -998,18 +1083,41 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                       className="w-full h-auto block object-contain"
                     />
                     {showFullMapImg &&
+                      showNpcPins &&
                       detail?.pins
-                        .filter((p) => (p.kind === 'npc' ? showNpcPins : showPorPins))
+                        .filter((p) => p.kind === 'npc')
                         .map((pin, idx) => (
                           <div
-                            key={`${pin.kind}_${idx}`}
+                            key={`npc_${idx}`}
                             title={pin.label}
-                            className={`absolute w-2.5 h-2.5 rounded-full -translate-x-1/2 -translate-y-1/2 border border-white shadow ${
-                              pin.kind === 'npc' ? 'bg-amber-400' : 'bg-cyan-400'
-                            }`}
+                            className="absolute w-2.5 h-2.5 rounded-full -translate-x-1/2 -translate-y-1/2 border border-white shadow bg-amber-400"
                             style={{ left: `${pin.leftPct}%`, top: `${pin.topPct}%` }}
                           />
                         ))}
+                    {showFullMapImg &&
+                      showPorPins &&
+                      (targetPlayableMap && targetPlayableMap.portals.length > 0
+                        ? targetPlayableMap.portals.map((pt) => (
+                            <div
+                              key={pt.id}
+                              title={pt.label}
+                              className="absolute w-3 h-3 rounded-full -translate-x-1/2 -translate-y-1/2 border border-white shadow-[0_0_6px_rgba(34,211,238,0.95)] bg-cyan-400"
+                              style={{
+                                left: `${Math.max(2, Math.min(98, (pt.x / targetPlayableMap.width) * 100))}%`,
+                                top: `${Math.max(2, Math.min(98, (pt.y / targetPlayableMap.height) * 100))}%`,
+                              }}
+                            />
+                          ))
+                        : detail?.pins
+                            .filter((p) => p.kind === 'por')
+                            .map((pin, idx) => (
+                              <div
+                                key={`por_${idx}`}
+                                title={pin.label}
+                                className="absolute w-2.5 h-2.5 rounded-full -translate-x-1/2 -translate-y-1/2 border border-white shadow bg-cyan-400"
+                                style={{ left: `${pin.leftPct}%`, top: `${pin.topPct}%` }}
+                              />
+                            )))}
                   </div>
                 </div>
 

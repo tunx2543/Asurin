@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Sparkles, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Maximize2, Minimize2, Sparkles, Trash2 } from 'lucide-react';
 import { HAIR_COLORS, HAIR_STYLE_MAX } from '../shared/fashionData';
 import { CLASSES, JOBS, JOB_ORDER, MAPS } from '../shared/gameData';
 import { createDefaultFashion } from '../shared/rules';
@@ -10,6 +10,8 @@ interface TitleScreenProps {
   serverCharacters: SavedCharacterSummary[];
   loadingServerChars: boolean;
   savedPlayer: Partial<PlayerState> | null;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
   onStartNew: (
     name: string,
     classId: JobId,
@@ -53,6 +55,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   serverCharacters,
   loadingServerChars,
   savedPlayer,
+  isFullscreen = false,
+  onToggleFullscreen,
   onStartNew,
   onContinueServerChar,
   onDeleteServerChar,
@@ -146,6 +150,17 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             'linear-gradient(95deg, rgba(10,13,22,0.95) 0%, rgba(12,16,28,0.88) 50%, rgba(12,16,28,0.34) 82%, rgba(10,13,22,0.52) 100%)',
         }}
       />
+
+      {onToggleFullscreen && (
+        <button
+          type="button"
+          onClick={onToggleFullscreen}
+          className="fixed top-3 right-3 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0d111a]/82 hover:bg-stone-800/90 border border-amber-500/65 text-amber-200 text-xs font-semibold shadow-lg backdrop-blur-xs cursor-pointer"
+        >
+          {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          <span>{isFullscreen ? 'ออกเต็มจอ' : 'เต็มจอแนวนอน'}</span>
+        </button>
+      )}
 
       {/* Main Content */}
       <div className="relative z-10 flex-1 flex items-center px-4 md:px-10 lg:px-14 py-4 overflow-y-auto rpg-scroll">
