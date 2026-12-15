@@ -60,8 +60,14 @@ import {
   REBIRTH_RACE_SEALS,
   SOUL_GEM_OPTIONS,
 } from './asuraSystemsData';
-import { resolveItemSpriteRect } from './asuraAssetsCatalog';
+import { getAsuraMapSlug, resolveItemSpriteRect } from './asuraAssetsCatalog';
 import { ITEMS, JOBS, JOB_ORDER, MAP_ORDER, MAPS, MONSTERS, NPCS } from './gameData';
+import {
+  buildMapCollisionFromPixels,
+  isPointWalkableOnGrid,
+  registerMapCollision,
+} from './mapCollision';
+import { WORLD_PX_PER_CELL, worldSizeForWikiGrid } from './worldBuilder';
 import {
   ASURA_PETS,
   ASURA_PET_SKILLS,
@@ -311,16 +317,56 @@ test('Asura Wiki catalogs are populated across jobs, fashion, monsters, maps, it
   assert.equal(ASURA_PETS.length, 21);
 });
 
-test('resolveMapPosition pushes entities out of obstacles and stays in bounds', () => {
-  const town = MAPS.town;
-  const obs = town.obstacles[0];
-  const inside = resolveMapPosition('town', obs.x + obs.w / 2, obs.y + obs.h / 2, 18);
+test('resolveMapPosition pushes entities out of obstacles, blocks solid walls, and preserves narrow alleys', () => {
+  const shop = MAPS.southern_fort_item_shop;
+  const obs = shop.obstacles.find((o) => o.y + o.h < shop.height - 60) ?? shop.obstacles[0];
+  assert.ok(obs, 'Expected void obstacle on southern_fort_item_shop');
+  const inside = resolveMapPosition('southern_fort_item_shop', shop.width / 2, obs.y + obs.h - 4, 18);
   const stillInside =
     inside.x > obs.x - 17 &&
     inside.x < obs.x + obs.w + 17 &&
     inside.y > obs.y - 17 &&
     inside.y < obs.y + obs.h + 17;
   assert.equal(stillInside, false);
+
+  // Synthetic 192x192 pixel map: uniform cobblestone floor with a tall brown building block and a narrow alley beside it
+  const W = 192;
+  const H = 192;
+  const px = new Uint8Array(W * H * 3);
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      const o = (y * W + x) * 3;
+      // Building spans x=40..90, y=50..110 (solid base + north roof overhang), with an open alley at x=91..106 and another building at x=107..150
+      const inB1 = x >= 40 && x <= 90 && y >= 50 && y <= 110;
+      const inB2 = x >= 107 && x <= 150 && y >= 50 && y <= 110;
+      if (inB1 || inB2) {
+        px[o] = 115;
+        px[o + 1] = 56;
+        px[o + 2] = 32;
+      } else {
+        px[o] = 178;
+        px[o + 1] = 178;
+        px[o + 2] = 174;
+      }
+    }
+  }
+  const synthetic = buildMapCollisionFromPixels(px, W, H, 3, undefined, [
+    { nx: 0.1, ny: 0.1 },
+    { nx: 0.52, ny: 0.42 },
+  ]);
+  // Building core must be blocked & flagged as occluder
+  assert.equal(synthetic.collision[85 * 192 + 65], 1);
+  assert.equal(synthetic.occluder[85 * 192 + 65], 1);
+  // North roof overhang must be walk-behind (walkable collision=0, occluder=1, baseRow > row)
+  assert.equal(synthetic.collision[51 * 192 + 65], 0);
+  assert.equal(synthetic.occluder[51 * 192 + 65], 1);
+  assert.ok(synthetic.baseRow[51 * 192 + 65] > 51);
+  // Narrow alley between the two buildings must remain walkable
+  assert.equal(synthetic.collision[80 * 192 + 98], 0);
+
+  registerMapCollision('__test_wall_map__', synthetic);
+  assert.equal(isPointWalkableOnGrid('__test_wall_map__', 65 * 16, 85 * 16, 14, 192 * 16, 192 * 16), false);
+  assert.equal(isPointWalkableOnGrid('__test_wall_map__', 98 * 16, 80 * 16, 14, 192 * 16, 192 * 16), true);
 });
 
 test('elemental advantage matrix, skill element inference, LUK crit scaling, and Amber Insurance work properly', () => {
@@ -845,15 +891,19 @@ test('weapon visual mapping, buff profiles, and all 22 job skills match specs', 
   assert.ok(daggerCd < swordCd && swordCd < spearCd, `Expected dagger(${daggerCd}) < sword(${swordCd}) < spear(${spearCd})`);
 });
 
-test('expanded 100x100-200x200 maps, 2:1 isometric math, skill scaling, and ServerDatabase persistence work', () => {
-  // All 7 main maps are at least 100x100 tiles (2400px), and boss_sanctum is 200x200 tiles (4800px)
+test('uniform 16px/cell maps, 2:1 isometric math, skill scaling, and ServerDatabase persistence work', () => {
+  // All 7 core maps match their authentic Asura grid size * WORLD_PX_PER_CELL (16)
   for (const mapId of MAP_ORDER) {
     const m = MAPS[mapId];
-    assert.ok(m.width >= 100 * TILE_LOGICAL, `Map ${mapId} width ${m.width} < 100 tiles`);
-    assert.ok(m.height >= 100 * TILE_LOGICAL, `Map ${mapId} height ${m.height} < 100 tiles`);
+    const slug = getAsuraMapSlug(mapId);
+    const detail = WIKI_MAP_DETAILS[slug];
+    const expectedSize = detail ? worldSizeForWikiGrid(detail.g) : 2048;
+    assert.equal(m.width, expectedSize, `Map ${mapId} width ${m.width} !== ${expectedSize}`);
+    assert.equal(m.height, expectedSize, `Map ${mapId} height ${m.height} !== ${expectedSize}`);
   }
-  assert.equal(MAPS.boss_sanctum.width, 200 * TILE_LOGICAL);
-  assert.equal(MAPS.boss_sanctum.height, 200 * TILE_LOGICAL);
+  assert.equal(WORLD_PX_PER_CELL, 16);
+  assert.equal(MAPS.town.width, 224 * WORLD_PX_PER_CELL);
+  assert.equal(MAPS.meadow.width, 256 * WORLD_PX_PER_CELL);
   for (const npcId of ['npc_storage', 'npc_gacha', 'npc_mayor']) {
     assert.ok(NPCS.some((n) => n.id === npcId), `Expected town NPC ${npcId}`);
   }

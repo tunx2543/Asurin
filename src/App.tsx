@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { soundEngine } from './client/audio';
+import { hasMapCollisionLoaded } from './client/mapCollisionClient';
 import { WorldRenderer } from './client/renderer';
 import { GameHUD, type HudModalId } from './components/GameHUD';
 import { GameModals } from './components/GameModals';
 import { MobileControls } from './components/MobileControls';
 import { TitleScreen } from './components/TitleScreen';
 import { CLASSES, MAPS, MONSTERS, NPCS } from './shared/gameData';
+import { isPointWalkableOnGrid, snapToWalkableGrid } from './shared/mapCollision';
 import {
   calculateDerivedStats,
   createDefaultHotbar,
@@ -38,10 +40,10 @@ type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
 const SAVE_STORAGE_KEY = 'asurin_online_save_v1';
 const ACCOUNT_STORAGE_KEY = 'asurin_account_key_v1';
-const SETTINGS_STORAGE_KEY = 'asurin_settings_v2';
+const SETTINGS_STORAGE_KEY = 'asurin_settings_v3';
 
 const DEFAULT_SETTINGS: ClientSettings = {
-  cameraZoom: 1.45,
+  cameraZoom: 1.0,
   hudScale: 1.0,
   showTouchControls: 'auto',
   graphicsQuality: 'high',
@@ -92,7 +94,7 @@ function loadClientSettings(): ClientSettings {
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<ClientSettings>;
     return {
-      cameraZoom: typeof parsed.cameraZoom === 'number' ? Math.max(1.0, Math.min(2.4, parsed.cameraZoom)) : 1.45,
+      cameraZoom: typeof parsed.cameraZoom === 'number' ? Math.max(0.7, Math.min(2.0, parsed.cameraZoom)) : 1.0,
       hudScale: typeof parsed.hudScale === 'number' ? Math.max(0.85, Math.min(1.15, parsed.hudScale)) : 1.0,
       showTouchControls:
         parsed.showTouchControls === 'on' || parsed.showTouchControls === 'off' ? parsed.showTouchControls : 'auto',
@@ -1202,10 +1204,37 @@ export default function App() {
           }
         }
 
+        const activeMapDef = MAPS[snap.mapId];
+        if (
+          activeMapDef &&
+          hasMapCollisionLoaded(snap.mapId) &&
+          !isPointWalkableOnGrid(
+            snap.mapId,
+            localPosRef.current.x,
+            localPosRef.current.y,
+            18,
+            activeMapDef.width,
+            activeMapDef.height,
+          )
+        ) {
+          const safe = snapToWalkableGrid(
+            snap.mapId,
+            localPosRef.current.x,
+            localPosRef.current.y,
+            activeMapDef.width,
+            activeMapDef.height,
+            18,
+          );
+          localPosRef.current.x = safe.x;
+          localPosRef.current.y = safe.y;
+        }
+
         if (isMoving) {
-          const nextX = localPosRef.current.x + vx * derived.moveSpeed * dt;
-          const nextY = localPosRef.current.y + vy * derived.moveSpeed * dt;
-          const resolved = resolveMapPosition(snap.mapId, nextX, nextY, 18);
+          const prevX = localPosRef.current.x;
+          const prevY = localPosRef.current.y;
+          const nextX = prevX + vx * derived.moveSpeed * dt;
+          const nextY = prevY + vy * derived.moveSpeed * dt;
+          const resolved = resolveMapPosition(snap.mapId, nextX, nextY, 18, prevX, prevY);
           localPosRef.current.x = resolved.x;
           localPosRef.current.y = resolved.y;
           localPosRef.current.dirX = vx;
@@ -1409,7 +1438,7 @@ export default function App() {
         onWheel={(e) => {
           if (activeModal || activeNpc || gameState !== 'playing') return;
           const delta = e.deltaY > 0 ? -0.1 : 0.1;
-          const nextZoom = Number(Math.max(1.0, Math.min(2.4, settings.cameraZoom + delta)).toFixed(2));
+          const nextZoom = Number(Math.max(0.7, Math.min(2.0, settings.cameraZoom + delta)).toFixed(2));
           updateSettings({ cameraZoom: nextZoom });
         }}
         className="block w-full h-full cursor-crosshair touch-none"

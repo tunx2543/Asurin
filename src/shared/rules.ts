@@ -11,6 +11,7 @@ import {
 } from './asuraSystemsData';
 import { CLASSES, ITEMS, JOBS, MAPS } from './gameData';
 import { resolveWikiItemDef } from './itemResolver';
+import { resolveGridMovement } from './mapCollision';
 import { LEARNABLE_PET_SKILLS, PET_SKILL_UNLOCK_LEVELS } from './petsData';
 import { ASURA_GATHER_TABLE, ASURA_PROFESSIONS } from './professionsData';
 import { DEBIUM_UPGRADE_TABLE } from './wikiCatalog';
@@ -1389,8 +1390,16 @@ export function createStarterPlayer(
   };
 }
 
-export function resolveMapPosition(mapId: MapId, x: number, y: number, radius = 18): { x: number; y: number } {
+export function resolveMapPosition(
+  mapId: MapId,
+  x: number,
+  y: number,
+  radius = 18,
+  prevX?: number,
+  prevY?: number,
+): { x: number; y: number } {
   const map = MAPS[mapId];
+  if (!map) return { x, y };
   let nx = Math.max(radius + 16, Math.min(map.width - radius - 16, x));
   let ny = Math.max(radius + 16, Math.min(map.height - radius - 16, y));
 
@@ -1423,5 +1432,10 @@ export function resolveMapPosition(mapId: MapId, x: number, y: number, radius = 
 
   nx = Math.max(radius + 16, Math.min(map.width - radius - 16, nx));
   ny = Math.max(radius + 16, Math.min(map.height - radius - 16, ny));
-  return { x: nx, y: ny };
+
+  const slid = resolveGridMovement(mapId, nx, ny, radius, map.width, map.height, prevX, prevY);
+  return {
+    x: Math.max(radius + 16, Math.min(map.width - radius - 16, slid.x)),
+    y: Math.max(radius + 16, Math.min(map.height - radius - 16, slid.y)),
+  };
 }

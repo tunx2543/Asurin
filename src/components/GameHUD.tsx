@@ -603,7 +603,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <button
                 type="button"
                 aria-label="ซูมออก"
-                onClick={() => onChangeZoom(Math.max(1.0, Number((settings.cameraZoom - 0.1).toFixed(2))))}
+                onClick={() => onChangeZoom(Math.max(0.7, Number((settings.cameraZoom - 0.1).toFixed(2))))}
                 className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer"
               >
                 <Minus className="w-3 h-3" />
@@ -612,7 +612,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <button
                 type="button"
                 aria-label="ซูมเข้า"
-                onClick={() => onChangeZoom(Math.min(2.4, Number((settings.cameraZoom + 0.1).toFixed(2))))}
+                onClick={() => onChangeZoom(Math.min(2.0, Number((settings.cameraZoom + 0.1).toFixed(2))))}
                 className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer"
               >
                 <Plus className="w-3 h-3" />

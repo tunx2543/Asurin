@@ -21,9 +21,11 @@ import {
   SOUL_GEM_OPTIONS,
 } from './src/shared/asuraSystemsData';
 import { serverDb } from './src/server/database';
+import { ensureServerMapCollision } from './src/server/mapCollisionLoader';
 import { getFashionItem } from './src/shared/fashionData';
 import { CLASSES, JOBS, MAP_ORDER, MAPS, MONSTERS, QUESTS } from './src/shared/gameData';
 import { getRandomRebirthGearIds, getRandomWikiEquipIdsInRange } from './src/shared/itemResolver';
+import { isPointWalkableOnGrid, snapToWalkableGrid } from './src/shared/mapCollision';
 import { ASURA_PETS, ASURA_RENTAL_PETS, getPetSkillDef } from './src/shared/petsData';
 import { ASURA_CRAFT_RECIPES, ASURA_PROFESSIONS } from './src/shared/professionsData';
 import {
@@ -188,6 +190,54 @@ function spawnAllMonsters() {
 }
 
 spawnAllMonsters();
+
+const MAP_COLLISION_CACHE_DIR = path.resolve(process.cwd(), '.asura_map_cache');
+const snappedServerCollisionMaps = new Set<string>();
+
+function activateServerMapCollision(mapId: MapId): void {
+  const mapDef = MAPS[mapId];
+  if (!mapDef) return;
+  void ensureServerMapCollision(mapId, MAP_COLLISION_CACHE_DIR, () => {
+    if (snappedServerCollisionMaps.has(mapId)) return;
+    snappedServerCollisionMaps.add(mapId);
+
+    // Snap any monsters or gathering nodes that spawned inside buildings/walls onto walkable ground
+    const mobs = monstersByMap[mapId] ?? [];
+    for (const mob of mobs) {
+      const mDef = MONSTERS[mob.monsterId];
+      const rad = mDef?.radius ?? 20;
+      if (!isPointWalkableOnGrid(mapId, mob.x, mob.y, rad, mapDef.width, mapDef.height)) {
+        const safe = snapToWalkableGrid(mapId, mob.x, mob.y, mapDef.width, mapDef.height, rad);
+        mob.x = safe.x;
+        mob.y = safe.y;
+        mob.homeX = safe.x;
+        mob.homeY = safe.y;
+      }
+    }
+
+    const nodes = gatheringNodesByMap[mapId] ?? [];
+    for (const node of nodes) {
+      if (!isPointWalkableOnGrid(mapId, node.x, node.y, 14, mapDef.width, mapDef.height)) {
+        const safe = snapToWalkableGrid(mapId, node.x, node.y, mapDef.width, mapDef.height, 14);
+        node.x = safe.x;
+        node.y = safe.y;
+      }
+    }
+
+    for (const sess of sessions.values()) {
+      if (sess.player && sess.player.mapId === mapId) {
+        if (!isPointWalkableOnGrid(mapId, sess.player.x, sess.player.y, 18, mapDef.width, mapDef.height)) {
+          const safe = snapToWalkableGrid(mapId, sess.player.x, sess.player.y, mapDef.width, mapDef.height, 18);
+          sess.player.x = safe.x;
+          sess.player.y = safe.y;
+        }
+      }
+    }
+  });
+}
+
+// Pre-warm collision grid for starting town
+activateServerMapCollision('town');
 
 function buildBossStatuses(now: number): BossStatusEntry[] {
   const entries: BossStatusEntry[] = [];
@@ -1134,10 +1184,11 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
   switch (msg.type) {
     case 'move': {
-      const resolved = resolveMapPosition(player.mapId, msg.x, msg.y, 18);
+      activateServerMapCollision(player.mapId);
+      const resolved = resolveMapPosition(player.mapId, msg.x, msg.y, 18, player.x, player.y);
       // Anti-teleport sanity check
       const dist = Math.hypot(resolved.x - player.x, resolved.y - player.y);
-      if (dist < 140) {
+      if (dist < 180) {
         player.x = resolved.x;
         player.y = resolved.y;
       }
@@ -1451,9 +1502,23 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         const dy = msg.targetY - player.y;
         const len = Math.hypot(dx, dy) || 1;
         const dashRange = Math.max(120, skill.range || 160);
-        const nx = player.x + (dx / len) * dashRange;
-        const ny = player.y + (dy / len) * dashRange;
-        const resolved = resolveMapPosition(player.mapId, nx, ny, 18);
+        const steps = Math.max(4, Math.ceil(dashRange / 20));
+        let curX = player.x;
+        let curY = player.y;
+        for (let s = 1; s <= steps; s += 1) {
+          const stepPos = resolveMapPosition(
+            player.mapId,
+            curX + (dx / len) * (dashRange / steps),
+            curY + (dy / len) * (dashRange / steps),
+            18,
+            curX,
+            curY,
+          );
+          if (Math.hypot(stepPos.x - curX, stepPos.y - curY) < 2) break;
+          curX = stepPos.x;
+          curY = stepPos.y;
+        }
+        const resolved = { x: curX, y: curY };
         addEffect(player.mapId, {
           kind: 'dash',
           vfxStyle: skill.vfxStyle ?? 'dash_strike',
@@ -3048,6 +3113,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       if (Math.hypot(player.x - portal.x, player.y - portal.y) > portal.radius + 70) return;
 
       player.mapId = portal.targetMap;
+      activateServerMapCollision(portal.targetMap);
       const pos = resolveMapPosition(portal.targetMap, portal.targetX, portal.targetY, 18);
       player.x = pos.x;
       player.y = pos.y;
@@ -3060,6 +3126,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const targetMapDef = MAPS[msg.mapId];
       if (!targetMapDef) return;
       player.mapId = msg.mapId;
+      activateServerMapCollision(msg.mapId);
       const pos = resolveMapPosition(msg.mapId, targetMapDef.spawnX, targetMapDef.spawnY, 18);
       player.x = pos.x;
       player.y = pos.y;
@@ -4075,6 +4142,9 @@ setInterval(() => {
       continue;
     }
 
+    // Ensure high-res pixel collision grid is active for every map with online players
+    activateServerMapCollision(mapId);
+
     // Attack token pool: max 4 simultaneous active windups on non-bosses
     let activeWindups = mobs.filter((m) => m.alive && m.aiState === 'windup' && !MONSTERS[m.monsterId]?.isBoss).length;
 
@@ -4129,7 +4199,7 @@ setInterval(() => {
           const speed = mDef.moveSpeed * 0.55 * dt;
           const nx = mob.x + ((mob.homeX - mob.x) / homeDist) * speed;
           const ny = mob.y + ((mob.homeY - mob.y) / homeDist) * speed;
-          const resolved = resolveMapPosition(mapId, nx, ny, mDef.radius);
+          const resolved = resolveMapPosition(mapId, nx, ny, mDef.radius, mob.x, mob.y);
           mob.x = resolved.x;
           mob.y = resolved.y;
         }
@@ -4155,6 +4225,8 @@ setInterval(() => {
               mob.x + (cDx / cDist) * dashDist,
               mob.y + (cDy / cDist) * dashDist,
               mDef.radius,
+              mob.x,
+              mob.y,
             );
             mob.x = resPos.x;
             mob.y = resPos.y;
@@ -4211,13 +4283,13 @@ setInterval(() => {
           // Back away
           const nx = mob.x - (dx / dist) * mDef.moveSpeed * dt;
           const ny = mob.y - (dy / dist) * mDef.moveSpeed * dt;
-          const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius);
+          const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius, mob.x, mob.y);
           mob.x = resPos.x;
           mob.y = resPos.y;
         } else if (dist > mDef.attackRange - 20) {
           const nx = mob.x + (dx / dist) * mDef.moveSpeed * dt;
           const ny = mob.y + (dy / dist) * mDef.moveSpeed * dt;
-          const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius);
+          const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius, mob.x, mob.y);
           mob.x = resPos.x;
           mob.y = resPos.y;
         }
@@ -4247,7 +4319,7 @@ setInterval(() => {
         } else {
           const nx = mob.x + (dx / dist) * mDef.moveSpeed * dt;
           const ny = mob.y + (dy / dist) * mDef.moveSpeed * dt;
-          const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius);
+          const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius, mob.x, mob.y);
           mob.x = resPos.x;
           mob.y = resPos.y;
         }
@@ -4261,7 +4333,7 @@ setInterval(() => {
         } else {
           const nx = mob.x + (dx / dist) * mDef.moveSpeed * dt;
           const ny = mob.y + (dy / dist) * mDef.moveSpeed * dt;
-          const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius);
+          const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius, mob.x, mob.y);
           mob.x = resPos.x;
           mob.y = resPos.y;
         }
@@ -4273,7 +4345,7 @@ setInterval(() => {
         if (dist > mDef.attackRange) {
           const nx = mob.x + dirX * mDef.moveSpeed * dt;
           const ny = mob.y + dirY * mDef.moveSpeed * dt;
-          const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius);
+          const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius, mob.x, mob.y);
           mob.x = resPos.x;
           mob.y = resPos.y;
         } else if (activeWindups < 4) {

@@ -1,3 +1,4 @@
+import { getAsuraMapSlug } from './asuraAssetsCatalog';
 import type { GatheringNodeEntity, MapDef, MonsterDef, PortalDef, RectObstacle } from './types';
 import { WIKI_MAP_DETAILS } from './wikiMapDetails';
 import {
@@ -18,11 +19,11 @@ interface GraphEdge {
   isBridge?: boolean;
 }
 
+export const WORLD_PX_PER_CELL = 16;
+
 export function worldSizeForWikiGrid(g: number): number {
-  if (g <= 96) return 2400; // 100 x 100 tiles (24px/tile)
-  if (g <= 160) return 2880; // 120 x 120 tiles
-  if (g <= 256) return 3600; // 150 x 150 tiles
-  return 4800; // 200 x 200 tiles
+  const safeG = Math.max(48, Math.min(384, Math.round(g || 224)));
+  return safeG * WORLD_PX_PER_CELL;
 }
 
 export function wikiCellToWorld(cx: number, cy: number, g: number, worldSize: number): { x: number; y: number } {
@@ -372,12 +373,59 @@ export function buildAllConnectedMaps(
   bridgeLinks: Array<{ fromCellId: number; toCellId: number }>;
 } {
   const maps: Record<string, MapDef> = {};
+  const coreScaleById: Record<string, number> = {};
   for (const [k, v] of Object.entries(coreMaps)) {
+    const slug = getAsuraMapSlug(k);
+    const detail = WIKI_MAP_DETAILS[slug];
+    const targetSize = detail ? worldSizeForWikiGrid(detail.g) : v.width;
+    coreScaleById[k] = targetSize / Math.max(1, v.width);
+  }
+  for (const [k, v] of Object.entries(coreMaps)) {
+    const sc = coreScaleById[k] ?? 1;
+    const slug = getAsuraMapSlug(k);
+    const detail = WIKI_MAP_DETAILS[slug];
+    const newW = Math.round(v.width * sc);
+    const newH = Math.round(v.height * sc);
+    const baseVoidObs = detail && detail.v.length > 0 ? voidObstaclesFromDetail(detail.v, newW) : [];
     maps[k] = {
       ...v,
-      obstacles: [...v.obstacles],
-      portals: [...v.portals],
-      monsterSpawns: [...v.monsterSpawns],
+      width: newW,
+      height: newH,
+      spawnX: Math.round(v.spawnX * sc),
+      spawnY: Math.round(v.spawnY * sc),
+      roads: v.roads?.map((r) => ({
+        ...r,
+        x: Math.round(r.x * sc),
+        y: Math.round(r.y * sc),
+        w: Math.round(r.w * sc),
+        h: Math.round(r.h * sc),
+      })),
+      obstacles: [
+        ...v.obstacles.map((o) => ({
+          ...o,
+          x: Math.round(o.x * sc),
+          y: Math.round(o.y * sc),
+          w: Math.round(o.w * sc),
+          h: Math.round(o.h * sc),
+        })),
+        ...baseVoidObs,
+      ],
+      portals: v.portals.map((pt) => {
+        const tsc = coreScaleById[pt.targetMap] ?? 1;
+        return {
+          ...pt,
+          x: Math.round(pt.x * sc),
+          y: Math.round(pt.y * sc),
+          targetX: Math.round(pt.targetX * tsc),
+          targetY: Math.round(pt.targetY * tsc),
+        };
+      }),
+      monsterSpawns: v.monsterSpawns.map((ms) => ({
+        ...ms,
+        x: Math.round(ms.x * sc),
+        y: Math.round(ms.y * sc),
+        spread: Math.max(48, Math.round(ms.spread * Math.min(1.25, Math.max(0.65, sc)))),
+      })),
     };
   }
 
@@ -385,7 +433,7 @@ export function buildAllConnectedMaps(
   for (const dir of WIKI_MAP_DIRECTORY) {
     dirBySlug.set(dir.slug, dir);
     const detail = WIKI_MAP_DETAILS[dir.slug];
-    const width = detail ? worldSizeForWikiGrid(detail.g) : dir.saveZone ? 2400 : 2880;
+    const width = detail ? worldSizeForWikiGrid(detail.g) : dir.saveZone ? worldSizeForWikiGrid(160) : worldSizeForWikiGrid(224);
     const height = width;
     const theme = getZoneTheme(dir);
     const obstacles = detail

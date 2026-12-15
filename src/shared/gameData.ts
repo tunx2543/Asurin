@@ -1209,7 +1209,7 @@ const CORE_MAPS: Record<string, MapDef> = {
     groundColor: '#2d2a24',
     groundAccent: '#3d372e',
     spawnX: 1320,
-    spawnY: 1320,
+    spawnY: 1365,
     roads: [
       { x: 1220, y: 580, w: 200, h: 1900, kind: 'stone' },
       { x: 160, y: 1220, w: 2320, h: 200, kind: 'stone' },
@@ -1220,10 +1220,7 @@ const CORE_MAPS: Record<string, MapDef> = {
       { x: 1180, y: 2100, w: 280, h: 170, kind: 'bridge' },
       { x: 850, y: 2100, w: 200, h: 170, kind: 'bridge' },
     ],
-    obstacles: [
-      { x: 1275, y: 1170, w: 90, h: 75, kind: 'pillar' },
-      { x: 1270, y: 1750, w: 95, h: 85, kind: 'pillar' },
-    ],
+    obstacles: [],
     portals: [
       {
         id: 'p_town_to_meadow',
@@ -1566,6 +1563,17 @@ const CORE_MAPS: Record<string, MapDef> = {
 const BUILT_WORLD = buildAllConnectedMaps(CORE_MAPS, MONSTERS, WIKI_MONSTER_ID_TO_KEY);
 export const MAPS: Record<MapId, MapDef> = BUILT_WORLD.maps;
 export const WORLD_BRIDGE_LINKS = BUILT_WORLD.bridgeLinks;
+
+// Rescale CORE_NPCS coordinates on core maps to match normalized 16px/cell map dimensions
+for (const npc of CORE_NPCS) {
+  const rawCore = CORE_MAPS[npc.mapId];
+  const scaledMap = MAPS[npc.mapId];
+  if (rawCore && scaledMap && rawCore.width > 0) {
+    const sc = scaledMap.width / rawCore.width;
+    npc.x = Math.round(npc.x * sc);
+    npc.y = Math.round(npc.y * sc);
+  }
+}
 
 // Guarantee npc_shadow_rebirth is clear of void obstacles on scaled jaturakon_temple_field05
 const jatuMap = MAPS.jaturakon_temple_field05;

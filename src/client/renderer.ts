@@ -13,6 +13,11 @@ import {
   getNpcSpriteImage,
   getShadowSpriteImage,
 } from './itemSpriteCache';
+import {
+  drawEntityWallOcclusion,
+  ensureClientMapCollision,
+  getClientMapCollisionAssets,
+} from './mapCollisionClient';
 import type {
   BuffProfileId,
   CombatEffectEvent,
@@ -66,9 +71,10 @@ export class WorldRenderer {
   private activeTexts: ActiveFloatText[] = [];
   private camX = 0;
   private camY = 0;
-  private zoom = 1.45;
+  private zoom = 1.0;
   private camInitialized = false;
   private trauma = 0;
+  private playerOcclusionBlend = 0;
   private walkDistances = new Map<string, number>();
   private lastPositions = new Map<string, { x: number; y: number }>();
   private lastMovedAt = new Map<string, number>();
@@ -93,7 +99,7 @@ export class WorldRenderer {
   }
 
   public setZoom(nextZoom: number) {
-    this.zoom = Math.max(1.0, Math.min(2.4, Number(nextZoom) || 1.45));
+    this.zoom = Math.max(0.7, Math.min(2.0, Number(nextZoom) || 1.0));
   }
 
   public getZoom(): number {
@@ -480,6 +486,97 @@ export class WorldRenderer {
       item.draw();
     }
 
+    // 5b. Walk-Behind Wall / Building / Tree Transparency Pass
+    const collAssets = getClientMapCollisionAssets(params.mapId);
+    if (collAssets) {
+      // Occlude NPCs, monsters, and other players behind walls (turning semi-transparent near the local player)
+      for (const npc of NPCS) {
+        if (npc.mapId !== params.mapId) continue;
+        if (!this.inViewport(npc.x, npc.y, vp, 160)) continue;
+        const nearSelf = Math.hypot(npc.x - params.localX, npc.y - params.localY) < 160;
+        drawEntityWallOcclusion(
+          ctx,
+          collAssets,
+          mapDef.width,
+          mapDef.height,
+          npc.x,
+          npc.y,
+          28,
+          68,
+          nearSelf ? 0.48 : 0.85,
+        );
+      }
+
+      for (const mob of params.monsters) {
+        if (!mob.alive) continue;
+        if (!this.inViewport(mob.x, mob.y, vp, 180)) continue;
+        const mDef = MONSTERS[mob.monsterId];
+        const nearSelf = Math.hypot(mob.x - params.localX, mob.y - params.localY) < 180;
+        drawEntityWallOcclusion(
+          ctx,
+          collAssets,
+          mapDef.width,
+          mapDef.height,
+          mob.x,
+          mob.y,
+          Math.max(28, (mDef?.radius ?? 22) + 12),
+          mDef?.isBoss ? 105 : 68,
+          nearSelf ? 0.48 : 0.86,
+        );
+      }
+
+      for (const peer of params.players) {
+        if (peer.id === params.self.id) continue;
+        if (!this.inViewport(peer.x, peer.y, vp, 180)) continue;
+        const nearSelf = Math.hypot(peer.x - params.localX, peer.y - params.localY) < 180;
+        drawEntityWallOcclusion(
+          ctx,
+          collAssets,
+          mapDef.width,
+          mapDef.height,
+          peer.x,
+          peer.y,
+          34,
+          peer.fashion?.mountId ? 92 : 70,
+          nearSelf ? 0.46 : 0.84,
+        );
+      }
+
+      if (params.self.activePet) {
+        const petWX = params.localX - params.localDirX * 36;
+        const petWY = params.localY - params.localDirY * 36;
+        drawEntityWallOcclusion(
+          ctx,
+          collAssets,
+          mapDef.width,
+          mapDef.height,
+          petWX,
+          petWY,
+          26,
+          48,
+          0.44,
+        );
+      }
+
+      // Local player: wall/building smoothly turns transparent when walking behind it!
+      const playerSpriteH = params.self.fashion?.mountId ? 94 : 72;
+      const wallAlpha = 0.72 - this.playerOcclusionBlend * 0.32; // smoothly fades to 0.40 alpha (60% transparent!)
+      const isPlayerBehindWall = drawEntityWallOcclusion(
+        ctx,
+        collAssets,
+        mapDef.width,
+        mapDef.height,
+        params.localX,
+        params.localY,
+        36,
+        playerSpriteH,
+        wallAlpha,
+      );
+      const targetBlend = isPlayerBehindWall ? 1 : 0;
+      const blendRate = 1 - Math.exp(-11 * dt);
+      this.playerOcclusionBlend += (targetBlend - this.playerOcclusionBlend) * blendRate;
+    }
+
     // 6. Combat Effects, Particles, and Floating Combat Texts
     this.updateAndDrawEffects(ctx, nowPerf);
     this.updateAndDrawParticles(ctx, dt);
@@ -501,6 +598,7 @@ export class WorldRenderer {
     ctx.save();
     const mapImg = getMapBigSpriteImage(mapDef.id);
     if (mapImg.complete && mapImg.naturalWidth > 0) {
+      ensureClientMapCollision(mapDef.id, mapImg);
       ctx.imageSmoothingEnabled = false;
       const destLeft = Math.max(0, Math.floor(vp.left - 32));
       const destTop = Math.max(0, Math.floor(vp.top - 32));
@@ -533,14 +631,14 @@ export class WorldRenderer {
     ctx.lineWidth = 4;
     ctx.strokeRect(0, 0, mapDef.width, mapDef.height);
 
-    // Boss Altar / Sanctuary Rune Rings
+    // Boss Altar / Sanctuary Rune Rings (scaled proportionally to normalized map dimensions)
     if (mapDef.id === 'forest' || mapDef.id === 'ruins' || mapDef.id === 'snowfield' || mapDef.id === 'volcano') {
       const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.003);
       const altarPos: Record<string, [number, number, number, string]> = {
-        forest: [2620, 1800, 220, `rgba(220, 38, 38, ${0.32 + pulse * 0.22})`],
-        ruins: [2740, 1800, 220, `rgba(244, 63, 94, ${0.32 + pulse * 0.22})`],
-        snowfield: [2840, 1780, 220, `rgba(56, 189, 248, ${0.32 + pulse * 0.22})`],
-        volcano: [2840, 1780, 220, `rgba(239, 68, 68, ${0.34 + pulse * 0.22})`],
+        forest: [mapDef.width * 0.728, mapDef.height * 0.5, 210, `rgba(220, 38, 38, ${0.32 + pulse * 0.22})`],
+        ruins: [mapDef.width * 0.76, mapDef.height * 0.5, 160, `rgba(244, 63, 94, ${0.32 + pulse * 0.22})`],
+        snowfield: [mapDef.width * 0.788, mapDef.height * 0.494, 160, `rgba(56, 189, 248, ${0.32 + pulse * 0.22})`],
+        volcano: [mapDef.width * 0.788, mapDef.height * 0.494, 210, `rgba(239, 68, 68, ${0.34 + pulse * 0.22})`],
       };
       const [ax, ay, ar, col] = altarPos[mapDef.id];
       ctx.strokeStyle = col;
@@ -553,7 +651,7 @@ export class WorldRenderer {
       ctx.strokeStyle = `rgba(251, 191, 36, ${0.34 + pulse * 0.24})`;
       ctx.lineWidth = 4;
       ctx.beginPath();
-      ctx.ellipse(2400, 2400, 360, 220, 0, 0, Math.PI * 2);
+      ctx.ellipse(mapDef.width * 0.5, mapDef.height * 0.5, 220, 135, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 
@@ -569,38 +667,50 @@ export class WorldRenderer {
   ) {
     ctx.save();
     const rot = nowPerf * 0.0022;
-    const rx = portal.radius * 1.25;
-    const ry = portal.radius * 0.62;
-    const grad = ctx.createRadialGradient(isoX, isoY, 6, isoX, isoY, rx);
-    grad.addColorStop(0, 'rgba(56, 189, 248, 0.92)');
-    grad.addColorStop(0.55, 'rgba(99, 102, 241, 0.48)');
-    grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    const pulse = 0.5 + 0.5 * Math.sin(nowPerf * 0.004 + isoX * 0.02);
+    const rx = Math.min(54, portal.radius * 0.96);
+    const ry = rx * 0.5;
+
+    // Classic Asura Online golden-yellow warp portal base & rising cylinder
+    const grad = ctx.createRadialGradient(isoX, isoY, 4, isoX, isoY, rx);
+    grad.addColorStop(0, 'rgba(254, 240, 138, 0.88)');
+    grad.addColorStop(0.55, 'rgba(250, 204, 21, 0.44)');
+    grad.addColorStop(1, 'rgba(234, 179, 8, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.ellipse(isoX, isoY, rx, ry, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.strokeStyle = '#7dd3fc';
-    ctx.lineWidth = 2.4;
-    ctx.setLineDash([10, 8]);
+    ctx.strokeStyle = `rgba(253, 224, 71, ${0.72 + pulse * 0.24})`;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.ellipse(isoX, isoY, rx * 0.85, ry * 0.85, 0, rot, rot + Math.PI * 2);
+    ctx.ellipse(isoX, isoY, rx * 0.92, ry * 0.92, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(254, 249, 195, 0.85)';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.ellipse(isoX, isoY, rx * 0.68, ry * 0.68, 0, rot, rot + Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Rising magic gate pillar light
-    const beam = ctx.createLinearGradient(isoX, isoY, isoX, isoY - 64);
-    beam.addColorStop(0, 'rgba(125, 211, 252, 0.35)');
-    beam.addColorStop(1, 'rgba(125, 211, 252, 0)');
+    // Rising golden cylinder beam matching Asura Online warp gates
+    const beamH = 112;
+    const beamW = rx * 1.15;
+    const beam = ctx.createLinearGradient(isoX, isoY + ry * 0.35, isoX, isoY - beamH);
+    beam.addColorStop(0, `rgba(250, 204, 21, ${0.42 + pulse * 0.14})`);
+    beam.addColorStop(0.55, `rgba(254, 240, 138, ${0.24 + pulse * 0.08})`);
+    beam.addColorStop(1, 'rgba(254, 240, 138, 0)');
     ctx.fillStyle = beam;
-    ctx.fillRect(isoX - 18, isoY - 64, 36, 64);
+    ctx.fillRect(isoX - beamW / 2, isoY - beamH, beamW, beamH + ry * 0.25);
 
     ctx.font = '700 12px "Noto Sans Thai", sans-serif';
     ctx.textAlign = 'center';
-    const labelY = isoY - ry - 18;
+    const labelY = isoY - ry - 20;
     ctx.fillStyle = 'rgba(10,12,18,0.92)';
     ctx.fillText(portal.label, isoX + 1, labelY + 1);
-    ctx.fillStyle = '#e0f2fe';
+    ctx.fillStyle = '#fef08a';
     ctx.fillText(portal.label, isoX, labelY);
     ctx.restore();
   }
@@ -792,7 +902,7 @@ export class WorldRenderer {
 
     let badgeAnchorY = isoY - 46 + bob;
     if (hasSprite && npcImg) {
-      const drawH = Math.min(82, Math.max(54, npcImg.naturalHeight * 1.1));
+      const drawH = Math.min(72, Math.max(52, npcImg.naturalHeight * 1.02));
       const drawW = drawH * (npcImg.naturalWidth / Math.max(1, npcImg.naturalHeight));
       ctx.save();
       ctx.imageSmoothingEnabled = false;
@@ -1057,7 +1167,7 @@ export class WorldRenderer {
     drawCharacterSprite(ctx, {
       x: p.wx,
       y: p.wy,
-      scale: 1.06,
+      scale: 1.0,
       bob,
       dirX: p.dirX,
       dirY: p.dirY,
