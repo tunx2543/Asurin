@@ -64,8 +64,10 @@ import { getAsuraMapSlug, resolveItemSpriteRect } from './asuraAssetsCatalog';
 import { ITEMS, JOBS, JOB_ORDER, MAP_ORDER, MAPS, MONSTERS, NPCS } from './gameData';
 import {
   buildMapCollisionFromPixels,
+  isPointInMainWalkableArea,
   isPointWalkableOnGrid,
   registerMapCollision,
+  snapToWalkableGrid,
 } from './mapCollision';
 import { getMapTitleBanner, TITLEMAP_ASSETS } from './mapTitleBanner';
 import { WORLD_PX_PER_CELL, worldSizeForWikiGrid } from './worldBuilder';
@@ -1063,6 +1065,177 @@ test('map title banner resolver maps all 257 maps accurately and every reference
   assert.equal(getMapTitleBanner('vampire_castle_entrance').imageUrl, TITLEMAP_ASSETS.nightmareCastle.imageUrl);
   assert.equal(getMapTitleBanner('ice_cave_field01').imageUrl, null);
   assert.equal(getMapTitleBanner('ice_cave_field01').bannerTitle, 'ถ้ำน้ำแข็ง ชั้นที่1');
+});
+
+test('map collision opens secondary dirt roads, water-spanning bridges, snow roads, and gatehouse archways while keeping walls/water solid', () => {
+  const W = 192;
+  const H = 192;
+
+  // 1. Secondary tan dirt road across green forest grass (seeds ONLY on grass)
+  {
+    const px = new Uint8Array(W * H * 3);
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const o = (y * W + x) * 3;
+        const onDirtRoad = Math.abs(y - 96) <= 10;
+        const inTreePatch = x >= 25 && x <= 60 && y >= 25 && y <= 60;
+        if (onDirtRoad) {
+          px[o] = 194;
+          px[o + 1] = 174;
+          px[o + 2] = 136;
+        } else if (inTreePatch) {
+          const stripe = (x + y) % 2 === 0 ? 18 : -16;
+          px[o] = 32;
+          px[o + 1] = 68 + stripe;
+          px[o + 2] = 22;
+        } else {
+          px[o] = 138;
+          px[o + 1] = 178;
+          px[o + 2] = 92;
+        }
+      }
+    }
+    const col = buildMapCollisionFromPixels(px, W, H, 3, undefined, [
+      { nx: 0.75, ny: 0.2 },
+      { nx: 0.75, ny: 0.8 },
+    ]);
+    assert.equal(col.collision[96 * W + 96], 0, 'Secondary flat dirt road must be walkable');
+    assert.equal(col.collision[45 * W + 45], 1, 'Dense forest tree block must stay solid');
+  }
+
+  // 2. Wooden bridge over saturated turquoise river + cool blue-grey snow road
+  {
+    const px = new Uint8Array(W * H * 3);
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const o = (y * W + x) * 3;
+        const inRiver = x >= 88 && x <= 104;
+        const onBridge = inRiver && y >= 86 && y <= 104;
+        const onSnowRoad = !inRiver && y >= 88 && y <= 102;
+        if (onBridge) {
+          px[o] = 166;
+          px[o + 1] = 132;
+          px[o + 2] = 88;
+        } else if (inRiver) {
+          px[o] = 84;
+          px[o + 1] = 186;
+          px[o + 2] = 176;
+        } else if (onSnowRoad) {
+          px[o] = 152;
+          px[o + 1] = 176;
+          px[o + 2] = 186;
+        } else {
+          px[o] = 204;
+          px[o + 1] = 218;
+          px[o + 2] = 224;
+        }
+      }
+    }
+    const col = buildMapCollisionFromPixels(px, W, H, 3, undefined, [
+      { nx: 0.2, ny: 0.2 },
+      { nx: 0.8, ny: 0.8 },
+    ]);
+    assert.equal(col.collision[30 * W + 96], 2, 'Turquoise river must stay blocked as water');
+    assert.equal(col.collision[95 * W + 96], 0, 'Wooden bridge spanning river must be walkable');
+    assert.equal(col.collision[95 * W + 40], 0, 'Cool blue-grey snow road must stay walkable');
+    assert.equal(col.mainComponent?.[95 * W + 40], 1);
+    assert.equal(col.mainComponent?.[95 * W + 150], 1, 'Bridge must unify both riverbanks');
+  }
+
+  // 3. Gatehouse archway connects two plazas separated by a wall while keeping thick house solid + main-component snapping
+  {
+    const px = new Uint8Array(W * H * 3);
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const o = (y * W + x) * 3;
+        const inWall = y >= 92 && y <= 97;
+        const inThickHouse = x >= 20 && x <= 75 && y >= 78 && y <= 118;
+        if (inThickHouse) {
+          const ridge = y % 2 === 0 ? 18 : -18;
+          px[o] = 136 + ridge;
+          px[o + 1] = 68;
+          px[o + 2] = 44;
+        } else if (inWall) {
+          px[o] = 104;
+          px[o + 1] = 98;
+          px[o + 2] = 90;
+        } else {
+          px[o] = 176;
+          px[o + 1] = 174;
+          px[o + 2] = 170;
+        }
+      }
+    }
+    const col = buildMapCollisionFromPixels(px, W, H, 3, undefined, [
+      { nx: 0.7, ny: 0.25 },
+      { nx: 0.7, ny: 0.75 },
+    ]);
+    assert.equal(col.collision[100 * W + 45], 1, 'Thick terracotta house must stay solid');
+    assert.equal(col.mainComponent?.[45 * W + 135], 1, 'North plaza must be in mainComponent');
+    assert.equal(col.mainComponent?.[145 * W + 135], 1, 'South plaza must connect through wall archway');
+
+    registerMapCollision('__test_archway_map__', col);
+    assert.equal(
+      isPointInMainWalkableArea('__test_archway_map__', 45 * 16, 100 * 16, 14, W * 16, H * 16),
+      false,
+    );
+    const snapped = snapToWalkableGrid('__test_archway_map__', 45 * 16, 100 * 16, W * 16, H * 16, 14, true);
+    assert.equal(
+      isPointInMainWalkableArea('__test_archway_map__', snapped.x, snapped.y, 14, W * 16, H * 16),
+      true,
+      'snapToWalkableGrid must snap onto mainComponent walkable area',
+    );
+  }
+
+  // 4. Base-anchored isometric wall & freestanding tree: upper wall & overhanging side canopy are walk-behind occluders, ONLY ground base/trunk blocks!
+  {
+    const px = new Uint8Array(W * H * 3);
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const o = (y * W + x) * 3;
+        // Tall 8-cell stone wall segment at x=40..90, y=50..57 (ground base at y=56..57, upper wall at y=50..55)
+        const inStoneWall = x >= 40 && x <= 90 && y >= 50 && y <= 57;
+        // Lollipop tree at x=126..134: wide green canopy y=110..115, narrow trunk x=129..131 down to y=119
+        const inTreeCanopy = x >= 126 && x <= 134 && y >= 110 && y <= 115;
+        const inTreeTrunk = x >= 129 && x <= 131 && y >= 116 && y <= 119;
+        if (inStoneWall) {
+          const brick = (x + y) % 2 === 0 ? 18 : -18;
+          px[o] = 112 + brick;
+          px[o + 1] = 104 + brick;
+          px[o + 2] = 94 + brick;
+        } else if (inTreeCanopy) {
+          px[o] = 44;
+          px[o + 1] = 128;
+          px[o + 2] = 36;
+        } else if (inTreeTrunk) {
+          px[o] = 92;
+          px[o + 1] = 62;
+          px[o + 2] = 34;
+        } else {
+          // Open cobblestone plaza
+          px[o] = 178;
+          px[o + 1] = 176;
+          px[o + 2] = 172;
+        }
+      }
+    }
+    const col = buildMapCollisionFromPixels(px, W, H, 3, undefined, [
+      { nx: 0.2, ny: 0.2 },
+      { nx: 0.8, ny: 0.8 },
+    ]);
+    // Wall ground base (bottom 2 rows y=56..57) stays solid; upper wall (y=50..55) is walk-behind occluder!
+    assert.equal(col.collision[57 * W + 65], 1, 'Wall bottom base must stay solid');
+    assert.equal(col.collision[56 * W + 65], 1, 'Wall 2-cell ground base must stay solid');
+    assert.equal(col.collision[52 * W + 65], 0, 'Upper wall face above base must be walkable behind');
+    assert.equal(col.occluder[52 * W + 65], 1, 'Upper wall face must remain occluder for transparency');
+    assert.equal(col.baseRow[52 * W + 65], 57, 'Upper wall baseRow must point to wall ground base');
+
+    // Tree trunk base (y=118..119) stays solid; floating side canopy wing (x=127, y=113) is walkable underneath!
+    assert.equal(col.collision[119 * W + 130], 1, 'Tree trunk base must stay solid');
+    assert.equal(col.collision[113 * W + 127], 0, 'Overhanging side tree canopy must be walkable underneath');
+    assert.equal(col.occluder[113 * W + 127], 1, 'Overhanging side tree canopy must occlude overhead');
+    assert.equal(col.baseRow[113 * W + 127], 119, 'Side canopy baseRow must align with tree trunk base');
+  }
 });
 
 

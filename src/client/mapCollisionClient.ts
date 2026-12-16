@@ -3,7 +3,7 @@ import { MAPS, NPCS } from '../shared/gameData';
 import {
   buildMapCollisionFromPixels,
   getMapCollision,
-  isPointWalkableOnGrid,
+  isPointInMainWalkableArea,
   type MapCollisionData,
   registerMapCollision,
   snapToWalkableGrid,
@@ -132,15 +132,15 @@ function snapMapEntitiesDeterministically(mapId: MapId): void {
   if (!mapDef) return;
   snappedNpcMaps.add(mapId);
 
-  if (!isPointWalkableOnGrid(mapId, mapDef.spawnX, mapDef.spawnY, 16, mapDef.width, mapDef.height)) {
-    const safeSpawn = snapToWalkableGrid(mapId, mapDef.spawnX, mapDef.spawnY, mapDef.width, mapDef.height, 16);
+  if (!isPointInMainWalkableArea(mapId, mapDef.spawnX, mapDef.spawnY, 16, mapDef.width, mapDef.height)) {
+    const safeSpawn = snapToWalkableGrid(mapId, mapDef.spawnX, mapDef.spawnY, mapDef.width, mapDef.height, 16, true);
     mapDef.spawnX = safeSpawn.x;
     mapDef.spawnY = safeSpawn.y;
   }
 
   for (const pt of mapDef.portals) {
-    if (!isPointWalkableOnGrid(mapId, pt.x, pt.y, 16, mapDef.width, mapDef.height)) {
-      const safePt = snapToWalkableGrid(mapId, pt.x, pt.y, mapDef.width, mapDef.height, 16);
+    if (!isPointInMainWalkableArea(mapId, pt.x, pt.y, 16, mapDef.width, mapDef.height)) {
+      const safePt = snapToWalkableGrid(mapId, pt.x, pt.y, mapDef.width, mapDef.height, 16, true);
       pt.x = safePt.x;
       pt.y = safePt.y;
     }
@@ -148,8 +148,8 @@ function snapMapEntitiesDeterministically(mapId: MapId): void {
 
   for (const npc of NPCS) {
     if (npc.mapId !== mapId) continue;
-    if (!isPointWalkableOnGrid(mapId, npc.x, npc.y, 14, mapDef.width, mapDef.height)) {
-      const safe = snapToWalkableGrid(mapId, npc.x, npc.y, mapDef.width, mapDef.height, 14);
+    if (!isPointInMainWalkableArea(mapId, npc.x, npc.y, 14, mapDef.width, mapDef.height)) {
+      const safe = snapToWalkableGrid(mapId, npc.x, npc.y, mapDef.width, mapDef.height, 14, true);
       npc.x = safe.x;
       npc.y = safe.y;
     }
