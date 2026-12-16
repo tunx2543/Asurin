@@ -109,51 +109,6 @@ function getEmoteStripImage(kind: 'emotion' | 'sticker', id: number): HTMLImageE
   return img;
 }
 
-const emoteStripCache = new Map<string, HTMLImageElement>();
-let emoteCatalogMeta: {
-  emotions: Map<number, { frameCount: number; cellW: number; cellH: number }>;
-  stickers: Map<number, { frameCount: number; cellW: number; cellH: number }>;
-} | null = null;
-let emoteCatalogFetching = false;
-
-function ensureEmoteCatalogMeta() {
-  if (emoteCatalogMeta || emoteCatalogFetching || typeof fetch === 'undefined') return;
-  emoteCatalogFetching = true;
-  void fetch('/api/asura-pack/catalog')
-    .then((r) => (r.ok ? r.json() : null))
-    .then(
-      (data: {
-        emotions?: Array<{ id: number; frameCount: number; cellW: number; cellH: number }>;
-        stickers?: Array<{ id: number; frameCount: number; cellW: number; cellH: number }>;
-      } | null) => {
-        if (!data) return;
-        const emotions = new Map<number, { frameCount: number; cellW: number; cellH: number }>();
-        const stickers = new Map<number, { frameCount: number; cellW: number; cellH: number }>();
-        for (const e of data.emotions ?? []) emotions.set(e.id, e);
-        for (const s of data.stickers ?? []) stickers.set(s.id, s);
-        emoteCatalogMeta = { emotions, stickers };
-      },
-    )
-    .catch(() => {
-      // ignore catalog load failures
-    })
-    .finally(() => {
-      emoteCatalogFetching = false;
-    });
-}
-
-function getEmoteStripImage(kind: 'emotion' | 'sticker', id: number): HTMLImageElement {
-  ensureEmoteCatalogMeta();
-  const key = `${kind}:${id}`;
-  const existing = emoteStripCache.get(key);
-  if (existing) return existing;
-  const img = new Image();
-  img.decoding = 'async';
-  img.src = `/api/asura-pack/${kind}/${id}.png`;
-  emoteStripCache.set(key, img);
-  return img;
-}
-
 const PARTICLE_POOL_SIZE = 280;
 
 export class WorldRenderer {
@@ -1084,6 +1039,9 @@ export class WorldRenderer {
     } else if (npc.role === 'mayor') {
       badgeText = 'กิลด์ & ปาร์ตี้ [E]';
       badgeColor = '#22d3ee';
+    } else if (npc.role === 'exchange') {
+      badgeText = 'แลกเปลี่ยน [E]';
+      badgeColor = '#f472b6';
     }
 
     ctx.textAlign = 'center';

@@ -5,13 +5,6 @@ import {
   DPACK_EXTRA_MOUNTS,
   DPACK_EXTRA_WINGS,
 } from './dpackFashionExtras';
-import {
-  DPACK_EXTRA_COSTUMES,
-  DPACK_EXTRA_HELMETS,
-  DPACK_EXTRA_MASKS,
-  DPACK_EXTRA_MOUNTS,
-  DPACK_EXTRA_WINGS,
-} from './dpackFashionExtras';
 import type { FashionCategory, FashionItemDef } from './types';
 
 // ข้อมูลแฟชั่นจริงทั้งหมด 1,529 ชิ้น + 38 ออร่า จาก https://asura-wiki.online/dressroom และ /data/auras.json

@@ -1272,6 +1272,62 @@ export function snapToWalkableGrid(
   return { x: cx, y: cy };
 }
 
+export function snapNpcToWalkableClearSpot(
+  mapId: MapId,
+  wx: number,
+  wy: number,
+  mapW: number,
+  mapH: number,
+  radius = 14,
+  portals: Array<{ x: number; y: number; radius?: number }> = [],
+  otherNpcs: Array<{ x: number; y: number }> = [],
+  minNpcDist = 42,
+): { x: number; y: number } {
+  const margin = Math.max(32, radius + 14);
+  const cx = Math.max(margin, Math.min(mapW - margin, wx));
+  const cy = Math.max(margin, Math.min(mapH - margin, wy));
+  const data = collisionRegistry.get(mapId);
+
+  const isClear = (tx: number, ty: number, checkMain: boolean): boolean => {
+    if (tx < margin || tx > mapW - margin || ty < margin || ty > mapH - margin) return false;
+    if (data) {
+      if (!isPointWalkableOnGrid(mapId, tx, ty, radius, mapW, mapH)) return false;
+      if (checkMain && data.mainComponent && !isCellInMainComponent(data, tx, ty, mapW, mapH)) {
+        return false;
+      }
+    }
+    for (const p of portals) {
+      const minP = Math.max(54, (p.radius ?? 44) + 10);
+      if (Math.hypot(tx - p.x, ty - p.y) < minP) return false;
+    }
+    for (const n of otherNpcs) {
+      if (Math.hypot(tx - n.x, ty - n.y) < minNpcDist) return false;
+    }
+    return true;
+  };
+
+  if (isClear(cx, cy, true)) {
+    return { x: Math.round(cx), y: Math.round(cy) };
+  }
+
+  const cellStep = data ? Math.max(12, Math.min(mapW, mapH) / data.gridSize) : 16;
+  const maxRing = 48;
+  for (let ring = 1; ring <= maxRing; ring += 1) {
+    const r = ring * cellStep;
+    const samples = Math.min(36, 8 + ring * 4);
+    for (let s = 0; s < samples; s += 1) {
+      const ang = (Math.PI * 2 * s) / samples;
+      const tx = cx + Math.cos(ang) * r;
+      const ty = cy + Math.sin(ang) * r;
+      if (isClear(tx, ty, true)) {
+        return { x: Math.round(tx), y: Math.round(ty) };
+      }
+    }
+  }
+
+  return snapToWalkableGrid(mapId, cx, cy, mapW, mapH, radius, true);
+}
+
 /**
  * Smooth wall-sliding collision against the high-res map grid.
  * Supports X/Y axis sliding AND diagonal 2:1 isometric wall sliding so players glide naturally

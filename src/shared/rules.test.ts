@@ -1242,6 +1242,58 @@ test('map collision opens secondary dirt roads, water-spanning bridges, snow roa
   }
 });
 
+test('all NPCs match Asura Online roles, core map aliases, and maintain clean non-overlapping placements', () => {
+  const byMap = new Map<string, typeof NPCS>();
+  for (const npc of NPCS) {
+    const arr = byMap.get(npc.mapId) ?? [];
+    arr.push(npc);
+    byMap.set(npc.mapId, arr);
+  }
 
+  for (const [mapId, list] of byMap) {
+    const m = MAPS[mapId];
+    assert.ok(m, `NPC mapId ${mapId} must exist in MAPS`);
+    for (let i = 0; i < list.length; i += 1) {
+      const a = list[i];
+      assert.ok(
+        a.x >= 24 && a.x <= m.width - 24 && a.y >= 24 && a.y <= m.height - 24,
+        `NPC ${a.id} (${a.name}) on ${mapId} out of bounds: (${a.x}, ${a.y})`,
+      );
+      for (let j = i + 1; j < list.length; j += 1) {
+        const b = list[j];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        assert.ok(dist >= 42, `NPC overlap on ${mapId}: ${a.name} & ${b.name} (${dist.toFixed(1)}px)`);
+      }
+      for (const p of m.portals) {
+        const pDist = Math.hypot(a.x - p.x, a.y - p.y);
+        assert.ok(
+          pDist >= 50,
+          `NPC ${a.name} overlaps portal ${p.targetMap} on ${mapId} (${pDist.toFixed(1)}px)`,
+        );
+      }
+    }
+  }
 
+  // Core map aliases include authentic Asura Wiki NPCs
+  const townNpcs = byMap.get('town') ?? [];
+  assert.ok(townNpcs.some((n) => n.name === 'โตลัส' && n.role === 'storage'));
+  assert.ok(townNpcs.some((n) => n.name === 'บัฟฟี่ (เผ่ามนุษย์)' && n.role === 'healer'));
+  assert.ok(townNpcs.some((n) => n.name === 'เจ้าหน้าที่ประจำแบทเทิลอารีน่า' && n.role === 'mayor'));
+  assert.ok(townNpcs.some((n) => n.name === 'เจ้าหน้าที่การรถไฟ' && n.role === 'teleporter'));
+  assert.ok((byMap.get('volcano') ?? []).some((n) => n.name === 'ช่างทำอุปกรณ์' && n.role === 'blacksmith'));
+  assert.ok((byMap.get('meadow') ?? []).some((n) => n.name === 'สมาชิกสมาคมนักล่า'));
+  assert.ok((byMap.get('boss_sanctum') ?? []).some((n) => n.name === 'โจนส์ นักล่าสมบัติปลดเกษียณ'));
 
+  // Sub-maps & town systems match authentic Asura Online NPC roles
+  assert.equal(NPCS.find((n) => n.mapId === 'southern_fort_weapon_shop' && n.name === 'สตอรี่')?.role, 'blacksmith');
+  assert.equal(NPCS.find((n) => n.mapId === 'southern_fort_costume_shop' && n.name === 'คาริน่า')?.role, 'stylist');
+  assert.equal(NPCS.find((n) => n.mapId === 'southern_shire_town' && n.name === 'ไชรี่')?.role, 'blacksmith');
+  assert.ok(NPCS.some((n) => n.name.startsWith('ตู้หยอดเหรียญ') && n.role === 'gacha'));
+  assert.ok(NPCS.some((n) => n.name.startsWith('ตู้แลก') && n.role === 'exchange'));
+
+  // jaturakon_temple_field05 rebirth altar uses real แท่นพิธีกรรม spot without duplicate podium
+  const jatuNpcs = byMap.get('jaturakon_temple_field05') ?? [];
+  const shadow = jatuNpcs.find((n) => n.id === 'npc_shadow_rebirth');
+  assert.ok(shadow && shadow.role === 'rebirth');
+  assert.equal(jatuNpcs.filter((n) => n.name === 'แท่นพิธีกรรม').length, 0);
+});

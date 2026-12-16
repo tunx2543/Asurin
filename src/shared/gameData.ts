@@ -4,10 +4,10 @@ import { WIKI_MONSTERS } from './wikiCatalog';
 import { WIKI_MAP_DETAILS } from './wikiMapDetails';
 import {
   buildAllConnectedMaps,
+  CORE_WIKI_ALIAS,
+  isClearPos,
   snapClearPos,
-  voidObstaclesFromDetail,
   wikiCellToWorld,
-  worldSizeForWikiGrid,
 } from './worldBuilder';
 import type {
   ItemDef,
@@ -1115,16 +1115,95 @@ const CORE_NPCS: NpcDef[] = [
   },
 ];
 
-function inferWikiNpcRole(rawRole: string, name: string): NpcDef['role'] {
+const TOWN_CORE_CELL_BY_ID: Record<string, [number, number]> = {
+  npc_elder: [112, 86],
+  npc_rebirth_guide: [130, 82],
+  npc_blacksmith: [89, 81],
+  npc_jobmaster: [80, 114],
+  npc_healer: [124, 124],
+  npc_stylist: [96, 130],
+  npc_merchant: [150, 120],
+  npc_crafter: [158, 126],
+  npc_storage: [66, 124],
+  npc_gacha: [112, 72],
+  npc_mayor: [194, 58],
+  npc_teleporter: [177, 116],
+};
+
+function inferWikiNpcRole(rawRole: string, name: string, imgFile = ''): NpcDef['role'] {
   const r = rawRole.trim();
-  if (r.includes('แลก') || name.includes('แลก')) return 'exchange';
-  if (r.includes('คลัง') || name.includes('ฝากของ')) return 'storage';
-  if (r.includes('ร้านค้า') || r.includes('พ่อค้า')) return 'shop';
-  if (r.includes('อาชีพ')) return 'jobmaster';
-  if (r.includes('สร้าง') || r.includes('คราฟต์') || name.includes('ช่างตัดเย็บ')) return 'crafter';
-  if (r.includes('วาร์ป') || r.includes('เมือง') || name.includes('กัปตัน') || name.includes('รถไฟ')) return 'teleporter';
-  if (r.includes('ตีบวก') || name.includes('ช่างตีเหล็ก') || name.includes('ช่างเหล็ก')) return 'blacksmith';
-  if (name.includes('หมอ') || name.includes('นักบวช')) return 'healer';
+  const img = imgFile.trim().toLowerCase();
+
+  // Stylist / Costume room (e.g. คาริน่า in southern_fort_costume_shop)
+  if (img === 'southern_fort_tailor.png' || name.includes('คาริน่า') || name.includes('แต่งกาย') || name.includes('ตัดผม')) {
+    return 'stylist';
+  }
+  // Rebirth altar
+  if (name === 'แท่นพิธีกรรม' && img === 'general_podium.png') return 'rebirth';
+  // Exchange NPCs & exchange coin machines
+  if (
+    r.includes('แลก') ||
+    name.includes('แลก') ||
+    img === 'general_parvel.png' ||
+    img === 'general_marvel.png' ||
+    img === 'asura_asura_merchant.png' ||
+    img === 'windonesis_valley_npc_jek.png'
+  ) {
+    return 'exchange';
+  }
+  // Gacha machines & prize card games
+  if (r.includes('ตู้หยอดเหรียญ') || img.startsWith('gachapon_') || name.includes('ไพ่จับคู่')) {
+    return 'gacha';
+  }
+  // Storage / Bank NPCs (including โตลัส across Asura Online towns)
+  if (r.includes('คลัง') || name.includes('ฝากของ') || img === 'death_valley_john.png' || name === 'โตลัส') {
+    return 'storage';
+  }
+  // Teleporters / Warps / Ships / Trains / Magic Gates / Dungeon Guides
+  if (
+    r.includes('วาร์ป') ||
+    r.includes('เมือง') ||
+    r.includes('ดันเจี้ยน') ||
+    name.includes('กัปตัน') ||
+    name.includes('รถไฟ') ||
+    name.includes('ประตูเวทมนต์') ||
+    name.includes('ผู้นำทาง') ||
+    img === 'general_goblin_warp.png' ||
+    img === 'general_train_inspector.png' ||
+    img.startsWith('gate_gate_')
+  ) {
+    return 'teleporter';
+  }
+  // Debium Upgrade / Blacksmith NPCs (upgrade dwarves & equipment craftsmen)
+  if (
+    r.includes('ตีบวก') ||
+    img.startsWith('southern_shire_dwarf_upgrade_ani') ||
+    img === 'training_ground_npc_room7_51.png' ||
+    (name === 'ช่างทำอุปกรณ์' && !r.includes('ร้านค้า')) ||
+    (!r.includes('ร้านค้า') && (name.includes('ช่างตีเหล็ก') || name.includes('ช่างเหล็ก')))
+  ) {
+    return 'blacksmith';
+  }
+  // Jobmasters
+  if (r.includes('อาชีพ') || name.includes('เปลี่ยนอาชีพ') || img === 'training_ground_npc_room4_11.png') {
+    return 'jobmaster';
+  }
+  // Crafters
+  if (r.includes('สร้าง') || r.includes('คราฟต์') || name.includes('ช่างตัดเย็บ')) {
+    return 'crafter';
+  }
+  // Shops
+  if (r.includes('ร้านค้า') || r.includes('พ่อค้า') || name.includes('ขายของ') || name.includes('คนจ่ายยา')) {
+    return 'shop';
+  }
+  // Guild / Battle Arena / Town Administration
+  if (img === 'guild_war_guard.png' || img === 'guild_war_guild_flag.png' || img === 'training_ground_npc_room5_11.png') {
+    return 'mayor';
+  }
+  // Healers & Buff NPCs (Buffy human/asura & village doctors/priests)
+  if (name.includes('บัฟฟี่') || img.includes('buffy') || name.includes('หมอ') || name.includes('นักบวช')) {
+    return 'healer';
+  }
   return 'quest';
 }
 
@@ -1138,64 +1217,94 @@ function npcColorForRole(role: NpcDef['role']): string {
   if (role === 'healer') return '#60a5fa';
   if (role === 'storage') return '#eab308';
   if (role === 'mayor') return '#22d3ee';
+  if (role === 'stylist') return '#ec4899';
+  if (role === 'rebirth') return '#c084fc';
   return '#fbbf24';
 }
 
-const WIKI_MAP_NPCS: NpcDef[] = [];
-for (const [slug, detail] of Object.entries(WIKI_MAP_DETAILS)) {
-  if (!detail.n || detail.n.length === 0) continue;
-  const size = worldSizeForWikiGrid(detail.g);
-  const obs = voidObstaclesFromDetail(detail.v, size);
-  const seenNames = new Set<string>();
-  let idx = 0;
-  for (const [cx, cy, name, rawRole, imgFile] of detail.n) {
-    if (!name || !imgFile || imgFile === 'none.png') continue;
-    if (
-      !rawRole &&
-      (name.startsWith('ป้าย') ||
-        name.startsWith('แผนที่') ||
-        name.startsWith('บ้าน') ||
-        name.startsWith('แท่นหิน') ||
-        name.startsWith('เปิดจดหมาย') ||
-        name.startsWith('บ่อน้ำ') ||
-        name.startsWith('กล่องเสบียง'))
-    ) {
-      continue;
-    }
-    if (seenNames.has(name)) continue;
-    seenNames.add(name);
-
-    const role = inferWikiNpcRole(rawRole, name);
-    const rawPos = wikiCellToWorld(cx, cy, detail.g, size);
-    const pos = snapClearPos(rawPos.x, rawPos.y, obs, size, size, 22);
-    idx += 1;
-    WIKI_MAP_NPCS.push({
-      id: `npc_wiki_${slug}_${idx}`,
-      name,
-      title: rawRole || 'NPC ประจำแผนที่',
-      mapId: slug,
-      x: pos.x,
-      y: pos.y,
-      role,
-      greeting:
-        role === 'shop'
-          ? `ยินดีต้อนรับสู่ร้านของ ${name}! เลือกซื้อเสบียงหรืออุปกรณ์ได้ที่นี่เลย`
-          : role === 'exchange'
-            ? `สวัสดีนักผจญภัย! ข้า ${name} รับแลกเปลี่ยนไอเทม ผอบ และของรางวัลพิเศษ`
-            : role === 'storage'
-              ? `สวัสดีนักผจญภัย! ข้า ${name} ดูแลคลังเก็บของและเงินบิลล่าให้ปลอดภัย`
-              : role === 'teleporter'
-                ? `ข้า ${name} พร้อมส่งเจ้าเดินทางข้ามเขตแดนอสุราได้ทันที!`
-                : role === 'jobmaster'
-                  ? `ข้า ${name} ผู้ฝึกสอนสายอาชีพและดวงจิตแห่งอสุรา`
-                  : role === 'crafter'
-                    ? `ข้า ${name} ยินดีช่วยคราฟต์และแปรรูปวัตถุดิบให้เจ้า`
-                    : `สวัสดีนักผจญภัย ข้าคือ ${name} มีสิ่งใดให้ช่วยหรือรับภารกิจหรือไม่?`,
-      color: npcColorForRole(role),
-      wikiImgUrl: `/api/asura-dress/npc/${imgFile}`,
-    });
-  }
+function npcTitleForRole(role: NpcDef['role'], rawRole: string): string {
+  if (rawRole) return rawRole;
+  if (role === 'blacksmith') return 'ตีบวกดีเบียม & ปรับแต่งอุปกรณ์';
+  if (role === 'stylist') return 'ห้องลองชุด & แต่งกาย';
+  if (role === 'storage') return 'คลังฝากไอเทม & เงินบิลล่า';
+  if (role === 'gacha') return 'ตู้กาชาปอง & ลุ้นรางวัล';
+  if (role === 'mayor') return 'กิลด์, ปาร์ตี้ & แบทเทิลอารีน่า';
+  if (role === 'healer') return 'ฟื้นฟู HP/MP & บัฟเสริมพลัง';
+  if (role === 'teleporter') return 'วาร์ปเดินทางข้ามแผนที่';
+  if (role === 'exchange') return 'แลกเปลี่ยนไอเทม & รางวัล';
+  if (role === 'rebirth') return 'แท่นพิธีจุติตัวละคร';
+  return 'NPC ประจำแผนที่';
 }
+
+function npcGreetingForRole(role: NpcDef['role'], name: string): string {
+  if (role === 'shop') return `ยินดีต้อนรับสู่ร้านของ ${name}! เลือกซื้อเสบียงหรืออุปกรณ์ได้ที่นี่เลย`;
+  if (role === 'exchange') return `สวัสดีนักผจญภัย! ข้า ${name} รับแลกเปลี่ยนไอเทม ผอบ และของรางวัลพิเศษ`;
+  if (role === 'storage') return `สวัสดีนักผจญภัย! ข้า ${name} ดูแลคลังเก็บของและเงินบิลล่าให้ปลอดภัย`;
+  if (role === 'teleporter') return `ข้า ${name} พร้อมส่งเจ้าเดินทางข้ามเขตแดนอสุราได้ทันที!`;
+  if (role === 'jobmaster') return `ข้า ${name} ผู้ฝึกสอนสายอาชีพและดวงจิตแห่งอสุรา`;
+  if (role === 'crafter') return `ข้า ${name} ยินดีช่วยคราฟต์และแปรรูปวัตถุดิบให้เจ้า`;
+  if (role === 'blacksmith') return `นำดีเบียมและอุปกรณ์มาให้ข้า ${name} ช่วยตีบวกเพิ่มพลังได้เลย!`;
+  if (role === 'stylist') return `เชิญเลือกชมและเปลี่ยนชุดแฟชั่นกับ ${name} ได้เลย!`;
+  if (role === 'gacha') return `ลองเสี่ยงโชคลุ้นของแรร์กับ ${name} ได้เลย!`;
+  if (role === 'healer') return `เหนื่อยล้าจากการต่อสู้หรือ? ให้ ${name} ช่วยฟื้นฟู HP/MP ให้เต็มเปี่ยม!`;
+  if (role === 'mayor') return `จัดการกิลด์ ปาร์ตี้ หรือเตรียมตัวลงสมรภูมิได้ที่ ${name}!`;
+  if (role === 'rebirth') return `แท่นพิธีจุติอันศักดิ์สิทธิ์ — เฉพาะผู้กล้า Lv.99 ที่พร้อมถือกำเนิดใหม่`;
+  return `สวัสดีนักผจญภัย ข้าคือ ${name} มีสิ่งใดให้ช่วยหรือรับภารกิจหรือไม่?`;
+}
+
+function normalizeWikiNpcNameKey(name: string): string {
+  return name.replace(/ฟรอนเทียร์|ฟอนเทียร์/g, '').replace(/\s+/g, '').trim();
+}
+
+function placeNpcClear(
+  prefX: number,
+  prefY: number,
+  mapDef: MapDef,
+  existingNpcPts: Array<{ x: number; y: number }>,
+): { x: number; y: number } {
+  const margin = 44;
+  const cx = Math.round(Math.max(margin, Math.min(mapDef.width - margin, prefX)));
+  const cy = Math.round(Math.max(margin, Math.min(mapDef.height - margin, prefY)));
+
+  const isNpcClear = (tx: number, ty: number): boolean => {
+    if (!isClearPos(tx, ty, mapDef.obstacles, mapDef.width, mapDef.height, margin, 22)) {
+      return false;
+    }
+    for (const p of mapDef.portals) {
+      const minPortalDist = Math.max(58, (p.radius ?? 44) + 14);
+      if (Math.hypot(tx - p.x, ty - p.y) < minPortalDist) return false;
+    }
+    for (const n of existingNpcPts) {
+      if (Math.hypot(tx - n.x, ty - n.y) < 46) return false;
+    }
+    return true;
+  };
+
+  if (isNpcClear(cx, cy)) return { x: cx, y: cy };
+
+  for (let r = 48; r <= Math.max(mapDef.width, mapDef.height); r += 22) {
+    const steps = 16;
+    for (let s = 0; s < steps; s += 1) {
+      const ang = (Math.PI * 2 * s) / steps;
+      const tx = Math.round(cx + Math.cos(ang) * r);
+      const ty = Math.round(cy + Math.sin(ang) * r);
+      if (isNpcClear(tx, ty)) return { x: tx, y: ty };
+    }
+  }
+
+  return snapClearPos(
+    cx,
+    cy,
+    mapDef.obstacles,
+    mapDef.width,
+    mapDef.height,
+    22,
+    [...mapDef.portals.map((p) => ({ x: p.x, y: p.y })), ...existingNpcPts],
+    46,
+  );
+}
+
+const WIKI_MAP_NPCS: NpcDef[] = [];
 
 const CORE_MAPS: Record<string, MapDef> = {
   town: {
@@ -1532,26 +1641,120 @@ const BUILT_WORLD = buildAllConnectedMaps(CORE_MAPS, MONSTERS, WIKI_MONSTER_ID_T
 export const MAPS: Record<MapId, MapDef> = BUILT_WORLD.maps;
 export const WORLD_BRIDGE_LINKS = BUILT_WORLD.bridgeLinks;
 
-// Rescale CORE_NPCS coordinates on core maps to match normalized 16px/cell map dimensions
+// Place CORE_NPCS onto authentic Southern Fort Center landmarks & jaturakon_temple_field05 ritual podium
+const placedByMap = new Map<string, Array<{ x: number; y: number }>>();
+const getPlacedList = (mapId: string) => {
+  let list = placedByMap.get(mapId);
+  if (!list) {
+    list = [];
+    placedByMap.set(mapId, list);
+  }
+  return list;
+};
+
+const townMap = MAPS.town;
 for (const npc of CORE_NPCS) {
+  if (npc.mapId === 'town' && townMap) {
+    const cell = TOWN_CORE_CELL_BY_ID[npc.id];
+    const rawPt = cell
+      ? wikiCellToWorld(cell[0], cell[1], 224, townMap.width)
+      : { x: npc.x, y: npc.y };
+    const safePt = placeNpcClear(rawPt.x, rawPt.y, townMap, getPlacedList('town'));
+    npc.x = safePt.x;
+    npc.y = safePt.y;
+    getPlacedList('town').push({ x: npc.x, y: npc.y });
+    continue;
+  }
   const rawCore = CORE_MAPS[npc.mapId];
   const scaledMap = MAPS[npc.mapId];
   if (rawCore && scaledMap && rawCore.width > 0) {
     const sc = scaledMap.width / rawCore.width;
-    npc.x = Math.round(npc.x * sc);
-    npc.y = Math.round(npc.y * sc);
+    const safePt = placeNpcClear(Math.round(npc.x * sc), Math.round(npc.y * sc), scaledMap, getPlacedList(npc.mapId));
+    npc.x = safePt.x;
+    npc.y = safePt.y;
+    getPlacedList(npc.mapId).push({ x: npc.x, y: npc.y });
   }
 }
 
-// Guarantee npc_shadow_rebirth is clear of void obstacles on scaled jaturakon_temple_field05
+// Place npc_shadow_rebirth at the authentic Asura Online แท่นพิธีกรรม [28, 52] on jaturakon_temple_field05
 const jatuMap = MAPS.jaturakon_temple_field05;
 if (jatuMap) {
   const shadowNpc = CORE_NPCS.find((n) => n.id === 'npc_shadow_rebirth');
   if (shadowNpc) {
-    const safePt = snapClearPos(jatuMap.spawnX + 120, jatuMap.spawnY, jatuMap.obstacles, jatuMap.width, jatuMap.height, 26);
+    const jatuDetail = WIKI_MAP_DETAILS.jaturakon_temple_field05;
+    const podiumEntry = jatuDetail?.n.find(([, , name]) => name === 'แท่นพิธีกรรม');
+    const rawPt =
+      jatuDetail && podiumEntry
+        ? wikiCellToWorld(podiumEntry[0], podiumEntry[1], jatuDetail.g, jatuMap.width)
+        : { x: jatuMap.spawnX + 120, y: jatuMap.spawnY };
+    const safePt = placeNpcClear(rawPt.x, rawPt.y, jatuMap, getPlacedList('jaturakon_temple_field05'));
     shadowNpc.x = safePt.x;
     shadowNpc.y = safePt.y;
+    getPlacedList('jaturakon_temple_field05').push({ x: shadowNpc.x, y: shadowNpc.y });
   }
+}
+
+// Populate authentic Asura Wiki NPCs across all 250 Wiki maps AND their Core map aliases (town/meadow/forest/volcano/boss_sanctum)
+const populateWikiNpcsForTargetMap = (targetMapId: string, wikiSlug: string) => {
+  const detail = WIKI_MAP_DETAILS[wikiSlug];
+  const mapDef = MAPS[targetMapId];
+  if (!detail || !detail.n || detail.n.length === 0 || !mapDef) return;
+
+  const placed = getPlacedList(targetMapId);
+  const seenNames = new Set<string>();
+  const seenCoordSprite = new Set<string>();
+  let idx = 0;
+
+  for (const [cx, cy, name, rawRole, imgFile] of detail.n) {
+    if (!name || !imgFile || imgFile === 'none.png') continue;
+    if (
+      !rawRole &&
+      (name.startsWith('ป้าย') ||
+        name.startsWith('แผนที่') ||
+        name.startsWith('บ้าน') ||
+        name.startsWith('แท่นหิน') ||
+        name.startsWith('เปิดจดหมาย') ||
+        name.startsWith('บ่อน้ำ') ||
+        name.startsWith('กล่องเสบียง'))
+    ) {
+      continue;
+    }
+    // jaturakon_temple_field05 already hosts npc_shadow_rebirth at the exact แท่นพิธีกรรม podium
+    if (wikiSlug === 'jaturakon_temple_field05' && name === 'แท่นพิธีกรรม') continue;
+
+    const coordSpriteKey = `${cx},${cy}:${imgFile}`;
+    if (seenCoordSprite.has(coordSpriteKey)) continue;
+    seenCoordSprite.add(coordSpriteKey);
+
+    const normName = normalizeWikiNpcNameKey(name);
+    if (seenNames.has(normName)) continue;
+    seenNames.add(normName);
+
+    const role = inferWikiNpcRole(rawRole, name, imgFile);
+    const rawPos = wikiCellToWorld(cx, cy, detail.g, mapDef.width);
+    const pos = placeNpcClear(rawPos.x, rawPos.y, mapDef, placed);
+    placed.push({ x: pos.x, y: pos.y });
+    idx += 1;
+    WIKI_MAP_NPCS.push({
+      id: `npc_wiki_${targetMapId}_${idx}`,
+      name,
+      title: npcTitleForRole(role, rawRole),
+      mapId: targetMapId,
+      x: pos.x,
+      y: pos.y,
+      role,
+      greeting: npcGreetingForRole(role, name),
+      color: npcColorForRole(role),
+      wikiImgUrl: `/api/asura-dress/npc/${imgFile}`,
+    });
+  }
+};
+
+for (const slug of Object.keys(WIKI_MAP_DETAILS)) {
+  populateWikiNpcsForTargetMap(slug, slug);
+}
+for (const [coreMapId, wikiSlug] of Object.entries(CORE_WIKI_ALIAS)) {
+  populateWikiNpcsForTargetMap(coreMapId, wikiSlug);
 }
 
 export const NPCS: NpcDef[] = [...CORE_NPCS, ...WIKI_MAP_NPCS];

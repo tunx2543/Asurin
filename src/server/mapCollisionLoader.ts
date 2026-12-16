@@ -9,6 +9,7 @@ import {
   isPointInMainWalkableArea,
   type MapCollisionData,
   registerMapCollision,
+  snapNpcToWalkableClearSpot,
   snapToWalkableGrid,
 } from '../shared/mapCollision';
 import type { MapId } from '../shared/types';
@@ -168,13 +169,23 @@ function snapMapEntitiesDeterministically(mapId: MapId): void {
     }
   }
 
+  const placedNpcs: Array<{ x: number; y: number }> = [];
   for (const npc of NPCS) {
     if (npc.mapId !== mapId) continue;
-    if (!isPointInMainWalkableArea(mapId, npc.x, npc.y, 14, mapDef.width, mapDef.height)) {
-      const safe = snapToWalkableGrid(mapId, npc.x, npc.y, mapDef.width, mapDef.height, 14, true);
-      npc.x = safe.x;
-      npc.y = safe.y;
-    }
+    const safe = snapNpcToWalkableClearSpot(
+      mapId,
+      npc.x,
+      npc.y,
+      mapDef.width,
+      mapDef.height,
+      14,
+      mapDef.portals,
+      placedNpcs,
+      42,
+    );
+    npc.x = safe.x;
+    npc.y = safe.y;
+    placedNpcs.push({ x: npc.x, y: npc.y });
   }
 }
 
