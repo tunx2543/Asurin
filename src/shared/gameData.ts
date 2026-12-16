@@ -1193,7 +1193,13 @@ function inferWikiNpcRole(rawRole: string, name: string, imgFile = ''): NpcDef['
     return 'crafter';
   }
   // Shops
-  if (r.includes('ร้านค้า') || r.includes('พ่อค้า') || name.includes('ขายของ') || name.includes('คนจ่ายยา')) {
+  if (
+    r.includes('ร้านค้า') ||
+    r.includes('พ่อค้า') ||
+    name.includes('ขายของ') ||
+    name.includes('คนจ่ายยา') ||
+    name.includes('แม่ค้า')
+  ) {
     return 'shop';
   }
   // Guild / Battle Arena / Town Administration

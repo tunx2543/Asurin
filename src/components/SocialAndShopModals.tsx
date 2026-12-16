@@ -39,8 +39,15 @@ export type SocialModalId =
   | 'trade'
   | 'settings';
 
+export interface SocialNpcContext {
+  name: string;
+  badgeLabel: string;
+  serviceSummary: string;
+}
+
 interface SocialAndShopModalsProps {
   modal: SocialModalId;
+  npcContext?: SocialNpcContext | null;
   self: PlayerState;
   players: PublicPlayer[];
   party?: PartyInfo | null;
@@ -87,6 +94,7 @@ const RARITY_STYLE: Record<GachaRewardResult['rarity'], string> = {
 
 export const SocialAndShopModals: React.FC<SocialAndShopModalsProps> = ({
   modal,
+  npcContext = null,
   self,
   players,
   party,
@@ -164,7 +172,14 @@ export const SocialAndShopModals: React.FC<SocialAndShopModalsProps> = ({
             {modal === 'guild' && <Shield className="w-5 h-5 text-amber-300 shrink-0" />}
             {modal === 'trade' && <Coins className="w-5 h-5 text-amber-300 shrink-0" />}
             {modal === 'settings' && <Settings className="w-5 h-5 text-sky-300 shrink-0" />}
-            <h2 className="text-sm sm:text-base font-bold text-amber-200 truncate">{titleByModal[modal]}</h2>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-amber-200 truncate">
+                {npcContext ? `${npcContext.name} · ${npcContext.badgeLabel}` : titleByModal[modal]}
+              </h2>
+              {npcContext && (
+                <p className="text-[11px] text-stone-300 truncate">{npcContext.serviceSummary}</p>
+              )}
+            </div>
           </div>
           <button
             type="button"

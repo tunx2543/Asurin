@@ -851,36 +851,120 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     const cosF = nx;
     const sinF = ny;
     ctx.save();
-    ctx.globalAlpha = trailAlpha * 0.78;
-    if (weaponKind === 'sword' || weaponKind === 'greatsword' || weaponKind === 'axe' || weaponKind === 'mace' || weaponKind === 'whip') {
+    ctx.globalAlpha = trailAlpha * 0.82;
+    if (weaponKind === 'sword' || weaponKind === 'greatsword' || weaponKind === 'axe') {
       ctx.strokeStyle = trailColor;
-      ctx.lineWidth = weaponKind === 'greatsword' || weaponKind === 'axe' ? 4.5 : 3.4;
+      ctx.lineWidth = weaponKind === 'greatsword' || weaponKind === 'axe' ? 5.2 : 3.4;
       ctx.lineCap = 'round';
       const arcSweep = Math.min(1, swingProgress / 0.62);
-      const aStart = facingAngle - swingSign * 1.1;
-      const aEnd = aStart + swingSign * arcSweep * 2.2;
+      const aStart = facingAngle - swingSign * 1.15;
+      const aEnd = aStart + swingSign * arcSweep * 2.3;
       ctx.beginPath();
       ctx.arc(trailOriginX, trailOriginY, weaponReach, aStart, aEnd, swingSign < 0);
       ctx.stroke();
-    } else if (weaponKind === 'spear') {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(trailOriginX, trailOriginY, weaponReach * 0.88, aStart + swingSign * 0.25, aEnd, swingSign < 0);
+      ctx.stroke();
+    } else if (weaponKind === 'mace') {
       ctx.strokeStyle = trailColor;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 4.6;
+      ctx.lineCap = 'round';
+      const arcSweep = Math.min(1, swingProgress / 0.58);
+      const aStart = facingAngle - swingSign * 1.05;
+      const aEnd = aStart + swingSign * arcSweep * 2.05;
+      ctx.beginPath();
+      ctx.arc(trailOriginX, trailOriginY, weaponReach * 0.92, aStart, aEnd, swingSign < 0);
+      ctx.stroke();
+      const tipX = trailOriginX + Math.cos(aEnd) * weaponReach * 0.92;
+      const tipY = trailOriginY + Math.sin(aEnd) * weaponReach * 0.92;
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(tipX, tipY, 3.8 * trailAlpha, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (weaponKind === 'whip') {
+      const lashLen = weaponReach + 16;
+      const px = -sinF;
+      const py = cosF;
+      const wave = Math.sin(swingProgress * Math.PI * 4) * 11;
+      ctx.strokeStyle = trailColor;
+      ctx.lineWidth = 2.6;
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(trailOriginX + cosF * 8, trailOriginY + sinF * 8);
+      ctx.moveTo(trailOriginX, trailOriginY);
+      ctx.bezierCurveTo(
+        trailOriginX + cosF * (lashLen * 0.35) + px * wave,
+        trailOriginY + sinF * (lashLen * 0.35) + py * wave,
+        trailOriginX + cosF * (lashLen * 0.72) - px * wave,
+        trailOriginY + sinF * (lashLen * 0.72) - py * wave,
+        trailOriginX + cosF * lashLen,
+        trailOriginY + sinF * lashLen,
+      );
+      ctx.stroke();
+    } else if (weaponKind === 'spear') {
+      ctx.strokeStyle = trailColor;
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(trailOriginX + cosF * 6, trailOriginY + sinF * 6);
+      ctx.lineTo(trailOriginX + cosF * (weaponReach + 14), trailOriginY + sinF * (weaponReach + 14));
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(trailOriginX + cosF * 12, trailOriginY + sinF * 12);
       ctx.lineTo(trailOriginX + cosF * (weaponReach + 12), trailOriginY + sinF * (weaponReach + 12));
       ctx.stroke();
     } else if (weaponKind === 'dagger' || weaponKind === 'knuckle') {
       ctx.strokeStyle = trailColor;
-      ctx.lineWidth = 2.4;
+      ctx.lineWidth = 2.6;
       ctx.beginPath();
-      ctx.arc(trailOriginX + cosF * 6, trailOriginY + sinF * 6, Math.min(18, weaponReach * 0.75), facingAngle - 0.8, facingAngle + 0.8);
+      ctx.arc(trailOriginX + cosF * 7, trailOriginY + sinF * 7, Math.min(18, weaponReach * 0.75), facingAngle - 0.85, facingAngle + 0.85);
+      ctx.stroke();
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(trailOriginX + cosF * 9, trailOriginY + sinF * 9, Math.min(14, weaponReach * 0.58), facingAngle - 0.55, facingAngle + 0.55);
+      ctx.stroke();
+    } else if (weaponKind === 'gun') {
+      const mx = trailOriginX + cosF * 18;
+      const my = trailOriginY + sinF * 18;
+      if (swingProgress < 0.45) {
+        const flashR = (1 - swingProgress / 0.45) * 9 + 3;
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.arc(mx, my, flashR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#f97316';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(mx, my);
+        ctx.lineTo(mx + cosF * 14, my + sinF * 14);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.75)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(mx + cosF * (8 + swingProgress * 10), my + sinF * (8 + swingProgress * 10), 4 + swingProgress * 7, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (weaponKind === 'bow') {
+      ctx.strokeStyle = trailColor;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(trailOriginX + cosF * 8, trailOriginY + sinF * 8);
+      ctx.lineTo(trailOriginX + cosF * (20 + swingProgress * 12), trailOriginY + sinF * (20 + swingProgress * 12));
       ctx.stroke();
     } else if (weaponKind === 'staff' || weaponKind === 'orb') {
       ctx.strokeStyle = trailColor;
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 2.0;
       ctx.beginPath();
-      ctx.arc(trailOriginX + cosF * 14, trailOriginY + sinF * 14, 7 + swingProgress * 6, 0, Math.PI * 2);
+      ctx.arc(trailOriginX + cosF * 14, trailOriginY + sinF * 14, 7 + swingProgress * 7, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(trailOriginX + cosF * 14, trailOriginY + sinF * 14, 4 + swingProgress * 4, swingProgress * 6, swingProgress * 6 + Math.PI * 1.2);
       ctx.stroke();
     }
     ctx.restore();

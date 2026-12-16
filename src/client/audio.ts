@@ -1,3 +1,5 @@
+import type { WeaponVisualKind } from '../shared/types';
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
   public muted = false;
@@ -42,9 +44,30 @@ class SoundEngine {
     osc.stop(now + duration);
   }
 
-  public playSwing(isMagic: boolean) {
-    if (isMagic) {
-      this.playTone(540, 260, 0.14, 'sine', 0.06);
+  public playSwing(isMagic: boolean, weaponKind?: WeaponVisualKind) {
+    if (weaponKind === 'gun') {
+      this.playTone(340, 70, 0.11, 'square', 0.075);
+      this.playTone(920, 180, 0.06, 'sawtooth', 0.045);
+      return;
+    }
+    if (weaponKind === 'bow') {
+      this.playTone(460, 210, 0.1, 'triangle', 0.055);
+      return;
+    }
+    if (weaponKind === 'whip') {
+      this.playTone(680, 160, 0.11, 'sawtooth', 0.055);
+      return;
+    }
+    if (weaponKind === 'axe' || weaponKind === 'greatsword' || weaponKind === 'mace') {
+      this.playTone(185, 65, 0.14, 'sawtooth', 0.065);
+      return;
+    }
+    if (weaponKind === 'dagger' || weaponKind === 'knuckle') {
+      this.playTone(390, 140, 0.075, 'triangle', 0.05);
+      return;
+    }
+    if (isMagic || weaponKind === 'staff' || weaponKind === 'orb') {
+      this.playTone(580, 290, 0.14, 'sine', 0.06);
     } else {
       this.playTone(260, 95, 0.1, 'sawtooth', 0.05);
     }

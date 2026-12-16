@@ -43,12 +43,6 @@ FASHION_MASKS.push(...DPACK_EXTRA_MASKS);
 FASHION_WINGS.push(...DPACK_EXTRA_WINGS);
 FASHION_MOUNTS.push(...DPACK_EXTRA_MOUNTS);
 
-FASHION_COSTUMES.push(...DPACK_EXTRA_COSTUMES);
-FASHION_HELMETS.push(...DPACK_EXTRA_HELMETS);
-FASHION_MASKS.push(...DPACK_EXTRA_MASKS);
-FASHION_WINGS.push(...DPACK_EXTRA_WINGS);
-FASHION_MOUNTS.push(...DPACK_EXTRA_MOUNTS);
-
 const FASHION_LOOKUP: Record<FashionCategory, Map<string, FashionItemDef>> = {
   costume: new Map(FASHION_COSTUMES.map((it) => [String(it.id), it])),
   helmet: new Map(FASHION_HELMETS.map((it) => [String(it.id), it])),

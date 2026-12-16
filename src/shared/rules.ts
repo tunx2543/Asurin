@@ -31,6 +31,7 @@ import type {
   PlayerState,
   ProfessionProgress,
   RaceId,
+  SkillVfxStyle,
   SpiritBonus,
   WeaponElement,
   WeaponVisualKind,
@@ -70,6 +71,63 @@ export function getWeaponVisualKind(weaponItemId?: string, classId?: JobId): Wea
   if (/สนับ|หมัด/.test(firstWep)) return 'knuckle';
   if (/แส้/.test(firstWep)) return 'whip';
   return 'sword';
+}
+
+export function getBasicAttackVfxStyle(weaponKind: WeaponVisualKind, classId?: JobId): SkillVfxStyle {
+  switch (weaponKind) {
+    case 'spear':
+      return 'spear_thrust';
+    case 'bow':
+      return 'arrow_shot';
+    case 'gun':
+      return 'bullet_shot';
+    case 'dagger':
+      return 'dagger_flurry';
+    case 'knuckle':
+      return 'punch_combo';
+    case 'axe':
+    case 'greatsword':
+      return 'axe_cleave';
+    case 'whip':
+      return 'whip_lash';
+    case 'mace':
+      return 'mace_smite';
+    case 'staff':
+    case 'orb':
+      return 'magic_bolt';
+    case 'sword':
+    default:
+      if (
+        classId === 'wizard' ||
+        classId === 'caster' ||
+        classId === 'warlock' ||
+        classId === 'magician' ||
+        classId === 'oracle' ||
+        classId === 'necrolyte'
+      ) {
+        return 'magic_bolt';
+      }
+      return 'slash';
+  }
+}
+
+export function getElementAccentColor(element?: WeaponElement | string | null, fallback = '#f8fafc'): string {
+  switch ((element || '').trim()) {
+    case 'ธาตุไฟ':
+      return '#f97316';
+    case 'ธาตุน้ำ':
+      return '#38bdf8';
+    case 'ธาตุดิน':
+      return '#d97706';
+    case 'ธาตุลม':
+      return '#4ade80';
+    case 'ธาตุแสง':
+      return '#fde047';
+    case 'ธาตุมืด':
+      return '#a855f7';
+    default:
+      return fallback;
+  }
 }
 
 export function getBuffProfileLabel(profile?: BuffProfileId | null): string {

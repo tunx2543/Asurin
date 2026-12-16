@@ -6,8 +6,17 @@ import { calculateSpiritBonuses, canAdvanceJob, canDrawSpirit } from '../shared/
 import type { JobId, PlayerState, RaceId } from '../shared/types';
 import { AsuraSkillIcon } from './AsuraItemIcon';
 
+export interface JobsNpcContext {
+  name: string;
+  badgeLabel: string;
+  serviceSummary: string;
+  recommendedRace?: RaceId;
+  focusJobs?: JobId[];
+}
+
 interface JobsModalProps {
   self: PlayerState;
+  npcContext?: JobsNpcContext | null;
   onClose: () => void;
   onAdvanceJob: (targetJobId: JobId) => void;
   onDrawSpirit: (jobId: JobId) => void;
@@ -16,13 +25,19 @@ interface JobsModalProps {
 
 export const JobsModal: React.FC<JobsModalProps> = ({
   self,
+  npcContext = null,
   onClose,
   onAdvanceJob,
   onDrawSpirit,
   onTrialBoost,
 }) => {
-  const [raceTab, setRaceTab] = useState<RaceId>(self.race);
-  const [selectedJobId, setSelectedJobId] = useState<JobId>(self.classId);
+  const initialRace: RaceId = npcContext?.recommendedRace ?? self.race;
+  const initialJob: JobId =
+    npcContext?.focusJobs && npcContext.focusJobs.length > 0 && !npcContext.focusJobs.includes(self.classId)
+      ? npcContext.focusJobs[0]
+      : self.classId;
+  const [raceTab, setRaceTab] = useState<RaceId>(initialRace);
+  const [selectedJobId, setSelectedJobId] = useState<JobId>(initialJob);
 
   const raceJobs = JOB_ORDER.map((id) => JOBS[id]).filter((j) => j.race === raceTab);
   const t0Jobs = raceJobs.filter((j) => j.tier === 'T0');
@@ -94,10 +109,16 @@ export const JobsModal: React.FC<JobsModalProps> = ({
           <div>
             <h2 className="text-base font-bold text-amber-200 flex items-center gap-2">
               <Crown className="w-4 h-4 text-amber-400" />
-              ผังสายอาชีพ 22 อาชีพ & ดวงจิตแห่งอาชีพ
+              {npcContext ? `${npcContext.name} · ${npcContext.badgeLabel}` : 'ผังสายอาชีพ 22 อาชีพ & ดวงจิตแห่งอาชีพ'}
             </h2>
             <p className="text-xs text-stone-300">
-              เผ่าปัจจุบัน: <strong className="text-amber-300">{self.race === 'human' ? 'เผ่ามนุษย์ (14 อาชีพ)' : 'เผ่าอสุรา (8 อาชีพ)'}</strong> · อาชีพ: <strong className="text-emerald-300">{JOBS[self.classId].name}</strong> · Lv.{self.level}
+              {npcContext ? (
+                <span>{npcContext.serviceSummary}</span>
+              ) : (
+                <>
+                  เผ่าปัจจุบัน: <strong className="text-amber-300">{self.race === 'human' ? 'เผ่ามนุษย์ (14 อาชีพ)' : 'เผ่าอสุรา (8 อาชีพ)'}</strong> · อาชีพ: <strong className="text-emerald-300">{JOBS[self.classId].name}</strong> · Lv.{self.level}
+                </>
+              )}
             </p>
           </div>
           <div className="flex items-center gap-2">

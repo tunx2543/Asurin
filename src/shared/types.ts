@@ -126,20 +126,32 @@ export type BuffProfileId =
 
 export type SkillVfxStyle =
   | 'slash'
+  | 'axe_cleave'
+  | 'dagger_flurry'
   | 'cross_slash'
   | 'whirlwind'
+  | 'whip_lash'
+  | 'mace_smite'
   | 'spear_thrust'
   | 'punch_combo'
   | 'dash_strike'
   | 'arrow_shot'
+  | 'bullet_shot'
   | 'arrow_rain'
+  | 'shuriken_storm'
+  | 'rock_throw'
+  | 'magic_bolt'
+  | 'magic_arrow'
   | 'fire_pillar'
   | 'meteor'
   | 'ice_frost'
   | 'lightning'
   | 'earth_quake'
   | 'holy_beam'
+  | 'holy_cross'
+  | 'sun_flare'
   | 'dark_void'
+  | 'dark_rain'
   | 'poison_smoke'
   | 'coin_toss'
   | 'spirit_nova'
@@ -172,6 +184,7 @@ export interface SkillDef {
   color: string;
   isSpiritSkill?: boolean;
   vfxStyle?: SkillVfxStyle;
+  asuraEffectName?: string;
   buffProfile?: BuffProfileId;
   hitCount?: number;
   drainHpPct?: number;
@@ -603,6 +616,7 @@ export interface PlayerState {
   fashion: FashionLoadout;
   ownedFashionKeys: string[];
   mapId: MapId;
+  respawnMapId?: MapId;
   x: number;
   y: number;
   dirX: number;
@@ -746,6 +760,8 @@ export interface CombatEffectEvent {
     | 'boss_slam'
     | 'level_up';
   vfxStyle?: SkillVfxStyle;
+  asuraEffectName?: string;
+  weaponKind?: WeaponVisualKind;
   hitCount?: number;
   dirX?: number;
   dirY?: number;
@@ -836,7 +852,13 @@ export type ClientMessage =
   | { type: 'use_item'; itemUid: string }
   | { type: 'equip_item'; itemUid: string }
   | { type: 'buy_item'; itemId: string }
-  | { type: 'sell_item'; itemUid: string }
+  | { type: 'sell_item'; itemUid: string; npcId?: string }
+  | {
+      type: 'npc_action';
+      npcId: string;
+      action: 'buffy_buff' | 'bind_respawn' | 'sell_all_materials' | 'fortune_element';
+      param?: string;
+    }
   | {
       type: 'upgrade_equip';
       slot: EquipSlot;

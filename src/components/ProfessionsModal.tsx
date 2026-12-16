@@ -5,8 +5,16 @@ import { getItemDef, professionExpRequired } from '../shared/rules';
 import type { PlayerState } from '../shared/types';
 import { AsuraItemIcon } from './AsuraItemIcon';
 
+export interface ProfessionsNpcContext {
+  name: string;
+  badgeLabel: string;
+  serviceSummary: string;
+  focusProfId?: number;
+}
+
 interface ProfessionsModalProps {
   self: PlayerState;
+  npcContext?: ProfessionsNpcContext | null;
   onClose: () => void;
   onCraftRecipe: (recipeId: number, count?: number) => void;
 }
@@ -14,9 +22,14 @@ interface ProfessionsModalProps {
 const CRAFT_PROFESSIONS = ASURA_PROFESSIONS.filter((p) => p.group !== 0);
 const PAGE_SIZE = 32;
 
-export const ProfessionsModal: React.FC<ProfessionsModalProps> = ({ self, onClose, onCraftRecipe }) => {
+export const ProfessionsModal: React.FC<ProfessionsModalProps> = ({
+  self,
+  npcContext = null,
+  onClose,
+  onCraftRecipe,
+}) => {
   const [view, setView] = useState<'craft' | 'skills'>('craft');
-  const [profFilter, setProfFilter] = useState<number>(0);
+  const [profFilter, setProfFilter] = useState<number>(npcContext?.focusProfId ?? 0);
   const [search, setSearch] = useState('');
   const [onlyCraftable, setOnlyCraftable] = useState(false);
   const [page, setPage] = useState(0);
@@ -87,10 +100,14 @@ export const ProfessionsModal: React.FC<ProfessionsModalProps> = ({ self, onClos
           <div>
             <h2 className="text-base font-bold text-amber-200 flex items-center gap-2">
               <Hammer className="w-4 h-4 text-emerald-400" />
-              การงาน 20 สาย & โรงคราฟต์ (Asura Professions)
+              {npcContext
+                ? `${npcContext.name} · ${npcContext.badgeLabel}`
+                : 'การงาน 20 สาย & โรงคราฟต์ (Asura Professions)'}
             </h2>
             <p className="text-xs text-stone-300">
-              เก็บวัตถุดิบจากจุดเก็บเกี่ยวตามแผนที่ · ล่า/ลอกหนังจากมอนสเตอร์ · ผลิตไอเทมจริงครบ {ASURA_CRAFT_RECIPES.length} สูตร
+              {npcContext
+                ? npcContext.serviceSummary
+                : `เก็บวัตถุดิบจากจุดเก็บเกี่ยวตามแผนที่ · ล่า/ลอกหนังจากมอนสเตอร์ · ผลิตไอเทมจริงครบ ${ASURA_CRAFT_RECIPES.length} สูตร`}
             </p>
           </div>
           <div className="flex items-center gap-3">

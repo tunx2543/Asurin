@@ -73,9 +73,17 @@ export type SystemsTab =
   | 'exchange'
   | 'archives';
 
+export interface SystemsNpcContext {
+  name: string;
+  badgeLabel: string;
+  serviceSummary: string;
+  exchangeGroup?: 'parvel' | 'marvel' | 'pet' | 'gem' | 'debium' | 'rebirth' | 'all';
+}
+
 interface SystemsModalProps {
   self: PlayerState;
   initialTab?: SystemsTab;
+  npcContext?: SystemsNpcContext | null;
   onClose: () => void;
   onOpenModal?: (modal: HudModalId) => void;
   onWarpMap?: (mapId: MapId) => void;
@@ -122,6 +130,7 @@ const SLOT_LABELS: Record<EquipSlot, string> = {
 export const SystemsModal: React.FC<SystemsModalProps> = ({
   self,
   initialTab = 'refine',
+  npcContext = null,
   onClose,
   onOpenModal,
   onWarpMap,
@@ -141,6 +150,14 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
   onRerollPetSkills,
   onExchangeItem,
 }) => {
+  const initialExchangeCat =
+    npcContext?.exchangeGroup === 'pet'
+      ? 'pet'
+      : npcContext?.exchangeGroup === 'rebirth'
+        ? 'mount'
+        : npcContext?.exchangeGroup === 'gem' || npcContext?.exchangeGroup === 'debium'
+          ? 'upgrade'
+          : 'all';
   const [tab, setTab] = useState<SystemsTab>(initialTab);
   const [selectedSlot, setSelectedSlot] = useState<EquipSlot>('weapon');
   const [debiumId, setDebiumId] = useState<string>('stone_upgrade');
@@ -151,7 +168,7 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
   const [selectedTabletId, setSelectedTabletId] = useState<string>('wiki_9994');
   const [gemTypePick, setGemTypePick] = useState<'attack' | 'defense' | 'support'>('attack');
   const [gemStatIdx, setGemStatIdx] = useState<number>(0);
-  const [exchangeCat, setExchangeCat] = useState<string>('all');
+  const [exchangeCat, setExchangeCat] = useState<string>(initialExchangeCat);
   const [rebirthMode, setRebirthMode] = useState<'quest' | 'billa'>('quest');
   const [quizSeed, setQuizSeed] = useState<number>(0);
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
@@ -296,10 +313,14 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
           <div>
             <h2 className="text-base font-bold text-amber-200 flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-fuchsia-400" />
-              ระบบพัฒนาอุปกรณ์ คู่หู สัตว์ขี่ และแลกของ (Asura Systems)
+              {npcContext
+                ? `${npcContext.name} · ${npcContext.badgeLabel}`
+                : 'ระบบพัฒนาอุปกรณ์ คู่หู สัตว์ขี่ และแลกของ (Asura Systems)'}
             </h2>
             <p className="text-xs text-stone-300">
-              เสริมพลังจริงทุกช่องสวมใส่ · ปลุกพลังคู่หู 21 ชนิด · พัฒนาร่างสัตว์ขี่ · แลกไอเทมระดับสูง
+              {npcContext
+                ? npcContext.serviceSummary
+                : 'เสริมพลังจริงทุกช่องสวมใส่ · ปลุกพลังคู่หู 21 ชนิด · พัฒนาร่างสัตว์ขี่ · แลกไอเทมระดับสูง'}
             </p>
           </div>
           <div className="flex items-center gap-3">

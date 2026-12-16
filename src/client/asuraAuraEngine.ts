@@ -117,6 +117,16 @@ export function loadAsuraEffect(name: string): Promise<AsuraEffectData | null> {
   return promise;
 }
 
+export function preloadAsuraEffects(names: Array<string | null | undefined>) {
+  const seen = new Set<string>();
+  for (const raw of names) {
+    const name = raw?.trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    void getLoadedAsuraEffect(name);
+  }
+}
+
 export function getLoadedAsuraEffect(name: string | null | undefined): AsuraEffectData | null {
   if (!name) return null;
   const loaded = loadedEffects.get(name);
@@ -127,12 +137,33 @@ export function getLoadedAsuraEffect(name: string | null | undefined): AsuraEffe
   return null;
 }
 
+function getEffectTotalTicks(eff: AsuraEffectData): number {
+  const fr = eff.frames;
+  if (!fr || fr.length === 0) return 0;
+  return eff.frame_count || fr.reduce((s, f) => s + (f.repeat || 1), 0);
+}
+
 function frameAt(eff: AsuraEffectData, tick: number): AsuraEffectFrame | null {
   const fr = eff.frames;
   if (!fr || fr.length === 0) return null;
-  const total = eff.frame_count || fr.reduce((s, f) => s + (f.repeat || 1), 0);
+  const total = getEffectTotalTicks(eff);
   if (total <= 0) return fr[0];
   let t = Math.abs(Math.floor(tick)) % total;
+  for (let i = 0; i < fr.length; i += 1) {
+    const rep = fr[i].repeat || 1;
+    if (t < rep) return fr[i];
+    t -= rep;
+  }
+  return fr[fr.length - 1];
+}
+
+function frameAtProgress(eff: AsuraEffectData, progress: number): AsuraEffectFrame | null {
+  const fr = eff.frames;
+  if (!fr || fr.length === 0) return null;
+  const total = getEffectTotalTicks(eff);
+  if (total <= 0) return fr[0];
+  const clamped = Math.max(0, Math.min(0.9999, progress));
+  let t = Math.floor(clamped * total);
   for (let i = 0; i < fr.length; i += 1) {
     const rep = fr[i].repeat || 1;
     if (t < rep) return fr[i];
@@ -214,17 +245,18 @@ function getLightCopyCanvas(
   return c;
 }
 
-export function drawAsuraEffect(
+function renderAsuraEffectFrame(
   ctx: CanvasRenderingContext2D,
   eff: AsuraEffectData,
-  tick: number,
+  fr: AsuraEffectFrame,
   ax: number,
   ay: number,
   anchors?: Record<number, [number, number]> | null,
+  scale = 1,
+  alphaMul = 1,
 ) {
-  const at = anchors ?? ON_FOOT_ANCHORS;
-  const fr = frameAt(eff, tick);
   if (!fr?.parts) return;
+  const at = anchors ?? ON_FOOT_ANCHORS;
 
   for (const p of fr.parts) {
     const rec = eff.images[p.index];
@@ -254,24 +286,24 @@ export function drawAsuraEffect(
       src = getLightCopyCanvas(src, `${eff.name}/${p.index}/${a32}`);
     }
 
-    const z = p.zoom ? p.zoom / 10 : 0;
+    const z = (p.zoom ? p.zoom / 10 : 1) * scale;
     const cw = rec.cw || eff.canvas[0] || 128;
     const ch = rec.ch || eff.canvas[1] || 128;
-    const sw = z > 0 ? Math.floor(cw * z) : cw;
-    const sh = z > 0 ? Math.floor(ch * z) : ch;
+    const sw = Math.floor(cw * z);
+    const sh = Math.floor(ch * z);
     const pa = at[p.over_head || 0] || at[0];
-    const dx = ax + pa[0] + 1 - (p.ref_x || 0) - Math.floor(sw / 2);
-    const dy = ay + pa[1] + 1 - (p.ref_y || 0) - Math.floor(sh / 2);
-    const ix = dx + (z > 0 ? Math.floor(rec.ox * z) : rec.ox);
-    const iy = dy + (z > 0 ? Math.floor(rec.oy * z) : rec.oy);
-    const iw = z > 0 ? Math.floor(rec.w * z) : rec.w;
-    const ih = z > 0 ? Math.floor(rec.h * z) : rec.h;
+    const dx = ax + (pa[0] + 1 - (p.ref_x || 0)) * scale - Math.floor(sw / 2);
+    const dy = ay + (pa[1] + 1 - (p.ref_y || 0)) * scale - Math.floor(sh / 2);
+    const ix = dx + Math.floor(rec.ox * z);
+    const iy = dy + Math.floor(rec.oy * z);
+    const iw = Math.floor(rec.w * z);
+    const ih = Math.floor(rec.h * z);
 
     if (iw <= 0 || ih <= 0) continue;
 
     ctx.save();
     ctx.imageSmoothingEnabled = false;
-    if (alpha !== 1) ctx.globalAlpha *= alpha;
+    ctx.globalAlpha *= alpha * alphaMul;
     if (p.lighten) ctx.globalCompositeOperation = 'lighter';
     if (p.rotation) {
       ctx.translate(ix + iw / 2, iy + ih / 2);
@@ -283,3 +315,34 @@ export function drawAsuraEffect(
     ctx.restore();
   }
 }
+
+export function drawAsuraEffect(
+  ctx: CanvasRenderingContext2D,
+  eff: AsuraEffectData,
+  tick: number,
+  ax: number,
+  ay: number,
+  anchors?: Record<number, [number, number]> | null,
+) {
+  const fr = frameAt(eff, tick);
+  if (!fr) return;
+  renderAsuraEffectFrame(ctx, eff, fr, ax, ay, anchors, 1, 1);
+}
+
+export function drawAsuraEffectOneShot(
+  ctx: CanvasRenderingContext2D,
+  eff: AsuraEffectData,
+  elapsedMs: number,
+  durationMs: number,
+  ax: number,
+  ay: number,
+  scale = 1,
+  alphaMul = 1,
+  anchors?: Record<number, [number, number]> | null,
+) {
+  const progress = Math.max(0, Math.min(0.9999, elapsedMs / Math.max(1, durationMs)));
+  const fr = frameAtProgress(eff, progress);
+  if (!fr) return;
+  renderAsuraEffectFrame(ctx, eff, fr, ax, ay, anchors, scale, alphaMul);
+}
+

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, RotateCw, X } from 'lucide-react';
+import { preloadAsuraEffects } from './client/asuraAuraEngine';
 import { soundEngine } from './client/audio';
 import { hasMapCollisionLoaded } from './client/mapCollisionClient';
 import { WorldRenderer } from './client/renderer';
@@ -13,6 +14,7 @@ import { isPointWalkableOnGrid, snapToWalkableGrid } from './shared/mapCollision
 import {
   calculateDerivedStats,
   createDefaultHotbar,
+  getWeaponVisualKind,
   resolveMapPosition,
 } from './shared/rules';
 import type {
@@ -480,6 +482,12 @@ export default function App() {
               setSnapshot(snap);
             }
 
+            if (msg.type === 'welcome' || prevSnap?.self.classId !== snap.self.classId) {
+              preloadAsuraEffects(
+                (CLASSES[snap.self.classId]?.skills ?? []).map((s) => s.asuraEffectName),
+              );
+            }
+
             if (snap.trade && !prevSnap?.trade && !activeModalRef.current) {
               setActiveNpc(null);
               setActiveModal('trade');
@@ -533,12 +541,13 @@ export default function App() {
               if (fx.kind === 'level_up') soundEngine.playLevelUp();
               else if (fx.kind === 'heal' || fx.vfxStyle === 'heal_light') soundEngine.playHeal();
               else if (
-                fx.kind === 'firestorm' ||
-                fx.kind === 'arrow_rain' ||
-                fx.kind === 'holy_nova' ||
-                fx.kind === 'buff' ||
-                fx.kind === 'dash' ||
-                (fx.vfxStyle && fx.vfxStyle !== 'slash' && fx.vfxStyle !== 'arrow_shot')
+                !fx.weaponKind &&
+                (fx.kind === 'firestorm' ||
+                  fx.kind === 'arrow_rain' ||
+                  fx.kind === 'holy_nova' ||
+                  fx.kind === 'buff' ||
+                  fx.kind === 'dash' ||
+                  (fx.vfxStyle && fx.vfxStyle !== 'slash' && fx.vfxStyle !== 'arrow_shot'))
               ) {
                 soundEngine.playSkill();
               }
@@ -712,7 +721,10 @@ export default function App() {
     }
     lastLocalBasicAttackAtRef.current = now;
     lastLocalSwingAtRef.current = now;
-    soundEngine.playSwing(cls.isMagicBasic);
+    soundEngine.playSwing(
+      cls.isMagicBasic,
+      getWeaponVisualKind(snap.self.equipped.weapon?.itemId, snap.self.classId),
+    );
     sendMsg({
       type: 'attack',
       targetMonsterUid: selectedMonsterRef.current ?? undefined,
@@ -851,25 +863,8 @@ export default function App() {
     keysPressedRef.current.clear();
     joystickVecRef.current = { sx: 0, sy: 0 };
     moveTargetRef.current = null;
-    if (npc.role === 'jobmaster') {
-      setActiveNpc(null);
-      setActiveModal('jobs');
-    } else if (npc.role === 'stylist') {
-      setActiveNpc(null);
-      setActiveModal('dressroom');
-    } else if (npc.role === 'crafter') {
-      setActiveNpc(null);
-      setActiveModal('professions');
-    } else if (npc.role === 'storage') {
-      setActiveNpc(null);
-      setActiveModal('storage');
-    } else if (npc.role === 'gacha') {
-      setActiveNpc(null);
-      setActiveModal('gacha');
-    } else {
-      setActiveModal(null);
-      setActiveNpc(npc);
-    }
+    setActiveModal(null);
+    setActiveNpc(npc);
   }, []);
 
   const handleInteractOrPickup = useCallback(() => {
@@ -1825,13 +1820,17 @@ export default function App() {
               soundEngine.playPickup();
               sendMsg({ type: 'equip_item', itemUid: uid });
             }}
-            onSellItem={(uid: string) => {
+            onSellItem={(uid: string, npcId?: string) => {
               soundEngine.playPickup();
-              sendMsg({ type: 'sell_item', itemUid: uid });
+              sendMsg({ type: 'sell_item', itemUid: uid, npcId });
             }}
             onBuyItem={(itemId: string) => {
               soundEngine.playPickup();
               sendMsg({ type: 'buy_item', itemId });
+            }}
+            onNpcAction={(npcId: string, action, param?: string) => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'npc_action', npcId, action, param });
             }}
             onUpgradeSlot={(payload) =>
               sendMsg({

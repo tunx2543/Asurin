@@ -1,8 +1,14 @@
 import React, { useState } from 'react';
-import { Compass, Crown, Gem, Hammer, MapPin, Package, Plus, Shield, ShieldCheck, Sparkles, Store, Users, X } from 'lucide-react';
+import { Compass, Crown, Flame, Gem, Hammer, Heart, MapPin, Package, Plus, Shield, ShieldCheck, Sparkles, Store, Train, Users, X } from 'lucide-react';
 import { PLAYER_TITLE_LIST } from '../shared/asuraSystemsData';
-import { CLASSES, MAP_ORDER, MAPS, QUESTS, SHOP_ITEM_IDS } from '../shared/gameData';
+import { CLASSES, MAP_ORDER, MAPS, MONSTERS, QUESTS, SHOP_ITEM_IDS } from '../shared/gameData';
 import {
+  ACADEMY_TRAINING_RECOMMENDATIONS,
+  BUFFY_BLESSINGS,
+  resolveNpcProfile,
+} from '../shared/npcCatalog';
+import {
+  ELEMENT_OPTIONS,
   calculateDerivedStats,
   calculateSpiritBonuses,
   canEquipItemForJob,
@@ -70,8 +76,13 @@ interface GameModalsProps {
   onSetTitle: (title: string) => void;
   onUseItem: (uid: string) => void;
   onEquipItem: (uid: string) => void;
-  onSellItem: (uid: string) => void;
+  onSellItem: (uid: string, npcId?: string) => void;
   onBuyItem: (itemId: string) => void;
+  onNpcAction: (
+    npcId: string,
+    action: 'buffy_buff' | 'bind_respawn' | 'sell_all_materials' | 'fortune_element',
+    param?: string,
+  ) => void;
   onUpgradeSlot: (payload: {
     slot: EquipSlot;
     useAmber?: boolean;
@@ -177,6 +188,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onEquipItem,
   onSellItem,
   onBuyItem,
+  onNpcAction,
   onUpgradeSlot,
   onCraftRecipe,
   onEnhanceSlot,
@@ -231,6 +243,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
     self.mountRank ?? 0,
   );
   const spiritTotals = calculateSpiritBonuses(self.collectedSpirits, self.race);
+  const activeNpcSpec = activeNpc ? resolveNpcProfile(activeNpc) : null;
 
   // Pause Modal
   if (gameState === 'paused') {
@@ -346,7 +359,19 @@ export const GameModals: React.FC<GameModalsProps> = ({
   if (activeModal === 'jobs' || activeNpc?.role === 'jobmaster') {
     return (
       <JobsModal
+        key={activeNpc?.id ?? 'modal_jobs'}
         self={self}
+        npcContext={
+          activeNpc && activeNpcSpec
+            ? {
+                name: activeNpc.name,
+                badgeLabel: activeNpcSpec.badgeLabel,
+                serviceSummary: activeNpcSpec.serviceSummary,
+                recommendedRace: activeNpcSpec.recommendedRace,
+                focusJobs: activeNpcSpec.focusJobs,
+              }
+            : null
+        }
         onClose={onCloseModal}
         onAdvanceJob={onAdvanceJob}
         onDrawSpirit={onDrawSpirit}
@@ -406,7 +431,18 @@ export const GameModals: React.FC<GameModalsProps> = ({
   if (activeModal === 'professions' || activeNpc?.role === 'crafter') {
     return (
       <ProfessionsModal
+        key={activeNpc?.id ?? 'modal_professions'}
         self={self}
+        npcContext={
+          activeNpc && activeNpcSpec
+            ? {
+                name: activeNpc.name,
+                badgeLabel: activeNpcSpec.badgeLabel,
+                serviceSummary: activeNpcSpec.serviceSummary,
+                focusProfId: activeNpcSpec.focusProfId,
+              }
+            : null
+        }
         onClose={onCloseModal}
         onCraftRecipe={onCraftRecipe}
       />
@@ -416,6 +452,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   if (activeModal === 'systems' || activeNpc?.role === 'rebirth' || activeNpc?.role === 'exchange') {
     return (
       <SystemsModal
+        key={activeNpc?.id ?? 'modal_systems'}
         self={self}
         initialTab={
           activeNpc?.role === 'rebirth'
@@ -423,6 +460,16 @@ export const GameModals: React.FC<GameModalsProps> = ({
             : activeNpc?.role === 'exchange'
               ? 'exchange'
               : 'enhance'
+        }
+        npcContext={
+          activeNpc && activeNpcSpec
+            ? {
+                name: activeNpc.name,
+                badgeLabel: activeNpcSpec.badgeLabel,
+                serviceSummary: activeNpcSpec.serviceSummary,
+                exchangeGroup: activeNpcSpec.exchangeGroup,
+              }
+            : null
         }
         onClose={onCloseModal}
         onOpenModal={onOpenModal}
@@ -455,7 +502,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
     activeModal === 'trade' ||
     activeModal === 'settings'
       ? activeModal
-      : activeNpc?.role === 'storage'
+      : activeNpc?.role === 'storage' && activeNpcSpec?.kind !== 'storage_tollus'
         ? 'storage'
         : activeNpc?.role === 'gacha'
           ? 'gacha'
@@ -464,7 +511,17 @@ export const GameModals: React.FC<GameModalsProps> = ({
   if (resolvedSocialModal) {
     return (
       <SocialAndShopModals
+        key={activeNpc?.id ?? resolvedSocialModal}
         modal={resolvedSocialModal}
+        npcContext={
+          activeNpc && activeNpcSpec
+            ? {
+                name: activeNpc.name,
+                badgeLabel: activeNpcSpec.badgeLabel,
+                serviceSummary: activeNpcSpec.serviceSummary,
+              }
+            : null
+        }
         self={self}
         players={players}
         party={party}
@@ -488,8 +545,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
     );
   }
 
-  // NPC Dialog Modal (Quest / Shop / Blacksmith / Healer / Teleporter)
-  if (activeNpc) {
+  // NPC Dialog Modal (Specialized per Asura Online NPC)
+  if (activeNpc && activeNpcSpec) {
     const upgradeStoneCount = self.inventory.reduce(
       (sum, it) => (it.itemId === 'stone_upgrade' ? sum + it.quantity : sum),
       0,
@@ -498,6 +555,174 @@ export const GameModals: React.FC<GameModalsProps> = ({
       (sum, it) => (it.itemId === 'amber_insurance' ? sum + it.quantity : sum),
       0,
     );
+    const currentMap = MAPS[self.mapId];
+    const shopIds = activeNpcSpec.shopItemIds ?? SHOP_ITEM_IDS;
+    const sellBonusMult = 1 + (activeNpcSpec.junkSellBonusPct ?? 0) / 100;
+    const respawnMapName = MAPS[self.respawnMapId ?? 'town']?.name ?? 'ปราสาทเซาท์เทิร์นฟอร์ท';
+
+    const renderQuestCards = (filterFn?: (q: (typeof QUESTS)[number]) => boolean) => {
+      const list = filterFn ? QUESTS.filter(filterFn) : QUESTS;
+      const effectiveList = list.length > 0 ? list : QUESTS;
+      return (
+        <div className="space-y-3">
+          {effectiveList.map((q) => {
+            const prog = self.quests.find((p) => p.questId === q.id);
+            const locked = self.level < q.minLevel;
+            const rewardDef = q.rewardItemId ? getItemDef(q.rewardItemId) : undefined;
+            return (
+              <div
+                key={q.id}
+                className="p-3.5 rounded-md bg-[#0e1119] border border-stone-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1">
+                  <div className="text-sm font-bold text-amber-200">
+                    {q.title} <span className="text-xs font-normal text-stone-400">(แนะนำ Lv.{q.minLevel}+)</span>
+                  </div>
+                  <p className="text-xs text-stone-300">{q.description}</p>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono-num text-amber-300/90">
+                    <span>รางวัล: {q.rewardExp} EXP · {q.rewardGold} G</span>
+                    {rewardDef && (
+                      <span className="inline-flex items-center gap-1 text-amber-200">
+                        <AsuraItemIcon itemId={rewardDef.id} wikiId={rewardDef.wikiId} size={18} alt={rewardDef.name} />
+                        {rewardDef.name}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="shrink-0">
+                  {!prog ? (
+                    <button
+                      type="button"
+                      disabled={locked}
+                      onClick={() => onAcceptQuest(q.id)}
+                      className="px-4 py-2 rounded-md bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                    >
+                      {locked ? `ต้อง Lv.${q.minLevel}` : 'รับภารกิจ'}
+                    </button>
+                  ) : prog.status === 'active' ? (
+                    <span className="text-xs font-mono-num text-sky-300 font-semibold">
+                      กำลังทำ ({prog.kills}/{q.requiredCount})
+                    </span>
+                  ) : prog.status === 'completed' ? (
+                    <button
+                      type="button"
+                      onClick={() => onClaimQuest(q.id)}
+                      className="px-4 py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-bold text-xs cursor-pointer"
+                    >
+                      ส่งเควสรับรางวัล!
+                    </button>
+                  ) : (
+                    <span className="text-xs text-stone-400">สำเร็จแล้ว</span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      );
+    };
+
+    const renderShopGrid = (buyTitle: string) => (
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="text-xs font-bold text-amber-200">{buyTitle}</h3>
+            <span className="text-xs font-mono-num text-amber-300">ทองของคุณ: {self.gold.toLocaleString()} G</span>
+          </div>
+          <div className="space-y-2 max-h-[340px] overflow-y-auto rpg-scroll pr-1">
+            {shopIds.map((id) => {
+              const item = getItemDef(id);
+              if (!item) return null;
+              return (
+                <div
+                  key={id}
+                  className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <AsuraItemIcon
+                      itemId={item.id}
+                      wikiId={item.wikiId}
+                      size={32}
+                      alt={item.name}
+                      className="rounded border border-stone-700 bg-[#141824]"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-stone-100 truncate">{item.name}</div>
+                      <div className="text-[11px] text-stone-400 truncate">{item.description}</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={self.gold < item.buyPrice}
+                    onClick={() => onBuyItem(item.id)}
+                    className="px-2.5 py-1.5 rounded bg-amber-600 hover:bg-amber-500 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs shrink-0 cursor-pointer tabular-nums"
+                  >
+                    ซื้อ {item.buyPrice}G
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <h3 className="text-xs font-bold text-emerald-300">
+              ขายของในกระเป๋า{activeNpcSpec.junkSellBonusPct ? ` (+${activeNpcSpec.junkSellBonusPct}%)` : ''}
+            </h3>
+            {activeNpcSpec.allowBulkMaterialSell && (
+              <button
+                type="button"
+                onClick={() => onNpcAction(activeNpc.id, 'sell_all_materials')}
+                className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-bold text-[11px] cursor-pointer"
+              >
+                ขายวัตถุดิบทั้งหมด (+{activeNpcSpec.junkSellBonusPct ?? 0}%)
+              </button>
+            )}
+          </div>
+          <div className="space-y-2 max-h-[340px] overflow-y-auto rpg-scroll pr-1">
+            {self.inventory.length === 0 ? (
+              <p className="text-xs text-stone-500 py-4 text-center">ไม่มีไอเทมในกระเป๋า</p>
+            ) : (
+              self.inventory.map((inv) => {
+                const def = getItemDef(inv.itemId);
+                if (!def) return null;
+                const sellValue = Math.max(1, Math.round(def.sellPrice * sellBonusMult));
+                return (
+                  <div
+                    key={inv.uid}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <AsuraItemIcon
+                        itemId={inv.itemId}
+                        wikiId={def.wikiId}
+                        size={32}
+                        alt={def.name}
+                        className="rounded border border-stone-700 bg-[#141824]"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-stone-100 truncate">
+                          {def.name}
+                          {inv.plusLevel > 0 ? ` +${inv.plusLevel}` : ''} (x{inv.quantity})
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onSellItem(inv.uid, activeNpc.id)}
+                      className="px-2.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-stone-950 font-bold text-xs shrink-0 cursor-pointer tabular-nums"
+                    >
+                      ขาย +{sellValue}G
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
+    );
 
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
@@ -505,7 +730,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label={activeNpc.name}
-          className="w-full max-w-2xl max-h-[85vh] flex flex-col bg-[#151924] border border-[#a17c42] rounded-lg shadow-2xl overflow-hidden"
+          className="w-full max-w-2xl max-h-[88vh] flex flex-col bg-[#151924] border border-[#a17c42] rounded-lg shadow-2xl overflow-hidden"
         >
           <div className="flex items-center justify-between px-5 py-3.5 bg-[#1d212f] border-b border-stone-700 gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -524,7 +749,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
               )}
               <div className="min-w-0">
                 <h2 className="text-base font-bold text-amber-200 truncate">
-                  {activeNpc.name} · <span className="text-xs font-normal text-stone-300">{activeNpc.title}</span>
+                  {activeNpc.name} · <span className="text-xs font-semibold text-sky-300">{activeNpcSpec.badgeLabel}</span>
                 </h2>
                 <p className="text-xs text-stone-300 mt-0.5 truncate">{activeNpc.greeting}</p>
               </div>
@@ -539,168 +764,353 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </button>
           </div>
 
+          <div className="px-5 py-2 bg-[#111520] border-b border-stone-800 text-[11px] text-amber-100/85">
+            {activeNpcSpec.serviceSummary}
+          </div>
+
           <div className="p-5 overflow-y-auto rpg-scroll space-y-4">
-            {activeNpc.role === 'healer' && (
-              <div className="text-center space-y-4 py-4">
-                <p className="text-sm text-stone-200">
-                  HP ปัจจุบัน {Math.round(self.hp)}/{Math.round(self.maxHp)} · MP ปัจจุบัน {Math.round(self.mp)}/{Math.round(self.maxMp)}
-                </p>
-                <button
-                  type="button"
-                  onClick={onHealFountain}
-                  className="px-6 py-2.5 rounded-md bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-sm cursor-pointer"
-                >
-                  ฟื้นฟู HP & MP เต็ม 100% (ฟรี)
-                </button>
-              </div>
-            )}
-
-            {activeNpc.role === 'quest' && (
-              <div className="space-y-3">
-                {QUESTS.map((q) => {
-                  const prog = self.quests.find((p) => p.questId === q.id);
-                  const locked = self.level < q.minLevel;
-                  const rewardDef = q.rewardItemId ? getItemDef(q.rewardItemId) : undefined;
-                  return (
-                    <div
-                      key={q.id}
-                      className="p-3.5 rounded-md bg-[#0e1119] border border-stone-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="space-y-1">
-                        <div className="text-sm font-bold text-amber-200">
-                          {q.title} <span className="text-xs font-normal text-stone-400">(แนะนำ Lv.{q.minLevel}+)</span>
-                        </div>
-                        <p className="text-xs text-stone-300">{q.description}</p>
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono-num text-amber-300/90">
-                          <span>รางวัล: {q.rewardExp} EXP · {q.rewardGold} G</span>
-                          {rewardDef && (
-                            <span className="inline-flex items-center gap-1 text-amber-200">
-                              <AsuraItemIcon itemId={rewardDef.id} wikiId={rewardDef.wikiId} size={18} alt={rewardDef.name} />
-                              {rewardDef.name}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="shrink-0">
-                        {!prog ? (
-                          <button
-                            type="button"
-                            disabled={locked}
-                            onClick={() => onAcceptQuest(q.id)}
-                            className="px-4 py-2 rounded-md bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
-                          >
-                            {locked ? `ต้อง Lv.${q.minLevel}` : 'รับภารกิจ'}
-                          </button>
-                        ) : prog.status === 'active' ? (
-                          <span className="text-xs font-mono-num text-sky-300 font-semibold">
-                            กำลังทำ ({prog.kills}/{q.requiredCount})
-                          </span>
-                        ) : prog.status === 'completed' ? (
-                          <button
-                            type="button"
-                            onClick={() => onClaimQuest(q.id)}
-                            className="px-4 py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-bold text-xs cursor-pointer"
-                          >
-                            ส่งเควสรับรางวัล!
-                          </button>
-                        ) : (
-                          <span className="text-xs text-stone-400">สำเร็จแล้ว</span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {activeNpc.role === 'shop' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-xs font-bold text-amber-200">สินค้าในร้าน</h3>
-                    <span className="text-xs font-mono-num text-amber-300">ทองของคุณ: {self.gold.toLocaleString()} G</span>
+            {/* HEALER: Buffy Buffs vs Clinic Save Point */}
+            {activeNpc.role === 'healer' && activeNpcSpec.kind === 'buffy' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-md bg-[#0e1119] border border-stone-700">
+                  <div className="text-xs text-stone-200">
+                    HP ปัจจุบัน <strong className="font-mono-num text-emerald-300">{Math.round(self.hp)}/{Math.round(self.maxHp)}</strong> · MP{' '}
+                    <strong className="font-mono-num text-sky-300">{Math.round(self.mp)}/{Math.round(self.maxMp)}</strong>
                   </div>
-                  <div className="space-y-2 max-h-[340px] overflow-y-auto rpg-scroll pr-1">
-                    {SHOP_ITEM_IDS.map((id) => {
-                      const item = getItemDef(id);
-                      if (!item) return null;
-                      return (
-                        <div
-                          key={id}
-                          className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <AsuraItemIcon
-                              itemId={item.id}
-                              wikiId={item.wikiId}
-                              size={32}
-                              alt={item.name}
-                              className="rounded border border-stone-700 bg-[#141824]"
-                            />
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold text-stone-100 truncate">{item.name}</div>
-                              <div className="text-[11px] text-stone-400 truncate">{item.description}</div>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={self.gold < item.buyPrice}
-                            onClick={() => onBuyItem(item.id)}
-                            className="px-2.5 py-1.5 rounded bg-amber-600 hover:bg-amber-500 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs shrink-0 cursor-pointer tabular-nums"
-                          >
-                            ซื้อ {item.buyPrice}G
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={onHealFountain}
+                    className="px-4 py-2 rounded-md bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs cursor-pointer"
+                  >
+                    ฟื้นฟู HP & MP เต็ม 100% (ฟรี)
+                  </button>
                 </div>
 
-                <div>
-                  <h3 className="text-xs font-bold text-emerald-300 mb-2">ขายของในกระเป๋า</h3>
-                  <div className="space-y-2 max-h-[340px] overflow-y-auto rpg-scroll pr-1">
-                    {self.inventory.length === 0 ? (
-                      <p className="text-xs text-stone-500 py-4 text-center">ไม่มีไอเทมในกระเป๋า</p>
-                    ) : (
-                      self.inventory.map((inv) => {
-                        const def = getItemDef(inv.itemId);
-                        if (!def) return null;
+                <div className="space-y-2">
+                  <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-amber-400" />
+                    เลือกรับบัฟช่วยเหลือจากบัฟฟี่ (ฟื้นพลังเต็ม + นาน 5 นาที)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {BUFFY_BLESSINGS.map((b) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => onNpcAction(activeNpc.id, 'buffy_buff', b.id)}
+                        className="p-3 rounded-md bg-[#0e1119] border border-amber-500/40 hover:border-amber-400 text-left cursor-pointer transition-colors"
+                      >
+                        <div className="text-xs font-bold text-amber-200">{b.name}</div>
+                        <div className="text-[11px] text-emerald-300 mt-0.5">{b.effectLabel}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeNpc.role === 'healer' && activeNpcSpec.kind === 'healer_clinic' && (
+              <div className="space-y-4 py-2">
+                <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 text-center space-y-3">
+                  <p className="text-sm text-stone-200">
+                    HP ปัจจุบัน {Math.round(self.hp)}/{Math.round(self.maxHp)} · MP ปัจจุบัน {Math.round(self.mp)}/{Math.round(self.maxMp)}
+                  </p>
+                  <p className="text-xs text-stone-400">
+                    จุดฟื้นคืนชีพที่บันทึกไว้ปัจจุบัน: <strong className="text-sky-300">{respawnMapName}</strong>
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={onHealFountain}
+                      className="px-5 py-2.5 rounded-md bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs cursor-pointer"
+                    >
+                      ฟื้นฟู HP & MP เต็ม 100% (ฟรี)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNpcAction(activeNpc.id, 'bind_respawn')}
+                      className="px-5 py-2.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-bold text-xs cursor-pointer"
+                    >
+                      บันทึก &quot;{currentMap?.name ?? self.mapId}&quot; เป็นจุดเกิด (Save Point)
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TOLLUS: Storage Vault + Professions Craft Shop */}
+            {activeNpcSpec.kind === 'storage_tollus' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('storage')}
+                    className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-amber-500/50 hover:border-amber-400 text-left cursor-pointer"
+                  >
+                    <Package className="w-5 h-5 text-amber-400 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-amber-200">เปิดคลังฝากของ & เงินบิลล่า</div>
+                      <div className="text-[11px] text-stone-400">ฝาก/ถอนไอเทมและทองร่วมกันทั้งบัญชี</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('professions')}
+                    className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-emerald-500/50 hover:border-emerald-400 text-left cursor-pointer"
+                  >
+                    <Hammer className="w-5 h-5 text-emerald-400 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-emerald-200">เปิดหน้าต่างการงาน 20 สาย [P]</div>
+                      <div className="text-[11px] text-stone-400">ผลิตไอเทม 676 สูตรจากวัตถุดิบของโตลัส</div>
+                    </div>
+                  </button>
+                </div>
+                {renderShopGrid('อุปกรณ์ช่าง & วัตถุดิบการงาน (โตลัส)')}
+              </div>
+            )}
+
+            {/* QUEST NPCs: Academy / Fortune / Monk / Gordon / Hunter / Commander / Local */}
+            {activeNpc.role === 'quest' && (
+              <div className="space-y-4">
+                {activeNpcSpec.kind === 'quest_academy' && (
+                  <div className="space-y-2.5">
+                    <div className="text-xs font-bold text-sky-300">
+                      แผนที่เก็บเลเวลที่อะคาเดมีแนะนำสำหรับตัวคุณ (Lv.{self.level})
+                    </div>
+                    <div className="space-y-2">
+                      {ACADEMY_TRAINING_RECOMMENDATIONS.map((rec) => {
+                        const isMatch = self.level >= rec.minLv && self.level <= rec.maxLv;
                         return (
                           <div
-                            key={inv.uid}
-                            className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
+                            key={rec.mapId}
+                            className={`flex items-center justify-between gap-3 p-3 rounded-md border ${
+                              isMatch
+                                ? 'bg-sky-950/35 border-sky-400/70'
+                                : 'bg-[#0e1119] border-stone-700/80'
+                            }`}
                           >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <AsuraItemIcon
-                                itemId={inv.itemId}
-                                wikiId={def.wikiId}
-                                size={32}
-                                alt={def.name}
-                                className="rounded border border-stone-700 bg-[#141824]"
-                              />
-                              <div className="min-w-0">
-                                <div className="text-xs font-semibold text-stone-100 truncate">
-                                  {def.name}
-                                  {inv.plusLevel > 0 ? ` +${inv.plusLevel}` : ''} (x{inv.quantity})
-                                </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                                <span>{rec.label}</span>
+                                {isMatch && (
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-500 text-stone-950 text-[10px] font-bold">
+                                    เหมาะกับเลเวลคุณ!
+                                  </span>
+                                )}
                               </div>
+                              <div className="text-[11px] text-stone-300 mt-0.5">{rec.tip}</div>
                             </div>
                             <button
                               type="button"
-                              onClick={() => onSellItem(inv.uid)}
-                              className="px-2.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-stone-950 font-bold text-xs shrink-0 cursor-pointer tabular-nums"
+                              onClick={() => {
+                                onWarpMap(rec.mapId);
+                                onCloseModal();
+                              }}
+                              className="px-3 py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs shrink-0 cursor-pointer"
                             >
-                              ขาย +{def.sellPrice}G
+                              วาร์ปฝึกฝน
                             </button>
                           </div>
                         );
-                      })
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {activeNpcSpec.kind === 'quest_fortune' && (
+                  <div className="p-3.5 rounded-md bg-[#0e1119] border border-violet-500/50 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-violet-200">
+                          พยากรณ์ธาตุอาวุธประจำวัน (ธาตุปัจจุบัน: {self.activeElement ?? 'ปกติ'})
+                        </div>
+                        <div className="text-[11px] text-stone-400">
+                          ลูลู่สามารถดูดวงสุ่มหรือเลือกเคลือบธาตุอาวุธให้คุณได้ฟรีเพื่อชนะทางมอนสเตอร์
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onNpcAction(activeNpc.id, 'fortune_element')}
+                        className="px-3.5 py-1.5 rounded bg-violet-500 hover:bg-violet-400 text-white font-bold text-xs cursor-pointer"
+                      >
+                        สุ่มทำนายธาตุนำโชค
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ELEMENT_OPTIONS.filter((e) => e !== 'ปกติ').map((el) => (
+                        <button
+                          key={el}
+                          type="button"
+                          onClick={() => onNpcAction(activeNpc.id, 'fortune_element', el)}
+                          className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                            self.activeElement === el
+                              ? 'bg-violet-500 border-violet-300 text-white'
+                              : 'bg-stone-900 border-stone-700 text-stone-300 hover:border-violet-400'
+                          }`}
+                        >
+                          {el}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeNpcSpec.kind === 'quest_monk' && (
+                  <div className="p-3.5 rounded-md bg-[#0e1119] border border-amber-500/40 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-stone-200">
+                      รับพรจากหลวงตาเพื่อฟื้นพลัง HP/MP และตั้งค่า <strong className="text-amber-300">{currentMap?.name}</strong> เป็นจุดเกิด
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNpcAction(activeNpc.id, 'bind_respawn')}
+                      className="px-4 py-2 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs cursor-pointer"
+                    >
+                      รับพร & บันทึกจุดเกิด
+                    </button>
+                  </div>
+                )}
+
+                {activeNpcSpec.kind === 'quest_gordon' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenModal('systems')}
+                      className="p-3 rounded-md bg-[#0e1119] border border-fuchsia-500/50 hover:border-fuchsia-400 text-left cursor-pointer"
+                    >
+                      <div className="text-xs font-bold text-fuchsia-200">ห้องปรับแต่ง / ฟิวชัน / มณี [U]</div>
+                      <div className="text-[11px] text-stone-400">ปลดล็อกรูมณีและสุ่มออปชันฟิวชันอุปกรณ์</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenModal('gacha')}
+                      className="p-3 rounded-md bg-[#0e1119] border border-amber-500/50 hover:border-amber-400 text-left cursor-pointer"
+                    >
+                      <div className="text-xs font-bold text-amber-200">สุ่มกล่องสมบัติตลาด</div>
+                      <div className="text-[11px] text-stone-400">เปิดหีบเสี่ยงโชคกับกอร์ดอนนักงัด</div>
+                    </button>
+                  </div>
+                )}
+
+                {activeNpcSpec.kind === 'quest_hunter' && (
+                  <div className="p-3 rounded-md bg-[#0e1119] border border-rose-500/40 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-rose-200">
+                      สมาคมนักล่า: ตรวจสอบเวลารีสปอว์นและพิกัดมหาบอสโลกทั้งหมด
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenModal('bosses')}
+                      className="px-3.5 py-1.5 rounded bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs cursor-pointer"
+                    >
+                      เปิดเรดาร์บอสโลก [B]
+                    </button>
+                  </div>
+                )}
+
+                {activeNpcSpec.kind === 'quest_commander' && (
+                  <div className="p-3 rounded-md bg-[#0e1119] border border-sky-500/40 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-stone-200">
+                      จุดเกิดปัจจุบัน: <strong className="text-sky-300">{respawnMapName}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onNpcAction(activeNpc.id, 'bind_respawn')}
+                      className="px-3.5 py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs cursor-pointer"
+                    >
+                      บันทึกเมืองนี้เป็นจุดเกิด
+                    </button>
+                  </div>
+                )}
+
+                {activeNpcSpec.kind === 'quest_local' && currentMap && (
+                  <div className="p-3.5 rounded-md bg-[#0e1119] border border-stone-700 space-y-2">
+                    <div className="text-xs font-bold text-amber-200 flex items-center justify-between gap-2">
+                      <span>ข้อมูลพื้นที่: {currentMap.name}</span>
+                      <span className="text-emerald-300 font-mono-num">{currentMap.recommendedLevel}</span>
+                    </div>
+                    <div className="text-[11px] text-stone-300">
+                      {currentMap.monsterSpawns.length > 0 ? (
+                        <>
+                          มอนสเตอร์ในพื้นที่:{' '}
+                          <span className="text-amber-100">
+                            {Array.from(
+                              new Set(
+                                currentMap.monsterSpawns
+                                  .map((sp) => MONSTERS[sp.monsterId]?.name)
+                                  .filter(Boolean),
+                              ),
+                            )
+                              .slice(0, 6)
+                              .join(', ')}
+                          </span>
+                        </>
+                      ) : (
+                        'เขตปลอดภัย — ไม่มีมอนสเตอร์โจมตีในแผนที่นี้'
+                      )}
+                    </div>
+                    {currentMap.portals.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <span className="text-[11px] text-stone-400">ทางเชื่อมใกล้เคียง:</span>
+                        {Array.from(new Map(currentMap.portals.map((pt) => [pt.targetMap, pt])).values())
+                          .slice(0, 4)
+                          .map((pt) => (
+                            <button
+                              key={pt.id}
+                              type="button"
+                              onClick={() => {
+                                onWarpMap(pt.targetMap);
+                                onCloseModal();
+                              }}
+                              className="px-2 py-0.5 rounded bg-stone-800 hover:bg-sky-700 text-sky-200 text-[11px] cursor-pointer"
+                            >
+                              → {MAPS[pt.targetMap]?.name ?? pt.label}
+                            </button>
+                          ))}
+                      </div>
                     )}
                   </div>
-                </div>
+                )}
+
+                {renderQuestCards(
+                  activeNpcSpec.kind === 'quest_academy'
+                    ? (q) => q.minLevel <= Math.max(25, self.level + 5)
+                    : activeNpcSpec.kind === 'quest_local'
+                      ? (q) => q.minLevel <= Math.max(20, self.level + 12)
+                      : undefined,
+                )}
               </div>
             )}
 
+            {/* SPECIALIZED SHOPS */}
+            {activeNpc.role === 'shop' && (
+              <div className="space-y-3">
+                {activeNpcSpec.kind === 'shop_pet' && (
+                  <div className="p-3 rounded-md bg-[#0e1119] border border-pink-500/40 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-pink-200">
+                      ต้องการอัญเชิญคู่หู ให้อาหาร ปรับสกิล หรือพัฒนาร่างสัตว์ขี่?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenModal('systems')}
+                      className="px-3.5 py-1.5 rounded bg-pink-500 hover:bg-pink-400 text-white font-bold text-xs cursor-pointer"
+                    >
+                      เปิดหน้าต่างคู่หู & สัตว์ขี่ [U]
+                    </button>
+                  </div>
+                )}
+                {renderShopGrid(
+                  activeNpcSpec.kind === 'shop_weapon'
+                    ? 'อาวุธประจำอาชีพ & ดีเบียม'
+                    : activeNpcSpec.kind === 'shop_alchemist'
+                      ? 'โพชั่น & ประกันชีวิต'
+                      : activeNpcSpec.kind === 'shop_pet'
+                        ? 'ผงตะโก้ & ขนมคู่หู'
+                        : activeNpcSpec.kind === 'shop_junk'
+                          ? 'กล่องสมบัติ & เสบียง'
+                          : 'สินค้าเฉพาะร้านนี้',
+                )}
+              </div>
+            )}
+
+            {/* BLACKSMITH */}
             {activeNpc.role === 'blacksmith' && (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-[#0e1119] border border-stone-800 rounded p-3">
@@ -812,54 +1222,187 @@ export const GameModals: React.FC<GameModalsProps> = ({
               </div>
             )}
 
+            {/* TELEPORTER: Train + Scroll Shop / Ship / Local Portals + 7 Core Maps */}
             {activeNpc.role === 'teleporter' && (
-              <div className="space-y-2.5">
-                <div className="flex items-center gap-2 text-xs text-sky-300 font-semibold">
-                  <Compass className="w-4 h-4" />
-                  เลือกดินแดนที่ต้องการเคลื่อนย้ายข้ามแผนที่ (7 แผนที่หลัก)
-                </div>
-                {MAP_ORDER.map((mId) => {
-                  const mp = MAPS[mId];
-                  const isHere = self.mapId === mId;
-                  return (
-                    <div
-                      key={mId}
-                      className="flex items-center justify-between gap-3 p-3 rounded-md bg-[#0e1119] border border-stone-700/80"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold text-amber-200 flex items-center gap-1.5">
-                          <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                          <span>{mp.name}</span>
-                          <span className="text-[11px] font-mono-num text-emerald-300 font-normal">
-                            ({mp.recommendedLevel})
-                          </span>
-                        </div>
-                        <div className="text-xs text-stone-400 truncate mt-0.5">{mp.subtitle}</div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onWarpMap(mId);
-                          onCloseModal();
-                        }}
-                        className={`px-4 py-2 rounded-md font-bold text-xs cursor-pointer shrink-0 ${
-                          isHere
-                            ? 'bg-sky-600 hover:bg-sky-500 text-white'
-                            : 'bg-amber-500 hover:bg-amber-400 text-stone-950'
-                        }`}
-                      >
-                        {isHere ? 'จุดเกิดแมพนี้' : 'วาร์ปทันที'}
-                      </button>
+              <div className="space-y-4">
+                {activeNpcSpec.warpRoutes && activeNpcSpec.warpRoutes.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 text-xs text-sky-300 font-semibold">
+                      {activeNpcSpec.kind === 'teleporter_train' ? (
+                        <Train className="w-4 h-4" />
+                      ) : (
+                        <Compass className="w-4 h-4" />
+                      )}
+                      {activeNpcSpec.kind === 'teleporter_train'
+                        ? 'เส้นทางรถไฟสายนี้'
+                        : 'ท่าเรือปลายทางเดินสมุทร'}
                     </div>
-                  );
-                })}
+                    {activeNpcSpec.warpRoutes.map((rt) => {
+                      const isHere = self.mapId === rt.mapId;
+                      return (
+                        <div
+                          key={rt.mapId}
+                          className="flex items-center justify-between gap-3 p-3 rounded-md bg-[#0e1119] border border-stone-700/80"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-amber-200 flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                              <span>{rt.label}</span>
+                            </div>
+                            <div className="text-xs text-stone-400 truncate mt-0.5">{rt.subtitle}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onWarpMap(rt.mapId);
+                              onCloseModal();
+                            }}
+                            className={`px-4 py-2 rounded-md font-bold text-xs cursor-pointer shrink-0 ${
+                              isHere
+                                ? 'bg-sky-600 hover:bg-sky-500 text-white'
+                                : 'bg-amber-500 hover:bg-amber-400 text-stone-950'
+                            }`}
+                          >
+                            {isHere ? 'อยู่ที่นี่แล้ว' : 'เดินทางทันที'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {activeNpcSpec.kind === 'teleporter_train' && activeNpcSpec.shopItemIds && (
+                  <div className="space-y-2 pt-2 border-t border-stone-800">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-emerald-300">ซื้อคาถาเคลื่อนย้ายพกพา (ใช้จากกระเป๋าได้ทันที)</span>
+                      <span className="font-mono-num text-amber-300">ทอง: {self.gold.toLocaleString()} G</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {activeNpcSpec.shopItemIds.map((id) => {
+                        const item = getItemDef(id);
+                        if (!item) return null;
+                        return (
+                          <div
+                            key={id}
+                            className="flex items-center justify-between gap-2 p-2 rounded bg-[#0e1119] border border-stone-800"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <AsuraItemIcon itemId={item.id} wikiId={item.wikiId} size={26} alt={item.name} />
+                              <span className="text-xs text-stone-100 truncate">{item.name}</span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={self.gold < item.buyPrice}
+                              onClick={() => onBuyItem(item.id)}
+                              className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-[11px] shrink-0 cursor-pointer"
+                            >
+                              {item.buyPrice}G
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {activeNpcSpec.kind === 'teleporter_portal' && (
+                  <div className="space-y-3">
+                    {currentMap && currentMap.portals.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2 text-xs text-emerald-300 font-semibold">
+                          <Compass className="w-4 h-4" />
+                          ประตูเชื่อมต่อในเขตนี้ (จาก {currentMap.name})
+                        </div>
+                        {Array.from(new Map(currentMap.portals.map((p) => [p.targetMap, p])).values()).map((pt) => {
+                          const targetDef = MAPS[pt.targetMap];
+                          return (
+                            <div
+                              key={pt.id}
+                              className="flex items-center justify-between gap-3 p-3 rounded-md bg-[#0e1119] border border-emerald-700/50"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-sm font-bold text-emerald-200 flex items-center gap-1.5">
+                                  <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                  <span>{targetDef?.name ?? pt.label}</span>
+                                  {targetDef && (
+                                    <span className="text-[11px] font-mono-num text-amber-300 font-normal">
+                                      ({targetDef.recommendedLevel})
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-xs text-stone-400 truncate mt-0.5">
+                                  {targetDef?.subtitle ?? pt.label}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onWarpMap(pt.targetMap);
+                                  onCloseModal();
+                                }}
+                                className="px-4 py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-bold text-xs cursor-pointer shrink-0"
+                              >
+                                วาร์ปตรง
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2 text-xs text-sky-300 font-semibold">
+                        <Compass className="w-4 h-4" />
+                        7 ดินแดนหลัก & ลานประลองมหาบอสโลก
+                      </div>
+                      {MAP_ORDER.map((mId) => {
+                        const mp = MAPS[mId];
+                        const isHere = self.mapId === mId;
+                        return (
+                          <div
+                            key={mId}
+                            className="flex items-center justify-between gap-3 p-3 rounded-md bg-[#0e1119] border border-stone-700/80"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-amber-200 flex items-center gap-1.5">
+                                <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                                <span>{mp.name}</span>
+                                <span className="text-[11px] font-mono-num text-emerald-300 font-normal">
+                                  ({mp.recommendedLevel})
+                                </span>
+                              </div>
+                              <div className="text-xs text-stone-400 truncate mt-0.5">{mp.subtitle}</div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onWarpMap(mId);
+                                onCloseModal();
+                              }}
+                              className={`px-4 py-2 rounded-md font-bold text-xs cursor-pointer shrink-0 ${
+                                isHere
+                                  ? 'bg-sky-600 hover:bg-sky-500 text-white'
+                                  : 'bg-amber-500 hover:bg-amber-400 text-stone-950'
+                              }`}
+                            >
+                              {isHere ? 'จุดเกิดแมพนี้' : 'วาร์ปทันที'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
+            {/* MAYOR: Arena Guard vs Town Hall */}
             {activeNpc.role === 'mayor' && (
               <div className="space-y-3">
                 <p className="text-xs text-stone-300 leading-relaxed">
-                  ศูนย์กลางบริหารเมืองหลวงปราสาทเซาท์เทิร์นฟอร์ท: จัดการกิลด์, ปาร์ตี้, คลังฝากของ หรือเลือกบริการพิเศษของเมืองได้ทันที
+                  {activeNpcSpec.kind === 'mayor_arena'
+                    ? 'ศูนย์ลงทะเบียนแบทเทิลอารีน่า กิลด์วอร์ และทางเข้าลานประลองมหาบอสโลก'
+                    : 'ศูนย์กลางบริหารเมือง: จัดการกิลด์, ปาร์ตี้, คลังฝากของ หรือเลือกบริการพิเศษของเมืองได้ทันที'}
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
@@ -884,28 +1427,60 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       <div className="text-[11px] text-stone-400">ตั้งตี้รับโบนัส EXP +10%/คน และแชร์เควส</div>
                     </div>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenModal('storage')}
-                    className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-emerald-600/50 hover:border-emerald-400 text-left cursor-pointer"
-                  >
-                    <Package className="w-5 h-5 text-emerald-400 shrink-0" />
-                    <div>
-                      <div className="text-xs font-bold text-emerald-200">คลังฝากไอเทม (Storage)</div>
-                      <div className="text-[11px] text-stone-400">ฝาก/ถอนไอเทมและทองข้ามการผจญภัย</div>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenModal('gacha')}
-                    className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-fuchsia-600/50 hover:border-fuchsia-400 text-left cursor-pointer"
-                  >
-                    <Sparkles className="w-5 h-5 text-fuchsia-400 shrink-0" />
-                    <div>
-                      <div className="text-xs font-bold text-fuchsia-200">กาชาปอง & ตู้สุ่มไอเทม</div>
-                      <div className="text-[11px] text-stone-400">ลุ้นไอเทมหายาก หินดีเบียม และแฟชั่น</div>
-                    </div>
-                  </button>
+                  {activeNpcSpec.kind === 'mayor_arena' ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onWarpMap('boss_sanctum');
+                          onCloseModal();
+                        }}
+                        className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-rose-600/50 hover:border-rose-400 text-left cursor-pointer"
+                      >
+                        <Flame className="w-5 h-5 text-rose-400 shrink-0" />
+                        <div>
+                          <div className="text-xs font-bold text-rose-200">วาร์ปลานประลองมหาบอสโลก</div>
+                          <div className="text-[11px] text-stone-400">เข้าท้าทายบอสโลกและสมรภูมิอารีน่า</div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenModal('bosses')}
+                        className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-orange-600/50 hover:border-orange-400 text-left cursor-pointer"
+                      >
+                        <Crown className="w-5 h-5 text-orange-400 shrink-0" />
+                        <div>
+                          <div className="text-xs font-bold text-orange-200">เรดาร์มหาบอสโลก [B]</div>
+                          <div className="text-[11px] text-stone-400">เช็คสถานะบอสและเวลาเกิดใหม่</div>
+                        </div>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onOpenModal('storage')}
+                        className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-emerald-600/50 hover:border-emerald-400 text-left cursor-pointer"
+                      >
+                        <Package className="w-5 h-5 text-emerald-400 shrink-0" />
+                        <div>
+                          <div className="text-xs font-bold text-emerald-200">คลังฝากไอเทม (Storage)</div>
+                          <div className="text-[11px] text-stone-400">ฝาก/ถอนไอเทมและทองข้ามการผจญภัย</div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenModal('gacha')}
+                        className="flex items-center gap-2.5 p-3 rounded-md bg-[#0e1119] border border-fuchsia-600/50 hover:border-fuchsia-400 text-left cursor-pointer"
+                      >
+                        <Sparkles className="w-5 h-5 text-fuchsia-400 shrink-0" />
+                        <div>
+                          <div className="text-xs font-bold text-fuchsia-200">กาชาปอง & ตู้สุ่มไอเทม</div>
+                          <div className="text-[11px] text-stone-400">ลุ้นไอเทมหายาก หินดีเบียม และแฟชั่น</div>
+                        </div>
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => onOpenModal('premiumshop')}

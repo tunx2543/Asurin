@@ -34,9 +34,10 @@ import {
 } from './src/server/dpackLoader';
 import { ensureServerMapCollision } from './src/server/mapCollisionLoader';
 import { getFashionItem } from './src/shared/fashionData';
-import { CLASSES, JOBS, MAP_ORDER, MAPS, MONSTERS, QUESTS } from './src/shared/gameData';
+import { CLASSES, JOBS, MAP_ORDER, MAPS, MONSTERS, NPCS, QUESTS } from './src/shared/gameData';
 import { getRandomRebirthGearIds, getRandomWikiEquipIdsInRange } from './src/shared/itemResolver';
 import { isPointWalkableOnGrid, snapToWalkableGrid } from './src/shared/mapCollision';
+import { BUFFY_BLESSINGS, resolveNpcProfile } from './src/shared/npcCatalog';
 import { ASURA_PETS, ASURA_RENTAL_PETS, getPetSkillDef } from './src/shared/petsData';
 import { ASURA_CRAFT_RECIPES, ASURA_PROFESSIONS } from './src/shared/professionsData';
 import {
@@ -60,10 +61,12 @@ import {
   ensurePetSkillsForLevel,
   executeCharacterRebirth,
   expRequiredForLevel,
+  getBasicAttackVfxStyle,
   getBuffProfileLabel,
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
+  getElementAccentColor,
   getElementMultiplier,
   getGatherItemsForNode,
   getItemDef,
@@ -1187,16 +1190,19 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
   if (!player) return;
 
   if (msg.type === 'respawn') {
-    const town = MAPS.town;
-    player.mapId = 'town';
-    player.x = town.spawnX;
-    player.y = town.spawnY;
+    const respawnId = player.respawnMapId && MAPS[player.respawnMapId] ? player.respawnMapId : 'town';
+    const respawnMap = MAPS[respawnId] ?? MAPS.town;
+    player.mapId = respawnMap.id;
+    activateServerMapCollision(respawnMap.id);
+    const pos = resolveMapPosition(respawnMap.id, respawnMap.spawnX, respawnMap.spawnY, 18);
+    player.x = pos.x;
+    player.y = pos.y;
     refreshPlayerVitals(player);
     player.hp = player.maxHp;
     player.mp = player.maxMp;
     sendTo(ws, {
       type: 'notice',
-      text: 'ฟื้นคืนชีพที่ปราสาทเซาท์เทิร์นฟอร์ทแล้ว',
+      text: `ฟื้นคืนชีพที่ ${respawnMap.name} แล้ว`,
       tone: 'info',
     });
     return;
@@ -1241,16 +1247,15 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       player.dirY = msg.dirY;
 
       const wepKind = getWeaponVisualKind(player.equipped.weapon?.itemId, player.classId);
-      const atkVfx: SkillVfxStyle =
-        wepKind === 'spear'
-          ? 'spear_thrust'
-          : wepKind === 'bow' || wepKind === 'gun'
-            ? 'arrow_shot'
-            : wepKind === 'dagger' || wepKind === 'knuckle'
-              ? 'punch_combo'
-              : wepKind === 'staff' || wepKind === 'orb'
-                ? 'spirit_nova'
-                : 'slash';
+      const atkVfx: SkillVfxStyle = getBasicAttackVfxStyle(wepKind, player.classId);
+      const atkColor = getElementAccentColor(player.activeElement, cls.accentColor);
+      const isRangedVisual =
+        cls.isMagicBasic ||
+        cls.attackRange >= 180 ||
+        wepKind === 'bow' ||
+        wepKind === 'gun' ||
+        wepKind === 'staff' ||
+        wepKind === 'orb';
       session.lastAttackVfx = atkVfx;
 
       const mobs = monstersByMap[player.mapId];
@@ -1273,15 +1278,16 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
       if (!target) {
         addEffect(player.mapId, {
-          kind: cls.isMagicBasic || cls.attackRange >= 180 ? 'projectile' : 'slash',
+          kind: isRangedVisual ? 'projectile' : 'slash',
           vfxStyle: atkVfx,
+          weaponKind: wepKind,
           dirX: msg.dirX,
           dirY: msg.dirY,
-          x: player.x + msg.dirX * 36,
-          y: player.y + msg.dirY * 36,
-          targetX: player.x + msg.dirX * 80,
-          targetY: player.y + msg.dirY * 80,
-          color: cls.accentColor,
+          x: isRangedVisual ? player.x + msg.dirX * 22 : player.x + msg.dirX * 36,
+          y: isRangedVisual ? player.y + msg.dirY * 22 - 12 : player.y + msg.dirY * 36,
+          targetX: player.x + msg.dirX * (isRangedVisual ? 150 : 80),
+          targetY: player.y + msg.dirY * (isRangedVisual ? 150 : 80) - (isRangedVisual ? 12 : 0),
+          color: atkColor,
         });
         return;
       }
@@ -1290,27 +1296,29 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const dist = Math.hypot(target.x - player.x, target.y - player.y) - (mDef?.radius ?? 20);
       if (dist > cls.attackRange + 28) return;
 
-      if (cls.isMagicBasic || cls.attackRange >= 180) {
+      if (isRangedVisual) {
         addEffect(player.mapId, {
           kind: 'projectile',
           vfxStyle: atkVfx,
+          weaponKind: wepKind,
           dirX: target.x - player.x,
           dirY: target.y - player.y,
           x: player.x,
-          y: player.y - 10,
+          y: player.y - 12,
           targetX: target.x,
-          targetY: target.y - 10,
-          color: cls.accentColor,
+          targetY: target.y - 12,
+          color: atkColor,
         });
       } else {
         addEffect(player.mapId, {
           kind: 'slash',
           vfxStyle: atkVfx,
+          weaponKind: wepKind,
           dirX: target.x - player.x,
           dirY: target.y - player.y,
           x: target.x,
           y: target.y,
-          color: cls.accentColor,
+          color: atkColor,
         });
       }
 
@@ -1482,6 +1490,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         addEffect(player.mapId, {
           kind: 'buff',
           vfxStyle: skill.vfxStyle ?? 'buff_rally',
+          asuraEffectName: skill.asuraEffectName,
           skillName: skill.name,
           x: player.x,
           y: player.y,
@@ -1510,6 +1519,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         addEffect(player.mapId, {
           kind: 'heal',
           vfxStyle: skill.vfxStyle ?? 'heal_light',
+          asuraEffectName: skill.asuraEffectName,
           skillName: skill.name,
           x: player.x,
           y: player.y,
@@ -1544,6 +1554,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         addEffect(player.mapId, {
           kind: 'dash',
           vfxStyle: skill.vfxStyle ?? 'dash_strike',
+          asuraEffectName: skill.asuraEffectName,
           skillName: skill.name,
           dirX: dx / len,
           dirY: dy / len,
@@ -1619,25 +1630,38 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         castY = player.y;
       }
 
-      const fxKind = skill.isSpiritSkill
-        ? 'holy_nova'
-        : skill.isMagic
-          ? 'firestorm'
-          : cls.attackRange >= 180
-            ? 'arrow_rain'
-            : 'slash';
+      const resolvedStyle: SkillVfxStyle =
+        skill.vfxStyle ?? (skill.isSpiritSkill ? 'spirit_nova' : skill.isMagic ? 'fire_pillar' : 'slash');
+      const isProjectileSkill =
+        resolvedStyle === 'arrow_shot' ||
+        resolvedStyle === 'bullet_shot' ||
+        resolvedStyle === 'magic_arrow' ||
+        resolvedStyle === 'magic_bolt' ||
+        resolvedStyle === 'rock_throw' ||
+        resolvedStyle === 'coin_toss';
+
+      const fxKind: CombatEffectEvent['kind'] = isProjectileSkill
+        ? 'projectile'
+        : skill.isSpiritSkill
+          ? 'holy_nova'
+          : skill.isMagic
+            ? 'firestorm'
+            : cls.attackRange >= 180
+              ? 'arrow_rain'
+              : 'slash';
 
       addEffect(player.mapId, {
         kind: fxKind,
-        vfxStyle: skill.vfxStyle ?? (skill.isSpiritSkill ? 'spirit_nova' : skill.isMagic ? 'fire_pillar' : 'slash'),
+        vfxStyle: resolvedStyle,
+        asuraEffectName: skill.asuraEffectName,
         hitCount: skill.hitCount,
         dirX: castX - player.x,
         dirY: castY - player.y,
         skillName: skill.name,
-        x: castX,
-        y: castY,
-        targetX: castX,
-        targetY: castY,
+        x: isProjectileSkill ? player.x : castX,
+        y: isProjectileSkill ? player.y - 12 : castY,
+        targetX: isProjectileSkill ? castX : castX,
+        targetY: isProjectileSkill ? castY - 12 : castY,
         radius: Math.max(70, skill.aoeRadius),
         color: skill.color,
       });
@@ -2108,10 +2132,23 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const def = getItemDef(invItem.itemId);
       if (!def) return;
 
-      player.gold += def.sellPrice;
+      let price = def.sellPrice;
+      let bonusTag = '';
+      if (msg.npcId) {
+        const npc = NPCS.find((n) => n.id === msg.npcId && n.mapId === player.mapId);
+        if (npc) {
+          const spec = resolveNpcProfile(npc);
+          if (spec.junkSellBonusPct && spec.junkSellBonusPct > 0) {
+            price = Math.max(1, Math.round(def.sellPrice * (1 + spec.junkSellBonusPct / 100)));
+            bonusTag = ` (โบนัส +${spec.junkSellBonusPct}%)`;
+          }
+        }
+      }
+
+      player.gold += price;
       invItem.quantity -= 1;
       if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
-      sendTo(ws, { type: 'notice', text: `ขาย ${def.name} ได้รับ +${def.sellPrice} G`, tone: 'success' });
+      sendTo(ws, { type: 'notice', text: `ขาย ${def.name} ได้รับ +${price} G${bonusTag}`, tone: 'success' });
       break;
     }
 
@@ -3119,12 +3156,127 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
 
     case 'heal_fountain': {
-      if (!MAPS[player.mapId]?.isSafeZone) return;
+      const nearHealer = NPCS.some(
+        (n) =>
+          n.mapId === player.mapId &&
+          (n.role === 'healer' || resolveNpcProfile(n).kind === 'quest_monk') &&
+          Math.hypot(n.x - player.x, n.y - player.y) <= 240,
+      );
+      if (!MAPS[player.mapId]?.isSafeZone && !nearHealer) return;
       refreshPlayerVitals(player);
       player.hp = player.maxHp;
       player.mp = player.maxMp;
-      addEffect(player.mapId, { kind: 'heal', x: player.x, y: player.y, radius: 75, color: '#60a5fa' });
+      addEffect(player.mapId, {
+        kind: 'heal',
+        vfxStyle: 'heal_light',
+        x: player.x,
+        y: player.y,
+        radius: 75,
+        color: '#60a5fa',
+      });
       sendTo(ws, { type: 'notice', text: 'ฟื้นฟู HP และ MP เต็มเปี่ยมแล้ว!', tone: 'success' });
+      break;
+    }
+
+    case 'npc_action': {
+      const npc = NPCS.find((n) => n.id === msg.npcId && n.mapId === player.mapId);
+      if (!npc || Math.hypot(npc.x - player.x, npc.y - player.y) > 280) {
+        sendTo(ws, { type: 'notice', text: 'กรุณาเดินเข้าไปใกล้ NPC ก่อนทำรายการ', tone: 'warning' });
+        return;
+      }
+      const spec = resolveNpcProfile(npc);
+
+      if (msg.action === 'buffy_buff') {
+        if (spec.kind !== 'buffy') return;
+        const blessing = BUFFY_BLESSINGS.find((b) => b.id === msg.param) ?? BUFFY_BLESSINGS[0];
+        const now = Date.now();
+        player.buffUntil = now + 300_000;
+        player.activeBuffProfile = blessing.buffProfile;
+        refreshPlayerVitals(player);
+        player.hp = player.maxHp;
+        player.mp = player.maxMp;
+        addEffect(player.mapId, {
+          kind: 'buff',
+          vfxStyle: 'buff_holy',
+          x: player.x,
+          y: player.y,
+          radius: 80,
+          color: '#fbbf24',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: `${npc.name} มอบ "${blessing.name}" และฟื้นพลังเต็ม 100%!`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'bind_respawn') {
+        if (!spec.canBindRespawn) return;
+        player.respawnMapId = player.mapId;
+        refreshPlayerVitals(player);
+        player.hp = player.maxHp;
+        player.mp = player.maxMp;
+        addEffect(player.mapId, {
+          kind: 'heal',
+          vfxStyle: 'heal_light',
+          x: player.x,
+          y: player.y,
+          radius: 75,
+          color: '#38bdf8',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: `บันทึกจุดเกิดใหม่ที่ "${MAPS[player.mapId]?.name ?? player.mapId}" เรียบร้อยแล้ว`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'sell_all_materials') {
+        if (!spec.allowBulkMaterialSell) return;
+        const keepIds = new Set(['stone_upgrade', 'amber_insurance', 'mat_crystal']);
+        let totalGold = 0;
+        let soldQty = 0;
+        const bonusMult = 1 + (spec.junkSellBonusPct ?? 0) / 100;
+        const remaining: typeof player.inventory = [];
+        for (const inv of player.inventory) {
+          const def = getItemDef(inv.itemId);
+          if (def && def.category === 'material' && !keepIds.has(inv.itemId)) {
+            const unitPrice = Math.max(1, Math.round(def.sellPrice * bonusMult));
+            totalGold += unitPrice * inv.quantity;
+            soldQty += inv.quantity;
+          } else {
+            remaining.push(inv);
+          }
+        }
+        if (soldQty === 0) {
+          sendTo(ws, { type: 'notice', text: 'ไม่มีวัตถุดิบ/ของดรอปทั่วไปให้ขาย (ไม่รวมดีเบียมและอำพัน)', tone: 'info' });
+          return;
+        }
+        player.inventory = remaining;
+        player.gold += totalGold;
+        sendTo(ws, {
+          type: 'notice',
+          text: `${npc.name} รับซื้อของเก่า ${soldQty} ชิ้น ได้รับ +${totalGold.toLocaleString()} G (โบนัส +${spec.junkSellBonusPct ?? 0}%)`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'fortune_element') {
+        if (spec.kind !== 'quest_fortune') return;
+        const elementalPool = ELEMENT_OPTIONS.filter((e): e is Exclude<typeof ELEMENT_OPTIONS[number], 'ปกติ'> => e !== 'ปกติ');
+        const chosen =
+          msg.param && msg.param !== 'ปกติ' && ELEMENT_OPTIONS.includes(msg.param as typeof ELEMENT_OPTIONS[number])
+            ? (msg.param as typeof ELEMENT_OPTIONS[number])
+            : elementalPool[Math.floor(Math.random() * elementalPool.length)];
+        player.activeElement = chosen;
+        addEffect(player.mapId, {
+          kind: 'buff',
+          vfxStyle: 'buff_magic_shield',
+          x: player.x,
+          y: player.y,
+          radius: 75,
+          color: '#c084fc',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: `${npc.name} ทำนายดวงชะตาและเคลือบพลัง "${chosen}" ให้อาวุธของคุณแล้ว!`,
+          tone: 'success',
+        });
+      }
       break;
     }
 

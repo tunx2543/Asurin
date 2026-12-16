@@ -26,11 +26,13 @@ function inferWeaponArchetype(itemType: string): WeaponArchetype {
 
 function inferWarpMap(name: string): MapId {
   if (name.includes('วินโดเนีย')) return 'windonia_town';
-  if (name.includes('เดธวอลเลย์')) return 'death_valley_field01';
-  if (name.includes('เรดคลิฟ')) return 'red_cliff_field01';
-  if (name.includes('เอลฟ์')) return 'elf_forest_field01';
-  if (name.includes('ป้อมปราการตะวันออก')) return 'eastern_fort_town';
-  if (name.includes('เมทาลิกาน่า')) return 'metalicana_town';
+  if (name.includes('วินเดิ้ลวู้ด') || name.includes('วินเดิลวู้ด')) return 'windle_wood_town';
+  if (name.includes('เซาท์เทิร์นไชร์')) return 'southern_shire_town';
+  if (name.includes('เดธวอลเลย์')) return 'death_valley_fort';
+  if (name.includes('เรดคลิฟ')) return 'red_cliff_town';
+  if (name.includes('เอลฟ์')) return 'grand_forest_elf_town';
+  if (name.includes('เมทาลิกาน่า')) return 'metaligana_metaligana_church';
+  if (name.includes('ป้อมปราการตะวันออก')) return 'bangkratom_village_town';
   return 'town';
 }
 

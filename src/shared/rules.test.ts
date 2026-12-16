@@ -21,11 +21,13 @@ import {
   ensurePetSkillsForLevel,
   executeCharacterRebirth,
   expRequiredForLevel,
+  getBasicAttackVfxStyle,
   getBuffProfileLabel,
   getCharacterRebirthCheck,
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
+  getElementAccentColor,
   getElementMultiplier,
   getGatherItemsForNode,
   getItemDef,
@@ -95,6 +97,14 @@ import {
   FASHION_MOUNTS,
   FASHION_WINGS,
 } from './fashionData';
+import {
+  ACADEMY_TRAINING_RECOMMENDATIONS,
+  ASURA_SHIP_ROUTES,
+  ASURA_TRAIN_ROUTES,
+  ASURA_UNDERGROUND_TRAIN_ROUTES,
+  BUFFY_BLESSINGS,
+  resolveNpcProfile,
+} from './npcCatalog';
 import {
   DEBIUM_UPGRADE_TABLE,
   WIKI_BUFFS,
@@ -1297,3 +1307,199 @@ test('all NPCs match Asura Online roles, core map aliases, and maintain clean no
   assert.ok(shadow && shadow.role === 'rebirth');
   assert.equal(jatuNpcs.filter((n) => n.name === 'แท่นพิธีกรรม').length, 0);
 });
+
+test('basic attack weapon VFX, element tinting, and 22-job Asura skill VFX styles stay aligned', () => {
+  assert.equal(getBasicAttackVfxStyle('sword'), 'slash');
+  assert.equal(getBasicAttackVfxStyle('greatsword'), 'axe_cleave');
+  assert.equal(getBasicAttackVfxStyle('axe'), 'axe_cleave');
+  assert.equal(getBasicAttackVfxStyle('dagger'), 'dagger_flurry');
+  assert.equal(getBasicAttackVfxStyle('knuckle'), 'punch_combo');
+  assert.equal(getBasicAttackVfxStyle('spear'), 'spear_thrust');
+  assert.equal(getBasicAttackVfxStyle('mace'), 'mace_smite');
+  assert.equal(getBasicAttackVfxStyle('whip'), 'whip_lash');
+  assert.equal(getBasicAttackVfxStyle('bow'), 'arrow_shot');
+  assert.equal(getBasicAttackVfxStyle('gun'), 'bullet_shot');
+  assert.equal(getBasicAttackVfxStyle('staff'), 'magic_bolt');
+  assert.equal(getBasicAttackVfxStyle('orb'), 'magic_bolt');
+  assert.equal(getBasicAttackVfxStyle('sword', 'wizard'), 'magic_bolt');
+
+  assert.equal(getElementAccentColor('ธาตุไฟ', '#ffffff'), '#f97316');
+  assert.equal(getElementAccentColor('ธาตุน้ำ', '#ffffff'), '#38bdf8');
+  assert.equal(getElementAccentColor('ธาตุลม', '#ffffff'), '#4ade80');
+  assert.equal(getElementAccentColor('ธาตุดิน', '#ffffff'), '#d97706');
+  assert.equal(getElementAccentColor('ธาตุแสง', '#ffffff'), '#fde047');
+  assert.equal(getElementAccentColor('ธาตุมืด', '#ffffff'), '#a855f7');
+  assert.equal(getElementAccentColor('ปกติ', '#ffffff'), '#ffffff');
+
+  const validVfxStyles = new Set([
+    'slash',
+    'axe_cleave',
+    'dagger_flurry',
+    'cross_slash',
+    'whirlwind',
+    'whip_lash',
+    'mace_smite',
+    'spear_thrust',
+    'punch_combo',
+    'dash_strike',
+    'arrow_shot',
+    'bullet_shot',
+    'arrow_rain',
+    'shuriken_storm',
+    'rock_throw',
+    'magic_bolt',
+    'magic_arrow',
+    'fire_pillar',
+    'meteor',
+    'ice_frost',
+    'lightning',
+    'earth_quake',
+    'holy_beam',
+    'holy_cross',
+    'sun_flare',
+    'dark_void',
+    'dark_rain',
+    'poison_smoke',
+    'coin_toss',
+    'spirit_nova',
+    'buff_speed',
+    'buff_aspd',
+    'buff_berserk',
+    'buff_guard',
+    'buff_magic_shield',
+    'buff_stealth',
+    'buff_precision',
+    'buff_rally',
+    'buff_holy',
+    'buff_fountain',
+    'heal_light',
+  ]);
+  const verifiedAuraEffects = new Set(
+    FASHION_AURAS.map((a) => String(a.id).replace(/^aura_\d+_/, '')),
+  );
+
+  let skillsWithAsuraOverlay = 0;
+  for (const jobId of JOB_ORDER) {
+    const job = JOBS[jobId];
+    for (const sk of job.skills) {
+      assert.ok(
+        sk.vfxStyle && validVfxStyles.has(sk.vfxStyle),
+        `Invalid vfxStyle on ${jobId}/${sk.id}: ${String(sk.vfxStyle)}`,
+      );
+      if (sk.asuraEffectName) {
+        skillsWithAsuraOverlay += 1;
+        assert.ok(
+          verifiedAuraEffects.has(sk.asuraEffectName),
+          `Unverified asuraEffectName on ${jobId}/${sk.id}: ${sk.asuraEffectName}`,
+        );
+      }
+    }
+  }
+  assert.ok(skillsWithAsuraOverlay >= 20, `Expected >=20 skills with upstream Asura overlay, got ${skillsWithAsuraOverlay}`);
+});
+
+test('per-NPC specialization resolves authentic Asura Online functions, valid shop items, and valid warp routes', () => {
+  const byMap = new Map<string, typeof NPCS>();
+  for (const n of NPCS) {
+    const arr = byMap.get(n.mapId) ?? [];
+    arr.push(n);
+    byMap.set(n.mapId, arr);
+  }
+
+  // Every NPC produces a valid specialization with valid shop items & warp routes
+  const kindsSeen = new Set<string>();
+  for (const npc of NPCS) {
+    const spec = resolveNpcProfile(npc);
+    assert.ok(spec.kind, `Missing kind for ${npc.id}`);
+    assert.ok(spec.badgeLabel.length > 0, `Missing badgeLabel for ${npc.id}`);
+    assert.ok(spec.serviceSummary.length > 0, `Missing serviceSummary for ${npc.id}`);
+    kindsSeen.add(spec.kind);
+
+    if (spec.shopItemIds) {
+      assert.ok(spec.shopItemIds.length > 0, `Empty shopItemIds for ${npc.id}`);
+      for (const itemId of spec.shopItemIds) {
+        assert.ok(getItemDef(itemId), `Unknown shop item ${itemId} on NPC ${npc.id} (${npc.name})`);
+      }
+    }
+    if (spec.warpRoutes) {
+      assert.ok(spec.warpRoutes.length > 0, `Empty warpRoutes for ${npc.id}`);
+      for (const route of spec.warpRoutes) {
+        assert.ok(MAPS[route.mapId], `Unknown warp map ${route.mapId} on NPC ${npc.id} (${npc.name})`);
+      }
+    }
+  }
+
+  // Verify diverse specializations are actively triggered across the world
+  assert.ok(kindsSeen.size >= 25, `Expected >= 25 distinct NPC specializations, got ${kindsSeen.size}`);
+
+  // Specific iconic Asura Online NPC checks
+  const townNpcs = byMap.get('town') ?? [];
+  const tollus = townNpcs.find((n) => n.name === 'โตลัส');
+  assert.ok(tollus);
+  assert.equal(resolveNpcProfile(tollus).kind, 'storage_tollus');
+  assert.ok((resolveNpcProfile(tollus).shopItemIds?.length ?? 0) > 0);
+
+  const buffy = townNpcs.find((n) => n.name === 'บัฟฟี่ (เผ่ามนุษย์)');
+  assert.ok(buffy);
+  assert.equal(resolveNpcProfile(buffy).kind, 'buffy');
+  assert.equal(BUFFY_BLESSINGS.length, 4);
+
+  const trainNpc = townNpcs.find((n) => n.name === 'เจ้าหน้าที่การรถไฟ');
+  assert.ok(trainNpc);
+  assert.equal(resolveNpcProfile(trainNpc).kind, 'teleporter_train');
+
+  const arenaNpc = townNpcs.find((n) => n.name === 'เจ้าหน้าที่ประจำแบทเทิลอารีน่า');
+  assert.ok(arenaNpc);
+  assert.equal(resolveNpcProfile(arenaNpc).kind, 'mayor_arena');
+
+  const clinicNpc = NPCS.find((n) => n.role === 'healer' && (n.name.includes('หมอ') || n.name.includes('แพทย์')));
+  if (clinicNpc) {
+    const clinicSpec = resolveNpcProfile(clinicNpc);
+    assert.equal(clinicSpec.kind, 'healer_clinic');
+    assert.equal(clinicSpec.canBindRespawn, true);
+  }
+
+  const junkNpc = NPCS.find((n) => n.role === 'shop' && n.name.includes('พ่อค้าของเก่า'));
+  if (junkNpc) {
+    const junkSpec = resolveNpcProfile(junkNpc);
+    assert.equal(junkSpec.kind, 'shop_junk');
+    assert.equal(junkSpec.junkSellBonusPct, 15);
+    assert.equal(junkSpec.allowBulkMaterialSell, true);
+  }
+
+  const gordonNpc = NPCS.find((n) => n.name.includes('กอร์ดอน'));
+  if (gordonNpc) {
+    assert.equal(resolveNpcProfile(gordonNpc).kind, 'quest_gordon');
+  }
+
+  const luluNpc = NPCS.find((n) => n.name.includes('ลูลู่'));
+  if (luluNpc) {
+    assert.equal(resolveNpcProfile(luluNpc).kind, 'quest_fortune');
+  }
+
+  const academyNpc = NPCS.find((n) => n.name.includes('อะคาเดมี') || n.name.includes('อควาเมทีส'));
+  if (academyNpc) {
+    assert.equal(resolveNpcProfile(academyNpc).kind, 'quest_academy');
+  }
+
+  const parvelNpc = NPCS.find((n) => n.name.includes('พาเวลล์'));
+  if (parvelNpc) {
+    assert.equal(resolveNpcProfile(parvelNpc).kind, 'exchange_parvel');
+    assert.equal(resolveNpcProfile(parvelNpc).exchangeGroup, 'debium');
+  }
+
+  const marvelNpc = NPCS.find((n) => n.name.includes('มาเวลล์'));
+  if (marvelNpc) {
+    assert.equal(resolveNpcProfile(marvelNpc).kind, 'exchange_marvel');
+    assert.equal(resolveNpcProfile(marvelNpc).exchangeGroup, 'gem');
+  }
+
+  // All static train, ship, and academy recommendation maps exist
+  for (const r of [...ASURA_TRAIN_ROUTES, ...ASURA_UNDERGROUND_TRAIN_ROUTES, ...ASURA_SHIP_ROUTES]) {
+    assert.ok(MAPS[r.mapId], `Invalid static route mapId: ${r.mapId}`);
+  }
+  for (const rec of ACADEMY_TRAINING_RECOMMENDATIONS) {
+    assert.ok(MAPS[rec.mapId], `Invalid academy recommendation mapId: ${rec.mapId}`);
+  }
+});
+

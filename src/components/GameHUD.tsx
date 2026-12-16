@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { toProxiedMinimapUrl, toProxiedMonsterUrl } from '../shared/asuraAssetsCatalog';
 import { CLASSES, JOB_ORDER, JOBS, MAPS, MONSTERS, NPCS } from '../shared/gameData';
+import { resolveNpcProfile } from '../shared/npcCatalog';
 import {
   canAdvanceJob,
   canDrawSpirit,
@@ -232,7 +233,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   } else if (nearNode) {
     interactLabel = `เก็บเกี่ยว ${nearNode.label} [E]`;
   } else if (nearNpc) {
-    interactLabel = `คุยกับ ${nearNpc.name} [E]`;
+    interactLabel = `คุยกับ ${nearNpc.name} (${resolveNpcProfile(nearNpc).badgeLabel}) [E]`;
   } else if (nearPortal) {
     interactLabel = `เข้าวาร์ป ${nearPortal.label} [E]`;
   }
