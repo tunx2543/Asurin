@@ -1718,6 +1718,7 @@ export default function App() {
             onBasicAttack={triggerBasicAttack}
             onInteractOrPickup={handleInteractOrPickup}
             onSendChat={(channel, text) => sendMsg({ type: 'chat', channel, text })}
+            onSendEmote={(kind, id) => sendMsg({ type: 'emote', kind, id })}
           />
 
           {isTouchLayout && gameState === 'playing' && !activeModal && !activeNpc && (

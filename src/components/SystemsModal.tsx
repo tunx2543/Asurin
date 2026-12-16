@@ -70,7 +70,8 @@ export type SystemsTab =
   | 'reset'
   | 'pets'
   | 'mounts'
-  | 'exchange';
+  | 'exchange'
+  | 'archives';
 
 interface SystemsModalProps {
   self: PlayerState;
@@ -159,10 +160,34 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
     score: 0,
     passed: false,
   });
+  const [archiveSubTab, setArchiveSubTab] = useState<
+    'dungeon' | 'event' | 'library' | 'pass' | 'story' | 'prof' | 'weapon' | 'guildicon'
+  >('dungeon');
+  const [guildIconPage, setGuildIconPage] = useState(0);
+  const [dpackCatalog, setDpackCatalog] = useState<{
+    counts: Record<string, number>;
+    dungeons: Array<{ name: string; title: string; frameCount: number; width: number; height: number }>;
+    events: Array<{ name: string; title: string; frameCount: number; width: number; height: number }>;
+    libraries: Array<{ name: string; title: string; frameCount: number; width: number; height: number }>;
+    passes: Array<{ name: string; title: string; frameCount: number; width: number; height: number }>;
+    stories: Array<{ name: string; title: string; frameCount: number; width: number; height: number }>;
+    professions: Array<{ name: string; title: string; frameCount: number; width: number; height: number }>;
+    weapons: Array<{ name: string; title: string; frameCount: number; width: number; height: number }>;
+  } | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (tab !== 'archives' || dpackCatalog) return;
+    void fetch('/api/asura-pack/catalog')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.counts) setDpackCatalog(data);
+      })
+      .catch(() => {});
+  }, [dpackCatalog, tab]);
 
   useEffect(() => {
     setLockedFusionIndices([]);
@@ -205,6 +230,7 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
     { id: 'pets', label: 'คู่หู (ผอบ)', icon: <HeartHandshake className="w-3.5 h-3.5" /> },
     { id: 'mounts', label: 'สัตว์ขี่', icon: <Swords className="w-3.5 h-3.5" /> },
     { id: 'exchange', label: 'แลกของ', icon: <ArrowRightLeft className="w-3.5 h-3.5" /> },
+    { id: 'archives', label: 'คลังข้อมูล & กิจกรรม', icon: <Compass className="w-3.5 h-3.5" /> },
   ];
 
   const slotSelector = (
@@ -2094,6 +2120,145 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                   );
                 })}
               </div>
+            </div>
+          )}
+
+          {/* 8. ARCHIVE SYSTEMS FROM IMPORTED DATA */}
+          {tab === 'archives' && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0e1119] border border-stone-800 rounded-md p-2.5">
+                <div className="text-xs text-stone-300">
+                  ข้อมูลจริงจากคลังไฟล์อสุรา (.dat):{' '}
+                  {dpackCatalog ? (
+                    <span className="text-amber-300 font-mono-num">
+                      ดันเจี้ยน {dpackCatalog.counts.dungeons} · กิจกรรม {dpackCatalog.counts.events} · ห้องสมุด {dpackCatalog.counts.libraries} · พาส {dpackCatalog.counts.passes} · อาวุธ {dpackCatalog.counts.weapons} · ตรากิลด์ {dpackCatalog.counts.guildIcons}
+                    </span>
+                  ) : (
+                    'กำลังโหลด...'
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {([
+                  { id: 'dungeon', label: `ดันเจี้ยน (${dpackCatalog?.counts.dungeons ?? 14})` },
+                  { id: 'event', label: `กิจกรรมอสุรา (${dpackCatalog?.counts.events ?? 22})` },
+                  { id: 'library', label: `ห้องสมุด (${dpackCatalog?.counts.libraries ?? 9})` },
+                  { id: 'pass', label: `พาส & แพ็กเกจ (${dpackCatalog?.counts.passes ?? 35})` },
+                  { id: 'story', label: `เนื้อเรื่อง (${dpackCatalog?.counts.stories ?? 8})` },
+                  { id: 'prof', label: `สายอาชีพเสริม (${dpackCatalog?.counts.professions ?? 13})` },
+                  { id: 'weapon', label: `คลังอาวุธ (${dpackCatalog?.counts.weapons ?? 33})` },
+                  { id: 'guildicon', label: `ตรากิลด์ (${dpackCatalog?.counts.guildIcons ?? 313})` },
+                ] as const).map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => {
+                      setArchiveSubTab(sub.id);
+                      setGuildIconPage(0);
+                    }}
+                    className={`px-2.5 py-1 rounded text-xs font-semibold border cursor-pointer ${
+                      archiveSubTab === sub.id
+                        ? 'bg-amber-500 border-amber-300 text-stone-950 font-bold'
+                        : 'bg-[#0e1119] border-stone-700 text-stone-300 hover:border-stone-500'
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+
+              {!dpackCatalog ? (
+                <div className="text-center text-xs text-stone-400 py-10">กำลังถอดรหัสข้อมูลคลังเกม...</div>
+              ) : archiveSubTab === 'guildicon' ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-xs text-stone-300">
+                    <span>ตรากิลด์ทั้งหมด {dpackCatalog.counts.guildIcons} แบบ</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={guildIconPage === 0}
+                        onClick={() => setGuildIconPage((p) => Math.max(0, p - 1))}
+                        className="px-2 py-1 rounded bg-stone-800 disabled:opacity-40 text-stone-200 cursor-pointer"
+                      >
+                        ก่อนหน้า
+                      </button>
+                      <span className="font-mono-num">
+                        หน้า {guildIconPage + 1}/{Math.max(1, Math.ceil(dpackCatalog.counts.guildIcons / 60))}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={(guildIconPage + 1) * 60 >= dpackCatalog.counts.guildIcons}
+                        onClick={() => setGuildIconPage((p) => p + 1)}
+                        className="px-2 py-1 rounded bg-stone-800 disabled:opacity-40 text-stone-200 cursor-pointer"
+                      >
+                        ถัดไป
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-6 sm:grid-cols-10 md:grid-cols-12 gap-2">
+                    {Array.from(
+                      { length: Math.min(60, Math.max(0, dpackCatalog.counts.guildIcons - guildIconPage * 60)) },
+                      (_, i) => guildIconPage * 60 + i,
+                    ).map((gid) => (
+                      <div
+                        key={gid}
+                        className="flex flex-col items-center justify-center p-1.5 rounded bg-[#0e1119] border border-stone-800"
+                        title={`ตรากิลด์ #${gid + 1}`}
+                      >
+                        <img
+                          src={`/api/asura-pack/guildicon/${gid}.png`}
+                          alt={`ตรากิลด์ #${gid + 1}`}
+                          loading="lazy"
+                          className="w-8 h-8 object-contain"
+                        />
+                        <span className="text-[9px] font-mono-num text-stone-400 mt-0.5">#{gid + 1}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {(archiveSubTab === 'dungeon'
+                    ? dpackCatalog.dungeons
+                    : archiveSubTab === 'event'
+                      ? dpackCatalog.events
+                      : archiveSubTab === 'library'
+                        ? dpackCatalog.libraries
+                        : archiveSubTab === 'pass'
+                          ? dpackCatalog.passes
+                          : archiveSubTab === 'story'
+                            ? dpackCatalog.stories
+                            : archiveSubTab === 'prof'
+                              ? dpackCatalog.professions
+                              : dpackCatalog.weapons
+                  ).map((entry) => (
+                    <div
+                      key={entry.name}
+                      className="p-2.5 rounded-md bg-[#0e1119] border border-stone-800 flex items-center gap-3"
+                    >
+                      <div className="w-20 h-16 rounded bg-[#090c14] border border-stone-700/80 flex items-center justify-center overflow-hidden shrink-0 p-1">
+                        <img
+                          src={`/api/asura-pack/preview/${archiveSubTab}/${encodeURIComponent(entry.name)}.png`}
+                          alt={entry.title}
+                          loading="lazy"
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                          className="max-w-full max-h-full object-contain"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-amber-100 truncate">{entry.title}</div>
+                        <div className="text-[10px] font-mono-num text-stone-400 truncate">{entry.name}</div>
+                        <div className="text-[10px] font-mono-num text-stone-500 mt-0.5">
+                          {entry.width}×{entry.height} px · {entry.frameCount} เฟรม
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

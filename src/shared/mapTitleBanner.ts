@@ -90,7 +90,7 @@ const EXACT_MAP_BANNERS: Record<string, BannerAsset> = {
   meadow: TITLEMAP_ASSETS.southernShireMeadow,
   forest: TITLEMAP_ASSETS.windleWoodForest,
   ruins: TITLEMAP_ASSETS.jaturakonTemple,
-  snowfield: TITLEMAP_ASSETS.windoniaCity,
+  snowfield: TITLEMAP_ASSETS.windoniaValley,
   volcano: TITLEMAP_ASSETS.volcanica,
 
   // Southern Shire

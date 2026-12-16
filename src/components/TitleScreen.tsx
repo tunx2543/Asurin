@@ -355,13 +355,23 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                             setRace(r.id);
                             setHairStyle(0);
                           }}
-                          className={`text-left rounded-md p-2.5 border transition-colors cursor-pointer ${
+                          className={`flex items-center gap-2.5 text-left rounded-md p-2.5 border transition-colors cursor-pointer ${
                             active
                               ? 'border-amber-400 bg-amber-950/45'
                               : 'border-stone-700/80 bg-[#0d1018] hover:border-stone-500'
                           }`}
                         >
-                          <div className="space-y-0.5">
+                          <div className="w-12 h-16 rounded bg-[#090c14] border border-stone-700/80 flex items-center justify-center overflow-hidden shrink-0">
+                            <img
+                              src={`/api/asura-pack/npc-job/${r.starterJobId}.png`}
+                              alt={r.name}
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
+                              className="max-w-full max-h-full object-contain"
+                            />
+                          </div>
+                          <div className="space-y-0.5 min-w-0">
                             <div className="text-sm font-bold text-amber-100 leading-tight">{r.name}</div>
                             <div className="text-[11px] font-semibold text-amber-300">{r.countLabel}</div>
                             <div className="text-[11px] text-stone-300 pt-0.5 leading-snug">{r.desc}</div>

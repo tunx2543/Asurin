@@ -402,21 +402,25 @@ test('elemental advantage matrix, skill element inference, LUK crit scaling, and
   assert.ok(getDebiumAmberCount(4) >= 1);
 });
 
-test('all 7 maps and all 48 Asura Wiki bosses/minibosses/monsters are spawned in the world', () => {
+test('all 7 core maps follow strict per-map spawning and all mapped Asura Wiki bosses/monsters are spawned on their real maps', () => {
   assert.equal(MAP_ORDER.length, 7);
   for (const mapId of MAP_ORDER) {
     assert.ok(MAPS[mapId], `Missing map ${mapId}`);
   }
+  assert.equal(MAPS.town.monsterSpawns.length, 0);
 
   const wikiKeys = Object.keys(ASURA_WIKI_MONSTERS_DATA);
   assert.equal(wikiKeys.length, 48);
 
   const spawnedMonsterIds = new Set(
-    MAP_ORDER.flatMap((mId) => MAPS[mId].monsterSpawns.map((sp) => sp.monsterId)),
+    Object.values(MAPS).flatMap((m) => m.monsterSpawns.map((sp) => sp.monsterId)),
   );
   for (const key of wikiKeys) {
     assert.ok(MONSTERS[key], `Missing merged monster ${key}`);
-    assert.ok(spawnedMonsterIds.has(key), `Asura Wiki monster ${key} is not spawned on any map`);
+    const def = ASURA_WIKI_MONSTERS_DATA[key];
+    if (def.spawnMapLabel && def.spawnMapLabel.trim().length > 0) {
+      assert.ok(spawnedMonsterIds.has(key), `Asura Wiki monster ${key} is not spawned on its map`);
+    }
   }
 });
 

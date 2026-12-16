@@ -212,7 +212,7 @@ const CORE_MAP_SLUGS: Record<string, string> = {
   meadow: "southern_shire_field01",
   forest: "windle_wood_field05",
   ruins: "jaturakon_temple_field01",
-  snowfield: "windonia_town",
+  snowfield: "windonia_field01",
   volcano: "magma_dungeon_field01",
   boss_sanctum: "dungeon_event_creature_spirit_sanctuary",
 };

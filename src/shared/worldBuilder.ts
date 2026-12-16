@@ -177,6 +177,15 @@ function buildObstaclesForMap(width: number, height: number, dir: WikiDirectoryM
   ];
 }
 
+const VERIFIED_SPIRIT_DUNGEON_MONSTERS: Record<string, number[]> = {
+  dungeon_event_creature_spirit_lava_02: [2408, 2321, 2600, 2420],
+  dungeon_event_creature_spirit_sand_01: [2401, 2321, 2600, 2413],
+  dungeon_event_creature_spirit_sand_02: [2410, 2321, 2600, 2422],
+  dungeon_event_creature_spirit_dust_02: [2407, 2321, 2600, 2419],
+  dungeon_event_creature_spirit_valley_01: [2405, 2321, 2600, 2417],
+  dungeon_event_creature_spirit_valley_02: [2406, 2321, 2600, 2418],
+};
+
 function selectMonsterSpawns(
   dir: WikiDirectoryMap,
   monsters: Record<string, MonsterDef>,
@@ -186,8 +195,15 @@ function selectMonsterSpawns(
   wikiMonsterIdToKey?: Record<number, string>,
 ): MapDef['monsterSpawns'] {
   const detail = WIKI_MAP_DETAILS[dir.slug];
+  const fallbackIds = VERIFIED_SPIRIT_DUNGEON_MONSTERS[dir.slug];
   if (detail && wikiMonsterIdToKey) {
-    if (detail.m.length === 0) return [];
+    const rawEntries: Array<[number, number]> =
+      detail.m.length > 0
+        ? detail.m
+        : fallbackIds
+          ? fallbackIds.map((id) => [id, 0] as [number, number])
+          : [];
+    if (rawEntries.length === 0) return [];
     const seen = new Set<string>();
     const spawns: MapDef['monsterSpawns'] = [];
     const spots: Array<[number, number]> = [
@@ -201,7 +217,7 @@ function selectMonsterSpawns(
       [0.72, 0.52],
     ];
     let slotIdx = 0;
-    for (const [wikiMonId] of detail.m) {
+    for (const [wikiMonId] of rawEntries) {
       const mKey = wikiMonsterIdToKey[wikiMonId];
       if (!mKey || seen.has(mKey)) continue;
       const mDef = monsters[mKey];
@@ -404,7 +420,7 @@ export const CORE_WIKI_ALIAS: Record<string, string> = {
   meadow: 'southern_shire_field01',
   forest: 'windle_wood_field05',
   ruins: 'jaturakon_temple_field01',
-  snowfield: 'windonia_town',
+  snowfield: 'windonia_field01',
   volcano: 'magma_dungeon_field01',
   boss_sanctum: 'dungeon_event_creature_spirit_sanctuary',
 };

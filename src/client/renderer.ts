@@ -64,6 +64,96 @@ interface WorldViewport {
   bottom: number;
 }
 
+const emoteStripCache = new Map<string, HTMLImageElement>();
+let emoteCatalogMeta: {
+  emotions: Map<number, { frameCount: number; cellW: number; cellH: number }>;
+  stickers: Map<number, { frameCount: number; cellW: number; cellH: number }>;
+} | null = null;
+let emoteCatalogFetching = false;
+
+function ensureEmoteCatalogMeta() {
+  if (emoteCatalogMeta || emoteCatalogFetching || typeof fetch === 'undefined') return;
+  emoteCatalogFetching = true;
+  void fetch('/api/asura-pack/catalog')
+    .then((r) => (r.ok ? r.json() : null))
+    .then(
+      (data: {
+        emotions?: Array<{ id: number; frameCount: number; cellW: number; cellH: number }>;
+        stickers?: Array<{ id: number; frameCount: number; cellW: number; cellH: number }>;
+      } | null) => {
+        if (!data) return;
+        const emotions = new Map<number, { frameCount: number; cellW: number; cellH: number }>();
+        const stickers = new Map<number, { frameCount: number; cellW: number; cellH: number }>();
+        for (const e of data.emotions ?? []) emotions.set(e.id, e);
+        for (const s of data.stickers ?? []) stickers.set(s.id, s);
+        emoteCatalogMeta = { emotions, stickers };
+      },
+    )
+    .catch(() => {
+      // ignore catalog load failures
+    })
+    .finally(() => {
+      emoteCatalogFetching = false;
+    });
+}
+
+function getEmoteStripImage(kind: 'emotion' | 'sticker', id: number): HTMLImageElement {
+  ensureEmoteCatalogMeta();
+  const key = `${kind}:${id}`;
+  const existing = emoteStripCache.get(key);
+  if (existing) return existing;
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = `/api/asura-pack/${kind}/${id}.png`;
+  emoteStripCache.set(key, img);
+  return img;
+}
+
+const emoteStripCache = new Map<string, HTMLImageElement>();
+let emoteCatalogMeta: {
+  emotions: Map<number, { frameCount: number; cellW: number; cellH: number }>;
+  stickers: Map<number, { frameCount: number; cellW: number; cellH: number }>;
+} | null = null;
+let emoteCatalogFetching = false;
+
+function ensureEmoteCatalogMeta() {
+  if (emoteCatalogMeta || emoteCatalogFetching || typeof fetch === 'undefined') return;
+  emoteCatalogFetching = true;
+  void fetch('/api/asura-pack/catalog')
+    .then((r) => (r.ok ? r.json() : null))
+    .then(
+      (data: {
+        emotions?: Array<{ id: number; frameCount: number; cellW: number; cellH: number }>;
+        stickers?: Array<{ id: number; frameCount: number; cellW: number; cellH: number }>;
+      } | null) => {
+        if (!data) return;
+        const emotions = new Map<number, { frameCount: number; cellW: number; cellH: number }>();
+        const stickers = new Map<number, { frameCount: number; cellW: number; cellH: number }>();
+        for (const e of data.emotions ?? []) emotions.set(e.id, e);
+        for (const s of data.stickers ?? []) stickers.set(s.id, s);
+        emoteCatalogMeta = { emotions, stickers };
+      },
+    )
+    .catch(() => {
+      // ignore catalog load failures
+    })
+    .finally(() => {
+      emoteCatalogFetching = false;
+    });
+}
+
+function getEmoteStripImage(kind: 'emotion' | 'sticker', id: number): HTMLImageElement {
+  ensureEmoteCatalogMeta();
+  const key = `${kind}:${id}`;
+  const existing = emoteStripCache.get(key);
+  if (existing) return existing;
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = `/api/asura-pack/${kind}/${id}.png`;
+  emoteStripCache.set(key, img);
+  return img;
+}
+
 const PARTICLE_POOL_SIZE = 280;
 
 export class WorldRenderer {
@@ -428,6 +518,7 @@ export class WorldRenderer {
             lastAttackVfx: peer.lastAttackVfx,
             buffActive: peer.buffActive,
             buffProfile: peer.buffProfile ?? null,
+            activeEmote: peer.activeEmote ?? null,
             nowEpoch,
             nowPerf,
           }),
@@ -478,6 +569,7 @@ export class WorldRenderer {
           lastAttackVfx: selfPublic?.lastAttackVfx,
           buffActive: selfBuffActive,
           buffProfile: selfBuffActive ? (params.self.activeBuffProfile ?? null) : null,
+          activeEmote: selfPublic?.activeEmote ?? params.self.activeEmote ?? null,
           nowEpoch,
           nowPerf,
         }),
@@ -1184,6 +1276,7 @@ export class WorldRenderer {
       buffActive: boolean;
       buffProfile?: BuffProfileId | null;
       rebirthCount?: number;
+      activeEmote?: { kind: 'emotion' | 'sticker'; id: number; expiresAt: number } | null;
       nowEpoch: number;
       nowPerf: number;
     },
@@ -1260,6 +1353,38 @@ export class WorldRenderer {
       ctx.fillText(`[${p.guildName}]`, 1, overheadY + 1);
       ctx.fillStyle = '#38bdf8';
       ctx.fillText(`[${p.guildName}]`, 0, overheadY);
+      overheadY -= 12;
+    }
+
+    if (p.activeEmote && p.activeEmote.expiresAt > p.nowEpoch) {
+      const strip = getEmoteStripImage(p.activeEmote.kind, p.activeEmote.id);
+      if (strip.complete && strip.naturalWidth > 0 && strip.naturalHeight > 0) {
+        const meta =
+          p.activeEmote.kind === 'sticker'
+            ? emoteCatalogMeta?.stickers.get(p.activeEmote.id)
+            : emoteCatalogMeta?.emotions.get(p.activeEmote.id);
+        const frameCount = meta?.frameCount ?? Math.max(1, Math.round(strip.naturalWidth / Math.max(16, strip.naturalHeight)));
+        const cellW = meta?.cellW ?? Math.floor(strip.naturalWidth / frameCount);
+        const cellH = meta?.cellH ?? strip.naturalHeight;
+        const fIdx = Math.floor(p.nowPerf / 140) % Math.max(1, frameCount);
+        const maxDraw = p.activeEmote.kind === 'sticker' ? 48 : 34;
+        const scale = Math.min(1.5, maxDraw / Math.max(cellW, cellH));
+        const dw = Math.round(cellW * scale);
+        const dh = Math.round(cellH * scale);
+        const bx = -dw / 2;
+        const by = overheadY - dh - 8;
+        ctx.save();
+        ctx.fillStyle = 'rgba(12, 16, 26, 0.85)';
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.75)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.roundRect(bx - 5, by - 4, dw + 10, dh + 8, 7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(strip, fIdx * cellW, 0, cellW, cellH, bx, by, dw, dh);
+        ctx.restore();
+      }
     }
 
     // Underfoot Player Name + Level + Class (Asura-style)

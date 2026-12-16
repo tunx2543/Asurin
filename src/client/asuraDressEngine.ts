@@ -872,7 +872,7 @@ export function buildCharacterRenderPlan(input: BuildCharacterPlanInput): Charac
     if (!specName || !part) return;
     const atIdx = AT.indexOf(kind);
     const ai = atIdx >= 0 ? atIdx : defaultAnchorIdx;
-    const fIdx = kind === 'wing' ? getFrameIndex(part, 'wing', 'stand', tick) : 0;
+    const fIdx = getFrameIndex(part, kind, 'stand', tick);
     const pr = getRecWithFallback(part.recs, kind, specName, 'stand', A, fIdx);
     if (!pr) return;
     const layer = pr.layer == null ? 2 : pr.layer;

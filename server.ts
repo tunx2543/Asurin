@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +22,16 @@ import {
   SOUL_GEM_OPTIONS,
 } from './src/shared/asuraSystemsData';
 import { serverDb } from './src/server/database';
+import {
+  buildDpackCatalog,
+  buildLocalAtlas,
+  patchDressCoreWithLocalDpacks,
+  renderEmotionStripPng,
+  renderGuildIconPng,
+  renderJobPortraitPng,
+  renderSingleFramePng,
+  renderStickerStripPng,
+} from './src/server/dpackLoader';
 import { ensureServerMapCollision } from './src/server/mapCollisionLoader';
 import { getFashionItem } from './src/shared/fashionData';
 import { CLASSES, JOBS, MAP_ORDER, MAPS, MONSTERS, QUESTS } from './src/shared/gameData';
@@ -67,7 +78,7 @@ import {
   rollRandomDistinctPetSkill,
   upgradeFusionValues,
 } from './src/shared/rules';
-import { buildGatheringNodesForMap } from './src/shared/worldBuilder';
+import { buildGatheringNodesForMap, CORE_WIKI_ALIAS } from './src/shared/worldBuilder';
 import type {
   BossStatusEntry,
   ChatMessage,
@@ -239,13 +250,23 @@ function activateServerMapCollision(mapId: MapId): void {
 // Pre-warm collision grid for starting town
 activateServerMapCollision('town');
 
+const ALIAS_WIKI_SLUGS = new Set(Object.values(CORE_WIKI_ALIAS));
+
 function buildBossStatuses(now: number): BossStatusEntry[] {
   const entries: BossStatusEntry[] = [];
-  for (const mapId of MAP_ORDER) {
+  const seenBossKey = new Set<string>();
+  const orderedMapIds: MapId[] = [
+    ...MAP_ORDER,
+    ...Object.keys(MAPS).filter((id) => !MAP_ORDER.includes(id) && !ALIAS_WIKI_SLUGS.has(id)),
+  ];
+  for (const mapId of orderedMapIds) {
     const mobs = monstersByMap[mapId] ?? [];
     for (const mob of mobs) {
       const mDef = MONSTERS[mob.monsterId];
       if (!mDef || !mDef.isBoss) continue;
+      const dedupKey = `${mapId}:${mob.monsterId}`;
+      if (seenBossKey.has(dedupKey)) continue;
+      seenBossKey.add(dedupKey);
       entries.push({
         monsterId: mob.monsterId,
         name: mDef.name,
@@ -511,6 +532,7 @@ function toPublicPlayer(s: ClientSession): PublicPlayer {
     guildName: p.guildName ?? null,
     partyId: p.partyId ?? null,
     isGm: Boolean(p.isGm),
+    activeEmote: p.activeEmote && p.activeEmote.expiresAt > now ? p.activeEmote : null,
   };
 }
 
@@ -3909,6 +3931,13 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       break;
     }
 
+    case 'emote': {
+      const id = Math.max(0, Math.floor(Number(msg.id) || 0));
+      const kind = msg.kind === 'sticker' ? 'sticker' : 'emotion';
+      player.activeEmote = { kind, id, expiresAt: now + 3800 };
+      break;
+    }
+
     case 'chat': {
       const clean = msg.text.trim().slice(0, 140);
       if (!clean) return;
@@ -4142,7 +4171,7 @@ setInterval(() => {
           mob.y = mob.homeY;
           mob.aiState = 'idle';
           mob.targetPlayerId = null;
-          if (mDef.isBoss && mDef.rank === 'บอส' && MAP_ORDER.includes(mapId)) {
+          if (mDef.isBoss && mDef.rank === 'บอส' && !ALIAS_WIKI_SLUGS.has(mapId)) {
             broadcastChat({
               id: nextUid('chat'),
               channel: 'world',
@@ -4179,7 +4208,7 @@ setInterval(() => {
           mob.y = mob.homeY;
           mob.aiState = 'idle';
           mob.targetPlayerId = null;
-          if (mDef.isBoss && mDef.rank === 'บอส' && MAP_ORDER.includes(mapId)) {
+          if (mDef.isBoss && mDef.rank === 'บอส' && !ALIAS_WIKI_SLUGS.has(mapId)) {
             broadcastChat({
               id: nextUid('chat'),
               channel: 'world',
@@ -4719,28 +4748,43 @@ async function startServer() {
     }
     try {
       if (!dressCoreInflight) {
-        dressCoreInflight = fetch('https://asura-wiki.online/dressdata/core', {
-          signal: AbortSignal.timeout(10000),
-        })
-          .then(async (r) => {
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            const raw = (await r.json()) as {
-              ver?: string;
-              drawn_full?: string[];
-              sheets?: Record<string, string>;
-              meta?: Record<string, unknown>;
-            };
-            dressCoreCache = {
-              ver: raw.ver ?? '1',
-              drawn_full: raw.drawn_full ?? [],
-              sheets: raw.sheets ?? {},
-              meta: raw.meta ?? {},
-            };
-            return dressCoreCache;
-          })
-          .finally(() => {
-            dressCoreInflight = null;
+        dressCoreInflight = (async () => {
+          type RawDressCore = {
+            ver?: string;
+            drawn_full?: string[];
+            sheets?: Record<string, string>;
+            meta?: Record<string, unknown>;
+          };
+          let raw: RawDressCore | null = null;
+          try {
+            const r = await fetch('https://asura-wiki.online/dressdata/core', {
+              signal: AbortSignal.timeout(10000),
+            });
+            if (r.ok) {
+              raw = (await r.json()) as RawDressCore;
+            }
+          } catch {
+            // Fall through to cached wiki_core.json if available
+          }
+          if (!raw && fs.existsSync('/tmp/wiki_core.json')) {
+            try {
+              raw = JSON.parse(fs.readFileSync('/tmp/wiki_core.json', 'utf8')) as RawDressCore;
+            } catch {
+              raw = null;
+            }
+          }
+          const rawObj: RawDressCore = raw ?? {};
+          const patched = patchDressCoreWithLocalDpacks({
+            ver: rawObj.ver ?? '1',
+            drawn_full: rawObj.drawn_full ?? [],
+            sheets: rawObj.sheets ?? {},
+            meta: rawObj.meta ?? {},
           });
+          dressCoreCache = patched;
+          return dressCoreCache;
+        })().finally(() => {
+          dressCoreInflight = null;
+        });
       }
       const result = await dressCoreInflight;
       res.setHeader('Cache-Control', 'public, max-age=86400');
@@ -4753,7 +4797,7 @@ async function startServer() {
   app.get('/api/asura-dress/atlas/:kind/:file', async (req, res) => {
     const kind = String(req.params.kind || '').trim();
     const file = String(req.params.file || '').trim();
-    if (!['ride', 'body', 'hair', 'helmet', 'mask', 'wing'].includes(kind)) {
+    if (!['ride', 'body', 'hair', 'helmet', 'mask', 'wing', 'weapon'].includes(kind)) {
       res.status(400).json({ error: 'Invalid atlas kind' });
       return;
     }
@@ -4771,12 +4815,46 @@ async function startServer() {
       return;
     }
 
+    const tryServeLocalDpackAtlas = (): boolean => {
+      const m = file.match(/^(.+?)\.(?:([a-z])\.)?(json|png)$/i);
+      if (!m) return false;
+      const baseName = m[1];
+      const sheetChar = (m[2] || (kind === 'ride' ? 'r' : kind === 'body' ? 'b' : 's')).toLowerCase();
+      const ext = m[3].toLowerCase();
+      const built = buildLocalAtlas(kind, baseName);
+      if (!built) return false;
+      let buf: Buffer | undefined;
+      let contentType = 'application/json; charset=utf-8';
+      if (ext === 'json') {
+        buf = Buffer.from(JSON.stringify(built.json), 'utf8');
+      } else {
+        buf = built.sheets.get(sheetChar) ?? built.sheets.values().next().value;
+        contentType = 'image/png';
+      }
+      if (!buf) return false;
+      if (dressAtlasCache.size >= 1600) {
+        const firstKey = dressAtlasCache.keys().next().value;
+        if (firstKey) dressAtlasCache.delete(firstKey);
+      }
+      dressAtlasCache.set(cacheKey, { contentType, data: buf });
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Content-Type', contentType);
+      res.send(buf);
+      return true;
+    };
+
+    // For local-only weapon kind or local-first files, check local D-PACK first
+    if (kind === 'weapon' && tryServeLocalDpackAtlas()) {
+      return;
+    }
+
     try {
       const upstream = await fetch(
         `https://asura-wiki.online/assets/img/dress-atlas/${kind}/${encodeURIComponent(file)}`,
         { signal: AbortSignal.timeout(8000) },
       );
       if (!upstream.ok) {
+        if (tryServeLocalDpackAtlas()) return;
         res.status(upstream.status).json({ error: 'Upstream atlas not found' });
         return;
       }
@@ -4792,6 +4870,7 @@ async function startServer() {
       res.setHeader('Content-Type', contentType);
       res.send(buf);
     } catch {
+      if (tryServeLocalDpackAtlas()) return;
       res.status(502).json({ error: 'Failed to fetch atlas asset' });
     }
   });
@@ -4951,6 +5030,218 @@ async function startServer() {
       'image/png',
       res,
     );
+  });
+
+  // --- Local D-PACK2 Archive Endpoints ---
+  app.get('/api/asura-pack/catalog', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json(buildDpackCatalog(dressCoreCache?.sheets));
+  });
+
+  app.get('/api/asura-pack/npc-job/:jobFile', (req, res) => {
+    const jobId = String(req.params.jobFile || '').replace(/\.png$/i, '').trim();
+    if (!/^[a-z0-9_]{1,40}$/i.test(jobId)) {
+      res.status(400).json({ error: 'Invalid job id' });
+      return;
+    }
+    const png = renderJobPortraitPng(jobId);
+    if (!png) {
+      res.status(404).json({ error: 'Job portrait not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', 'image/png');
+    res.send(png);
+  });
+
+  app.get('/api/asura-pack/emotion/:idFile', (req, res) => {
+    const idStr = String(req.params.idFile || '').replace(/\.png$/i, '').trim();
+    if (!/^\d{1,4}$/.test(idStr)) {
+      res.status(400).json({ error: 'Invalid emotion id' });
+      return;
+    }
+    const png = renderEmotionStripPng(Number(idStr));
+    if (!png) {
+      res.status(404).json({ error: 'Emotion not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', 'image/png');
+    res.send(png);
+  });
+
+  app.get('/api/asura-pack/sticker/:idFile', (req, res) => {
+    const idStr = String(req.params.idFile || '').replace(/\.png$/i, '').trim();
+    if (!/^\d{1,4}$/.test(idStr)) {
+      res.status(400).json({ error: 'Invalid sticker id' });
+      return;
+    }
+    const png = renderStickerStripPng(Number(idStr));
+    if (!png) {
+      res.status(404).json({ error: 'Sticker not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', 'image/png');
+    res.send(png);
+  });
+
+  app.get('/api/asura-pack/guildicon/:idFile', (req, res) => {
+    const idStr = String(req.params.idFile || '').replace(/\.png$/i, '').trim();
+    if (!/^\d{1,4}$/.test(idStr)) {
+      res.status(400).json({ error: 'Invalid guild icon id' });
+      return;
+    }
+    const png = renderGuildIconPng(Number(idStr));
+    if (!png) {
+      res.status(404).json({ error: 'Guild icon not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', 'image/png');
+    res.send(png);
+  });
+
+  app.get('/api/asura-pack/preview/:group/:nameFile', (req, res) => {
+    const group = String(req.params.group || '').trim();
+    const rawName = String(req.params.nameFile || '').replace(/\.png$/i, '').trim();
+    if (!/^[a-z0-9_.-]{1,80}$/i.test(rawName)) {
+      res.status(400).json({ error: 'Invalid asset name' });
+      return;
+    }
+    const folderMap: Record<string, string[]> = {
+      dungeon: ['image'],
+      event: ['image'],
+      library: ['image'],
+      pass: ['image'],
+      story: ['image'],
+      prof: ['image'],
+      weapon: ['component', 'weapon'],
+      mask: ['component', 'mask'],
+      helmet: ['component', 'helmet'],
+      wing: ['component', 'wing'],
+      ride: ['monster'],
+    };
+    const subParts = folderMap[group];
+    if (!subParts) {
+      res.status(400).json({ error: 'Invalid group' });
+      return;
+    }
+    const frameIdx = Math.max(0, Math.min(200, Number(req.query.f) || 0));
+    const png = renderSingleFramePng(path.join(...subParts, `${rawName}.dat`), frameIdx);
+    if (!png) {
+      res.status(404).json({ error: 'Preview asset not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', 'image/png');
+    res.send(png);
+  });
+
+  // --- Local D-PACK2 Archive Endpoints ---
+  app.get('/api/asura-pack/catalog', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json(buildDpackCatalog(dressCoreCache?.sheets));
+  });
+
+  app.get('/api/asura-pack/npc-job/:jobFile', (req, res) => {
+    const jobId = String(req.params.jobFile || '').replace(/\.png$/i, '').trim();
+    if (!/^[a-z0-9_]{1,40}$/i.test(jobId)) {
+      res.status(400).json({ error: 'Invalid job id' });
+      return;
+    }
+    const png = renderJobPortraitPng(jobId);
+    if (!png) {
+      res.status(404).json({ error: 'Job portrait not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', 'image/png');
+    res.send(png);
+  });
+
+  app.get('/api/asura-pack/emotion/:idFile', (req, res) => {
+    const idStr = String(req.params.idFile || '').replace(/\.png$/i, '').trim();
+    if (!/^\d{1,4}$/.test(idStr)) {
+      res.status(400).json({ error: 'Invalid emotion id' });
+      return;
+    }
+    const png = renderEmotionStripPng(Number(idStr));
+    if (!png) {
+      res.status(404).json({ error: 'Emotion not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', 'image/png');
+    res.send(png);
+  });
+
+  app.get('/api/asura-pack/sticker/:idFile', (req, res) => {
+    const idStr = String(req.params.idFile || '').replace(/\.png$/i, '').trim();
+    if (!/^\d{1,4}$/.test(idStr)) {
+      res.status(400).json({ error: 'Invalid sticker id' });
+      return;
+    }
+    const png = renderStickerStripPng(Number(idStr));
+    if (!png) {
+      res.status(404).json({ error: 'Sticker not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', 'image/png');
+    res.send(png);
+  });
+
+  app.get('/api/asura-pack/guildicon/:idFile', (req, res) => {
+    const idStr = String(req.params.idFile || '').replace(/\.png$/i, '').trim();
+    if (!/^\d{1,4}$/.test(idStr)) {
+      res.status(400).json({ error: 'Invalid guild icon id' });
+      return;
+    }
+    const png = renderGuildIconPng(Number(idStr));
+    if (!png) {
+      res.status(404).json({ error: 'Guild icon not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', 'image/png');
+    res.send(png);
+  });
+
+  app.get('/api/asura-pack/preview/:group/:nameFile', (req, res) => {
+    const group = String(req.params.group || '').trim();
+    const rawName = String(req.params.nameFile || '').replace(/\.png$/i, '').trim();
+    if (!/^[a-z0-9_.-]{1,80}$/i.test(rawName)) {
+      res.status(400).json({ error: 'Invalid asset name' });
+      return;
+    }
+    const folderMap: Record<string, string[]> = {
+      dungeon: ['image'],
+      event: ['image'],
+      library: ['image'],
+      pass: ['image'],
+      story: ['image'],
+      prof: ['image'],
+      weapon: ['component', 'weapon'],
+      mask: ['component', 'mask'],
+      helmet: ['component', 'helmet'],
+      wing: ['component', 'wing'],
+      ride: ['monster'],
+    };
+    const subParts = folderMap[group];
+    if (!subParts) {
+      res.status(400).json({ error: 'Invalid group' });
+      return;
+    }
+    const frameIdx = Math.max(0, Math.min(200, Number(req.query.f) || 0));
+    const png = renderSingleFramePng(path.join(...subParts, `${rawName}.dat`), frameIdx);
+    if (!png) {
+      res.status(404).json({ error: 'Preview asset not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', 'image/png');
+    res.send(png);
   });
 
   const wikiMapCache = new Map<

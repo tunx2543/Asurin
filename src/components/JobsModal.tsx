@@ -200,7 +200,7 @@ export const JobsModal: React.FC<JobsModalProps> = ({
           <div className="lg:col-span-6 space-y-3">
             <div className="bg-[#0e1119] border border-stone-700 rounded-lg p-4 space-y-3">
               <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-3">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
                   {selectedJob.emblemUrl && (
                     <img
                       src={toProxiedEmblemUrl(selectedJob.emblemUrl) ?? selectedJob.emblemUrl}
@@ -223,7 +223,7 @@ export const JobsModal: React.FC<JobsModalProps> = ({
                       className="w-12 h-12 rounded-md border border-stone-700 bg-[#141824] object-contain shrink-0"
                     />
                   )}
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-lg font-bold text-amber-100">{selectedJob.name}</h3>
                       <span className="text-xs text-stone-400">({selectedJob.nameEn})</span>
@@ -241,6 +241,17 @@ export const JobsModal: React.FC<JobsModalProps> = ({
                         ` (ผ่าน ${selectedJob.requiredJobs.map((id) => JOBS[id].name).join(' + ')})`}
                     </div>
                   </div>
+                </div>
+                <div className="hidden sm:flex w-24 h-32 rounded-lg border border-amber-500/40 bg-gradient-to-b from-[#161b29] to-[#0a0d14] items-center justify-center overflow-hidden shrink-0 p-1">
+                  <img
+                    key={selectedJob.id}
+                    src={`/api/asura-pack/npc-job/${selectedJob.id}.png`}
+                    alt={`ภาพตัวละครอาชีพ ${selectedJob.name}`}
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                    className="max-w-full max-h-full object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]"
+                  />
                 </div>
               </div>
 

@@ -24,6 +24,7 @@ import {
   Shield,
   Shirt,
   Skull,
+  Smile,
   Sparkles,
   Store,
   Swords,
@@ -116,6 +117,7 @@ interface GameHUDProps {
   onBasicAttack: () => void;
   onInteractOrPickup: () => void;
   onSendChat: (channel: 'world' | 'map' | 'party' | 'guild', text: string) => void;
+  onSendEmote?: (kind: 'emotion' | 'sticker', id: number) => void;
 }
 
 export const GameHUD: React.FC<GameHUDProps> = ({
@@ -156,7 +158,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onBasicAttack,
   onInteractOrPickup,
   onSendChat,
+  onSendEmote,
 }) => {
+  const [emotePickerOpen, setEmotePickerOpen] = useState(false);
+  const [emoteTab, setEmoteTab] = useState<'emotion' | 'sticker'>('emotion');
+  const [emoteCatalog, setEmoteCatalog] = useState<{
+    emotions: Array<{ id: number; frameCount: number; cellW: number; cellH: number; name: string }>;
+    stickers: Array<{ id: number; frameCount: number; cellW: number; cellH: number; name: string }>;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!emotePickerOpen || emoteCatalog) return;
+    void fetch('/api/asura-pack/catalog')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.emotions && data?.stickers) {
+          setEmoteCatalog({ emotions: data.emotions, stickers: data.stickers });
+        }
+      })
+      .catch(() => {});
+  }, [emoteCatalog, emotePickerOpen]);
   const cls = CLASSES[self.classId] ?? CLASSES.cadet;
   const mapDef = MAPS[self.mapId] ?? MAPS.town;
   const [ghostHpPct, setGhostHpPct] = useState(100);
@@ -951,16 +972,89 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     </div>
                   ))}
                 </div>
-                <form onSubmit={handleChatSubmit} className="flex items-center border-t border-stone-800 bg-[#090c14]/90">
-                  <input
-                    ref={chatInputRef}
-                    type="text"
-                    value={chatText}
-                    onChange={(e) => setChatText(e.target.value)}
-                    placeholder="พิมพ์แชท หรือ /gm heal ... (Enter)"
-                    className="flex-1 bg-transparent px-2 py-1 text-[11px] text-stone-100 focus:outline-none"
-                  />
-                </form>
+                <div className="relative">
+                  {emotePickerOpen && (
+                    <div className="absolute bottom-full left-0 right-0 mb-1 bg-[#0d111a]/96 border border-amber-500/70 rounded-lg p-2 shadow-2xl z-30">
+                      <div className="flex items-center justify-between gap-1 mb-1.5 pb-1 border-b border-stone-800">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEmoteTab('emotion')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                              emoteTab === 'emotion' ? 'bg-amber-500 text-stone-950' : 'bg-stone-800 text-stone-300'
+                            }`}
+                          >
+                            อิโมจิ ({emoteCatalog?.emotions.length ?? 184})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEmoteTab('sticker')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                              emoteTab === 'sticker' ? 'bg-amber-500 text-stone-950' : 'bg-stone-800 text-stone-300'
+                            }`}
+                          >
+                            สติกเกอร์ ({emoteCatalog?.stickers.length ?? 6})
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEmotePickerOpen(false)}
+                          className="text-[10px] text-stone-400 hover:text-stone-200 px-1 cursor-pointer"
+                        >
+                          ปิด
+                        </button>
+                      </div>
+                      <div className="max-h-40 overflow-y-auto rpg-scroll grid grid-cols-6 gap-1">
+                        {!emoteCatalog ? (
+                          <div className="col-span-6 text-center text-[10px] text-stone-400 py-4">กำลังโหลด...</div>
+                        ) : (
+                          (emoteTab === 'emotion' ? emoteCatalog.emotions : emoteCatalog.stickers).map((item) => (
+                            <button
+                              key={`${emoteTab}-${item.id}`}
+                              type="button"
+                              title={item.name}
+                              onClick={() => {
+                                onSendEmote?.(emoteTab, item.id);
+                                setEmotePickerOpen(false);
+                              }}
+                              className="h-9 rounded bg-[#141926] hover:bg-amber-950/60 border border-stone-800 hover:border-amber-400 flex items-center justify-center p-1 cursor-pointer overflow-hidden"
+                            >
+                              <div
+                                className="w-7 h-7 bg-no-repeat"
+                                style={{
+                                  backgroundImage: `url(/api/asura-pack/${emoteTab}/${item.id}.png)`,
+                                  backgroundPosition: '0 50%',
+                                  backgroundSize: `${Math.max(1, item.frameCount) * 100}% auto`,
+                                  imageRendering: 'pixelated',
+                                }}
+                              />
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  <form onSubmit={handleChatSubmit} className="flex items-center border-t border-stone-800 bg-[#090c14]/90">
+                    <button
+                      type="button"
+                      title="ส่งอิโมจิ / สติกเกอร์"
+                      onClick={() => setEmotePickerOpen((o) => !o)}
+                      className={`px-2 py-1 border-r border-stone-800 cursor-pointer ${
+                        emotePickerOpen ? 'text-amber-300 bg-amber-950/40' : 'text-stone-300 hover:text-amber-200'
+                      }`}
+                    >
+                      <Smile className="w-3.5 h-3.5" />
+                    </button>
+                    <input
+                      ref={chatInputRef}
+                      type="text"
+                      value={chatText}
+                      onChange={(e) => setChatText(e.target.value)}
+                      placeholder="พิมพ์แชท หรือ /gm heal ... (Enter)"
+                      className="flex-1 bg-transparent px-2 py-1 text-[11px] text-stone-100 focus:outline-none"
+                    />
+                  </form>
+                </div>
               </div>
             )}
           </div>

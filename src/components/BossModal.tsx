@@ -179,7 +179,7 @@ export const BossModal: React.FC<BossModalProps> = ({
 
                 return (
                   <div
-                    key={boss.monsterId}
+                    key={`${boss.mapId}:${boss.monsterId}`}
                     className={`flex flex-col justify-between gap-2.5 p-3 rounded-lg border transition-colors ${
                       boss.alive
                         ? isWorldBoss

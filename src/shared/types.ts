@@ -645,6 +645,7 @@ export interface PlayerState {
   rebirthCount?: number;
   rebirthBonusPoints?: number;
   extractedFusionOptions?: GearBonusOption[];
+  activeEmote?: { kind: 'emotion' | 'sticker'; id: number; expiresAt: number } | null;
 }
 
 export interface PublicPlayer {
@@ -679,6 +680,7 @@ export interface PublicPlayer {
   guildName?: string | null;
   partyId?: string | null;
   isGm?: boolean;
+  activeEmote?: { kind: 'emotion' | 'sticker'; id: number; expiresAt: number } | null;
 }
 
 export interface MonsterEntity {
@@ -913,6 +915,7 @@ export type ClientMessage =
     }
   | { type: 'gm_command'; command: string }
   | { type: 'respawn' }
+  | { type: 'emote'; kind: 'emotion' | 'sticker'; id: number }
   | { type: 'chat'; channel: 'world' | 'map' | 'party' | 'guild'; text: string };
 
 export type ServerMessage =
