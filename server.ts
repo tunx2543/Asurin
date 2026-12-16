@@ -25,12 +25,14 @@ import { serverDb } from './src/server/database';
 import {
   buildDpackCatalog,
   buildLocalAtlas,
+  hasLocalSkillEffect,
   patchDressCoreWithLocalDpacks,
   renderEmotionStripPng,
   renderGuildIconPng,
   renderJobPortraitPng,
   renderSingleFramePng,
   renderStickerStripPng,
+  synthesizePopupEffect,
 } from './src/server/dpackLoader';
 import { ensureServerMapCollision } from './src/server/mapCollisionLoader';
 import { getFashionItem } from './src/shared/fashionData';
@@ -5104,6 +5106,22 @@ async function startServer() {
     if (!/^[a-z0-9_.-]+$/i.test(name) || !/^[a-z0-9_.-]+\.(json|png)$/i.test(file)) {
       res.status(400).json({ error: 'Invalid effect file' });
       return;
+    }
+    if (hasLocalSkillEffect(name)) {
+      const localEff = synthesizePopupEffect(name);
+      if (localEff) {
+        if (file === 'effect.json') {
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.json(localEff.json);
+          return;
+        }
+        if (file === 'sheet.png') {
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('Content-Type', 'image/png');
+          res.send(localEff.sheetPng);
+          return;
+        }
+      }
     }
     const contentType = file.endsWith('.json') ? 'application/json; charset=utf-8' : 'image/png';
     await serveCachedUpstreamAsset(

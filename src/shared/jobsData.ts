@@ -85,7 +85,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#f59e0b",
-        "vfxStyle": "slash"
+        "vfxStyle": "slash",
+        "asuraEffectName": "power_strike"
       },
       {
         "id": "cadet_1026",
@@ -103,6 +104,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#a8a29e",
         "vfxStyle": "rock_throw",
+        "asuraEffectName": "rock",
         "element": "ธาตุดิน"
       },
       {
@@ -121,6 +123,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#38bdf8",
         "vfxStyle": "buff_speed",
+        "asuraEffectName": "treasurehunter_hispeed",
         "buffProfile": "speed",
         "durationMs": 16000
       },
@@ -140,6 +143,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#ef4444",
         "vfxStyle": "buff_aspd",
+        "asuraEffectName": "zest_power",
         "buffProfile": "aspd",
         "durationMs": 16000
       }
@@ -239,7 +243,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#ef4444",
-        "vfxStyle": "slash"
+        "vfxStyle": "slash",
+        "asuraEffectName": "fighter_a_combo1"
       },
       {
         "id": "fighter_1406",
@@ -256,7 +261,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#f97316",
-        "vfxStyle": "spear_thrust"
+        "vfxStyle": "spear_thrust",
+        "asuraEffectName": "fighter_a_spear_vacuum"
       },
       {
         "id": "fighter_1404",
@@ -274,7 +280,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#dc2626",
         "vfxStyle": "cross_slash",
-        "asuraEffectName": "red_leaf",
+        "asuraEffectName": "fighter_a_combo_final",
         "hitCount": 3
       },
       {
@@ -293,6 +299,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#f97316",
         "vfxStyle": "buff_berserk",
+        "asuraEffectName": "fighter_axe_berserk",
         "buffProfile": "berserk",
         "durationMs": 18000
       },
@@ -311,7 +318,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#fbbf24",
-        "vfxStyle": "whirlwind"
+        "vfxStyle": "whirlwind",
+        "asuraEffectName": "round_slash"
       }
     ],
     "wikiSkills": [
@@ -528,7 +536,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#22c55e",
-        "vfxStyle": "arrow_shot"
+        "vfxStyle": "arrow_shot",
+        "asuraEffectName": "arrow_lock"
       },
       {
         "id": "ranger_1703",
@@ -546,6 +555,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#4ade80",
         "vfxStyle": "arrow_rain",
+        "asuraEffectName": "arrowshower",
         "hitCount": 3
       },
       {
@@ -563,7 +573,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#84cc16",
-        "vfxStyle": "poison_smoke"
+        "vfxStyle": "poison_smoke",
+        "asuraEffectName": "smoke_bomb"
       },
       {
         "id": "ranger_1700",
@@ -581,6 +592,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#a3e635",
         "vfxStyle": "buff_precision",
+        "asuraEffectName": "sharpshooter_t_hight_concentration",
         "buffProfile": "precision",
         "durationMs": 20000
       },
@@ -600,6 +612,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#10b981",
         "vfxStyle": "buff_stealth",
+        "asuraEffectName": "hieding",
         "buffProfile": "stealth",
         "durationMs": 15000
       }
@@ -759,7 +772,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#60a5fa",
         "vfxStyle": "magic_arrow",
-        "asuraEffectName": "front_random_magician_egypt",
+        "asuraEffectName": "magic_arrow",
         "hitCount": 3
       },
       {
@@ -778,6 +791,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#f97316",
         "vfxStyle": "fire_pillar",
+        "asuraEffectName": "fire_tornado",
         "element": "ธาตุไฟ"
       },
       {
@@ -795,7 +809,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": true,
         "kind": "heal",
         "color": "#34d399",
-        "vfxStyle": "heal_light"
+        "vfxStyle": "heal_light",
+        "asuraEffectName": "heal"
       },
       {
         "id": "caster_2101",
@@ -813,6 +828,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#fbbf24",
         "vfxStyle": "buff_rally",
+        "asuraEffectName": "cast_buff",
         "buffProfile": "rally",
         "durationMs": 20000
       },
@@ -832,6 +848,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#38bdf8",
         "vfxStyle": "lightning",
+        "asuraEffectName": "cast_magic_thunder",
         "element": "ธาตุลม"
       }
     ],
@@ -1068,7 +1085,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#ef4444",
-        "vfxStyle": "axe_cleave"
+        "vfxStyle": "axe_cleave",
+        "asuraEffectName": "axe_strike"
       },
       {
         "id": "berserker_4003",
@@ -1086,7 +1104,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#dc2626",
         "vfxStyle": "whirlwind",
-        "asuraEffectName": "red_leaf"
+        "asuraEffectName": "berserker_growl"
       },
       {
         "id": "berserker_4007",
@@ -1104,7 +1122,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#f97316",
         "vfxStyle": "fire_pillar",
-        "asuraEffectName": "abt_effect_dragon",
+        "asuraEffectName": "berserker_final_explosion",
         "element": "ธาตุไฟ"
       },
       {
@@ -1123,7 +1141,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#f43f5e",
         "vfxStyle": "buff_berserk",
-        "asuraEffectName": "red_leaf",
+        "asuraEffectName": "berserk_3rd_powerup",
         "buffProfile": "berserk",
         "durationMs": 20000
       },
@@ -1144,7 +1162,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#be123c",
         "isSpiritSkill": true,
         "vfxStyle": "buff_guard",
-        "asuraEffectName": "pk",
+        "asuraEffectName": "blood_armor",
         "buffProfile": "guard",
         "durationMs": 20000
       }
@@ -1359,7 +1377,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#fde047",
         "vfxStyle": "spear_thrust",
-        "asuraEffectName": "cp_immortal2",
+        "asuraEffectName": "paladin_t_light_sword",
         "element": "ธาตุแสง"
       },
       {
@@ -1378,7 +1396,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#facc15",
         "vfxStyle": "holy_cross",
-        "asuraEffectName": "gold_star",
+        "asuraEffectName": "paladin_grandcross",
         "hitCount": 3,
         "element": "ธาตุแสง"
       },
@@ -1398,6 +1416,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "heal",
         "color": "#4ade80",
         "vfxStyle": "heal_light",
+        "asuraEffectName": "paladin_a_lusis_blessing",
         "element": "ธาตุแสง"
       },
       {
@@ -1416,7 +1435,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#38bdf8",
         "vfxStyle": "buff_guard",
-        "asuraEffectName": "koa",
+        "asuraEffectName": "paladin_bodysteel",
         "buffProfile": "guard",
         "durationMs": 20000
       },
@@ -1437,7 +1456,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#fef08a",
         "isSpiritSkill": true,
         "vfxStyle": "buff_holy",
-        "asuraEffectName": "cp_immortal2",
+        "asuraEffectName": "pd_lusis_wing",
         "buffProfile": "holy_ward",
         "durationMs": 18000,
         "element": "ธาตุแสง"
@@ -1669,7 +1688,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "dash",
         "color": "#38bdf8",
-        "vfxStyle": "dash_strike"
+        "vfxStyle": "dash_strike",
+        "asuraEffectName": "blademaster_fast_fence"
       },
       {
         "id": "blademaster_2803",
@@ -1687,7 +1707,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#0ea5e9",
         "vfxStyle": "whirlwind",
-        "asuraEffectName": "senbong_sakura"
+        "asuraEffectName": "blade_master_3rd_element_sword"
       },
       {
         "id": "blademaster_2802",
@@ -1705,7 +1725,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#7dd3fc",
         "vfxStyle": "cross_slash",
-        "asuraEffectName": "satan_knife",
+        "asuraEffectName": "comboblade_one_sky_haven_uite",
         "hitCount": 3
       },
       {
@@ -1724,6 +1744,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#22d3ee",
         "vfxStyle": "buff_aspd",
+        "asuraEffectName": "sword_quicken",
         "buffProfile": "aspd",
         "durationMs": 20000
       },
@@ -1744,7 +1765,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#e11d48",
         "isSpiritSkill": true,
         "vfxStyle": "cross_slash",
-        "asuraEffectName": "red_leaf",
+        "asuraEffectName": "bm_master_bloodhunter",
         "hitCount": 3,
         "drainHpPct": 0.3
       }
@@ -1963,7 +1984,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "dash",
         "color": "#a855f7",
-        "vfxStyle": "dash_strike"
+        "vfxStyle": "dash_strike",
+        "asuraEffectName": "assassin_a_double_dagger"
       },
       {
         "id": "assassin_3009",
@@ -1981,7 +2003,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#c084fc",
         "vfxStyle": "shuriken_storm",
-        "asuraEffectName": "satan_knife",
+        "asuraEffectName": "shuriken_tornado",
         "hitCount": 4
       },
       {
@@ -2000,6 +2022,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#e879f9",
         "vfxStyle": "dagger_flurry",
+        "asuraEffectName": "knife_one_kill",
         "hitCount": 5
       },
       {
@@ -2018,6 +2041,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#7e22ce",
         "vfxStyle": "buff_stealth",
+        "asuraEffectName": "assassin_3rd_poison_body",
         "buffProfile": "stealth",
         "durationMs": 18000
       },
@@ -2038,7 +2062,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#9333ea",
         "isSpiritSkill": true,
         "vfxStyle": "dark_void",
-        "asuraEffectName": "grimtooth_hat",
+        "asuraEffectName": "assassin_3rd_dark_fog",
         "hitCount": 3,
         "element": "ธาตุมืด"
       }
@@ -2238,7 +2262,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#10b981",
-        "vfxStyle": "arrow_shot"
+        "vfxStyle": "arrow_shot",
+        "asuraEffectName": "sharpshooter_a_shoot_kill"
       },
       {
         "id": "sharpshooter_3404",
@@ -2256,6 +2281,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#34d399",
         "vfxStyle": "arrow_rain",
+        "asuraEffectName": "sharpshooter_a_arrow_thundering",
         "hitCount": 3
       },
       {
@@ -2273,7 +2299,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "dash",
         "color": "#6ee7b7",
-        "vfxStyle": "dash_strike"
+        "vfxStyle": "dash_strike",
+        "asuraEffectName": "sharpshooter_t_step_speed"
       },
       {
         "id": "sharpshooter_3409",
@@ -2291,6 +2318,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#22c55e",
         "vfxStyle": "buff_precision",
+        "asuraEffectName": "sharp_3rd_soul_arrow_buff",
         "buffProfile": "precision",
         "durationMs": 22000
       },
@@ -2311,6 +2339,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#15803d",
         "isSpiritSkill": true,
         "vfxStyle": "earth_quake",
+        "asuraEffectName": "trap_hold01",
         "element": "ธาตุดิน"
       }
     ],
@@ -2494,7 +2523,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#fbbf24",
-        "vfxStyle": "bullet_shot"
+        "vfxStyle": "bullet_shot",
+        "asuraEffectName": "bullet_gun"
       },
       {
         "id": "treasurehunter_4404",
@@ -2512,7 +2542,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#f59e0b",
         "vfxStyle": "whip_lash",
-        "asuraEffectName": "aura_vatuch",
+        "asuraEffectName": "whip_bash",
         "hitCount": 4
       },
       {
@@ -2530,7 +2560,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#fde047",
-        "vfxStyle": "coin_toss"
+        "vfxStyle": "coin_toss",
+        "asuraEffectName": "coin_hit"
       },
       {
         "id": "treasurehunter_4406",
@@ -2548,6 +2579,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#38bdf8",
         "vfxStyle": "buff_speed",
+        "asuraEffectName": "treasurehunter_cheer",
         "buffProfile": "speed",
         "durationMs": 20000
       },
@@ -2568,7 +2600,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#d97706",
         "isSpiritSkill": true,
         "vfxStyle": "spirit_nova",
-        "asuraEffectName": "front_random_magician_egypt"
+        "asuraEffectName": "treasure_3rd_time_stop"
       }
     ],
     "wikiSkills": [
@@ -2852,6 +2884,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#f97316",
         "vfxStyle": "fire_pillar",
+        "asuraEffectName": "wizard_a_fire_pillar",
         "hitCount": 3,
         "element": "ธาตุไฟ"
       },
@@ -2871,7 +2904,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#38bdf8",
         "vfxStyle": "ice_frost",
-        "asuraEffectName": "snow",
+        "asuraEffectName": "wizard_a_cold_storm",
         "hitCount": 3,
         "element": "ธาตุน้ำ"
       },
@@ -2891,7 +2924,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#eab308",
         "vfxStyle": "lightning",
-        "asuraEffectName": "aura_monetak",
+        "asuraEffectName": "wizard_a_fire_lightning2",
         "hitCount": 2,
         "element": "ธาตุลม"
       },
@@ -2911,7 +2944,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#818cf8",
         "vfxStyle": "buff_magic_shield",
-        "asuraEffectName": "front_random_magician_egypt",
+        "asuraEffectName": "wizard_t_magic_shield",
         "buffProfile": "magic_shield",
         "durationMs": 22000
       },
@@ -2932,7 +2965,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#a855f7",
         "isSpiritSkill": true,
         "vfxStyle": "meteor",
-        "asuraEffectName": "abt_effect_dragon",
+        "asuraEffectName": "wizard_a_storm_ruthless",
         "hitCount": 2
       }
     ],
@@ -3145,7 +3178,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#fde047",
         "vfxStyle": "holy_beam",
-        "asuraEffectName": "gold_star",
+        "asuraEffectName": "cleric_m_god_light",
         "element": "ธาตุแสง"
       },
       {
@@ -3164,7 +3197,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#fef08a",
         "vfxStyle": "holy_cross",
-        "asuraEffectName": "cp_immortal2",
+        "asuraEffectName": "cleric_m_god_decree",
         "hitCount": 4,
         "element": "ธาตุแสง"
       },
@@ -3184,7 +3217,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "heal",
         "color": "#4ade80",
         "vfxStyle": "heal_light",
-        "asuraEffectName": "gold_star",
+        "asuraEffectName": "cleric_m_hight_heal",
         "element": "ธาตุแสง"
       },
       {
@@ -3203,6 +3236,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#facc15",
         "vfxStyle": "buff_rally",
+        "asuraEffectName": "cleric_m_god_weapon",
         "buffProfile": "rally",
         "durationMs": 24000,
         "element": "ธาตุแสง"
@@ -3224,7 +3258,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#fef9c3",
         "isSpiritSkill": true,
         "vfxStyle": "buff_holy",
-        "asuraEffectName": "cp_immortal2",
+        "asuraEffectName": "cleric_3rd_soul_column",
         "buffProfile": "holy_ward",
         "durationMs": 20000,
         "element": "ธาตุแสง"
@@ -3493,6 +3527,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#a855f7",
         "vfxStyle": "dark_void",
+        "asuraEffectName": "warlock_fang",
         "drainHpPct": 0.22,
         "element": "ธาตุมืด"
       },
@@ -3512,7 +3547,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#7e22ce",
         "vfxStyle": "dark_void",
-        "asuraEffectName": "abt_effect_dragon",
+        "asuraEffectName": "warlock_3rd_artrum_curse",
         "hitCount": 2,
         "element": "ธาตุมืด"
       },
@@ -3532,6 +3567,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#9333ea",
         "vfxStyle": "dark_rain",
+        "asuraEffectName": "warlock_dark_rain",
         "hitCount": 3,
         "element": "ธาตุมืด"
       },
@@ -3551,7 +3587,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#c084fc",
         "vfxStyle": "buff_magic_shield",
-        "asuraEffectName": "grimtooth_hat",
+        "asuraEffectName": "artrum_weapon",
         "buffProfile": "magic_shield",
         "durationMs": 22000,
         "element": "ธาตุมืด"
@@ -3573,7 +3609,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#581c87",
         "isSpiritSkill": true,
         "vfxStyle": "buff_berserk",
-        "asuraEffectName": "pk",
+        "asuraEffectName": "artrum_armor",
         "buffProfile": "berserk",
         "durationMs": 18000,
         "element": "ธาตุมืด"
@@ -3806,7 +3842,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#60a5fa",
-        "vfxStyle": "bullet_shot"
+        "vfxStyle": "bullet_shot",
+        "asuraEffectName": "centurion_continuous_shot"
       },
       {
         "id": "centurion_2309",
@@ -3824,6 +3861,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#f97316",
         "vfxStyle": "meteor",
+        "asuraEffectName": "centurion_3rd_deadly_attack",
         "hitCount": 3,
         "element": "ธาตุไฟ"
       },
@@ -3842,7 +3880,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "heal",
         "color": "#34d399",
-        "vfxStyle": "heal_light"
+        "vfxStyle": "heal_light",
+        "asuraEffectName": "centurian_3rd_transfusion"
       },
       {
         "id": "centurion_1005",
@@ -3860,7 +3899,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#3b82f6",
         "vfxStyle": "buff_rally",
-        "asuraEffectName": "koa",
+        "asuraEffectName": "centurion_rearm",
         "buffProfile": "rally",
         "durationMs": 22000
       },
@@ -3881,7 +3920,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#93c5fd",
         "isSpiritSkill": true,
         "vfxStyle": "buff_holy",
-        "asuraEffectName": "avatar_rebirth",
+        "asuraEffectName": "centurian_resurrect",
         "buffProfile": "holy_ward",
         "durationMs": 18000
       }
@@ -4087,7 +4126,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#fb7185",
-        "vfxStyle": "punch_combo"
+        "vfxStyle": "punch_combo",
+        "asuraEffectName": "asura_impact"
       },
       {
         "id": "apprentice_40002",
@@ -4105,6 +4145,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#f43f5e",
         "vfxStyle": "magic_arrow",
+        "asuraEffectName": "asura_soul_strike",
         "hitCount": 3
       },
       {
@@ -4122,7 +4163,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "heal",
         "color": "#34d399",
-        "vfxStyle": "heal_light"
+        "vfxStyle": "heal_light",
+        "asuraEffectName": "asura_power_regen"
       },
       {
         "id": "apprentice_40004",
@@ -4140,6 +4182,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#38bdf8",
         "vfxStyle": "buff_speed",
+        "asuraEffectName": "asura_soul_speed",
         "buffProfile": "speed",
         "durationMs": 16000
       }
@@ -4239,6 +4282,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#ef4444",
         "vfxStyle": "slash",
+        "asuraEffectName": "asura_weapon_attack",
         "hitCount": 2
       },
       {
@@ -4256,7 +4300,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#f97316",
-        "vfxStyle": "whirlwind"
+        "vfxStyle": "whirlwind",
+        "asuraEffectName": "asura_heavy_stomp"
       },
       {
         "id": "warrior_40107",
@@ -4274,6 +4319,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#fb7185",
         "vfxStyle": "punch_combo",
+        "asuraEffectName": "asura_high_impact",
         "hitCount": 2
       },
       {
@@ -4292,6 +4338,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#fbbf24",
         "vfxStyle": "buff_guard",
+        "asuraEffectName": "asura_soul_armor",
         "buffProfile": "guard",
         "durationMs": 18000
       },
@@ -4311,6 +4358,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#f43f5e",
         "vfxStyle": "buff_rally",
+        "asuraEffectName": "asura_lowbuff_up_attack",
         "buffProfile": "rally",
         "durationMs": 20000
       }
@@ -4505,7 +4553,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#a78bfa",
         "vfxStyle": "magic_arrow",
-        "asuraEffectName": "front_random_magician_egypt"
+        "asuraEffectName": "asura_magic_release"
       },
       {
         "id": "magician_40203",
@@ -4523,7 +4571,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#8b5cf6",
         "vfxStyle": "spirit_nova",
-        "asuraEffectName": "aura_asura_reb"
+        "asuraEffectName": "asura_spirit"
       },
       {
         "id": "magician_40207",
@@ -4541,7 +4589,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#38bdf8",
         "vfxStyle": "lightning",
-        "asuraEffectName": "aura_monetak",
+        "asuraEffectName": "asura_mind_aura",
         "element": "ธาตุลม"
       },
       {
@@ -4560,6 +4608,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "heal",
         "color": "#34d399",
         "vfxStyle": "heal_light",
+        "asuraEffectName": "asura_oracle_water_field",
         "element": "ธาตุน้ำ"
       },
       {
@@ -4578,6 +4627,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#d97706",
         "vfxStyle": "buff_guard",
+        "asuraEffectName": "asura_magic_armor",
         "buffProfile": "guard",
         "durationMs": 20000,
         "element": "ธาตุดิน"
@@ -4775,7 +4825,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#f97316",
-        "vfxStyle": "axe_cleave"
+        "vfxStyle": "axe_cleave",
+        "asuraEffectName": "warlord_a_hellsycthe_c2"
       },
       {
         "id": "warlord_40301",
@@ -4792,7 +4843,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "damage",
         "color": "#ef4444",
-        "vfxStyle": "earth_quake"
+        "vfxStyle": "earth_quake",
+        "asuraEffectName": "asura_earth_scream"
       },
       {
         "id": "warlord_40316",
@@ -4810,7 +4862,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#38bdf8",
         "vfxStyle": "buff_guard",
-        "asuraEffectName": "abt_effect_dragon",
+        "asuraEffectName": "asura_dragon",
         "buffProfile": "guard",
         "durationMs": 20000
       },
@@ -4830,7 +4882,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#fbbf24",
         "vfxStyle": "buff_rally",
-        "asuraEffectName": "koa",
+        "asuraEffectName": "asura_warlord_aura",
         "buffProfile": "rally",
         "durationMs": 20000
       },
@@ -4851,7 +4903,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#f59e0b",
         "isSpiritSkill": true,
         "vfxStyle": "buff_holy",
-        "asuraEffectName": "avatar_rebirth2",
+        "asuraEffectName": "warlord_a_havenshield_c2",
         "buffProfile": "holy_ward",
         "durationMs": 20000
       }
@@ -5063,7 +5115,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "dash",
         "color": "#fb7185",
-        "vfxStyle": "dash_strike"
+        "vfxStyle": "dash_strike",
+        "asuraEffectName": "asura_tiger_punch"
       },
       {
         "id": "champion_40412",
@@ -5081,7 +5134,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#f43f5e",
         "vfxStyle": "earth_quake",
-        "asuraEffectName": "zest_power"
+        "asuraEffectName": "asura_world_punch"
       },
       {
         "id": "champion_40408",
@@ -5099,7 +5152,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#fb923c",
         "vfxStyle": "punch_combo",
-        "asuraEffectName": "red_leaf",
+        "asuraEffectName": "champion_d_wrathpunch_c2",
         "hitCount": 6
       },
       {
@@ -5118,6 +5171,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#ef4444",
         "vfxStyle": "buff_berserk",
+        "asuraEffectName": "asura_triple_punch",
         "buffProfile": "berserk",
         "durationMs": 20000
       },
@@ -5138,7 +5192,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#fda4af",
         "isSpiritSkill": true,
         "vfxStyle": "buff_holy",
-        "asuraEffectName": "avatar_rebirth",
+        "asuraEffectName": "asura_king_fight",
         "buffProfile": "holy_ward",
         "durationMs": 16000
       }
@@ -5322,6 +5376,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#d97706",
         "vfxStyle": "earth_quake",
+        "asuraEffectName": "asura_oracle_earth_field",
         "hitCount": 3,
         "element": "ธาตุดิน"
       },
@@ -5341,7 +5396,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#38bdf8",
         "vfxStyle": "lightning",
-        "asuraEffectName": "aura_vatuch",
+        "asuraEffectName": "asura_oracle_wind_field",
         "hitCount": 3,
         "element": "ธาตุลม"
       },
@@ -5361,7 +5416,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#f97316",
         "vfxStyle": "meteor",
-        "asuraEffectName": "abt_effect_dragon",
+        "asuraEffectName": "asura_oracle_amageddon",
         "hitCount": 4,
         "element": "ธาตุไฟ"
       },
@@ -5381,6 +5436,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#fb923c",
         "vfxStyle": "buff_fountain",
+        "asuraEffectName": "asura_oracle_fire_field",
         "buffProfile": "elemental_field",
         "durationMs": 22000,
         "element": "ธาตุไฟ"
@@ -5402,7 +5458,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#c084fc",
         "isSpiritSkill": true,
         "vfxStyle": "spirit_nova",
-        "asuraEffectName": "front_random_magician_egypt"
+        "asuraEffectName": "oracle_a_universorigin_c2"
       }
     ],
     "wikiSkills": [
@@ -5680,6 +5736,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#be185d",
         "vfxStyle": "dark_void",
+        "asuraEffectName": "asura_drain_hp_mp",
         "drainHpPct": 0.35,
         "element": "ธาตุมืด"
       },
@@ -5699,7 +5756,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#9333ea",
         "vfxStyle": "dark_void",
-        "asuraEffectName": "grimtooth_hat",
+        "asuraEffectName": "asura_dark_spirit",
         "hitCount": 2,
         "element": "ธาตุมืด"
       },
@@ -5719,7 +5776,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#38bdf8",
         "vfxStyle": "buff_fountain",
-        "asuraEffectName": "aura_monetak",
+        "asuraEffectName": "asura_fountain_magic",
         "buffProfile": "fountain",
         "durationMs": 20000
       },
@@ -5739,6 +5796,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "buff",
         "color": "#a855f7",
         "vfxStyle": "buff_magic_shield",
+        "asuraEffectName": "necolyte_a_lifesacrifire_c2",
         "buffProfile": "magic_shield",
         "durationMs": 22000,
         "element": "ธาตุมืด"
@@ -5760,7 +5818,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#7e22ce",
         "isSpiritSkill": true,
         "vfxStyle": "dark_rain",
-        "asuraEffectName": "abt_effect_dragon",
+        "asuraEffectName": "asura_dead_spirit",
         "hitCount": 6,
         "drainHpPct": 0.25,
         "drainMpPct": 0.15,
@@ -6143,7 +6201,8 @@ export const JOBS: Record<JobId, JobDef> = {
         "isMagic": false,
         "kind": "dash",
         "color": "#f43f5e",
-        "vfxStyle": "dash_strike"
+        "vfxStyle": "dash_strike",
+        "asuraEffectName": "asura_spirit_of_revenge"
       },
       {
         "id": "shaman_40707",
@@ -6161,7 +6220,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#14b8a6",
         "vfxStyle": "lightning",
-        "asuraEffectName": "front_random_magician_egypt"
+        "asuraEffectName": "asura_gates_of_hell"
       },
       {
         "id": "shaman_40720",
@@ -6179,7 +6238,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "damage",
         "color": "#f59e0b",
         "vfxStyle": "earth_quake",
-        "asuraEffectName": "abt_effect_dragon",
+        "asuraEffectName": "asura_ground_stomp",
         "element": "ธาตุดิน"
       },
       {
@@ -6198,7 +6257,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "kind": "heal",
         "color": "#34d399",
         "vfxStyle": "heal_light",
-        "asuraEffectName": "gold_star"
+        "asuraEffectName": "shaman_p_havenforce_c2"
       },
       {
         "id": "shaman_spirit_41450",
@@ -6217,7 +6276,7 @@ export const JOBS: Record<JobId, JobDef> = {
         "color": "#fbbf24",
         "isSpiritSkill": true,
         "vfxStyle": "sun_flare",
-        "asuraEffectName": "cp_immortal2",
+        "asuraEffectName": "asura_sun_boom",
         "element": "ธาตุแสง"
       }
     ],

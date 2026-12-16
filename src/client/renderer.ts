@@ -200,7 +200,7 @@ export class WorldRenderer {
         void getLoadedAsuraEffect(fx.asuraEffectName);
       }
       const style = fx.vfxStyle;
-      const isLong =
+      const baseDuration =
         fx.kind === 'level_up'
           ? 1100
           : style === 'sun_flare' ||
@@ -228,6 +228,7 @@ export class WorldRenderer {
                     : style === 'bullet_shot' || style === 'arrow_shot' || style === 'rock_throw' || style === 'magic_bolt'
                       ? 330
                       : 430;
+      const isLong = fx.asuraEffectName ? Math.max(baseDuration, 620) : baseDuration;
       this.activeEffects.push({
         ...fx,
         createdAt: now,

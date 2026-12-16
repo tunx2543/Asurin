@@ -1,6 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+
+const __dpackFilename = fileURLToPath(import.meta.url);
+const __dpackDirname = path.dirname(__dpackFilename);
+const EFFECTS_DAT_DIR = fs.existsSync(path.resolve(__dpackDirname, 'effects_dat'))
+  ? path.resolve(__dpackDirname, 'effects_dat')
+  : path.resolve(process.cwd(), 'src', 'server', 'effects_dat');
 
 const DPACK_ROOT = path.resolve(process.cwd(), '.asura_cache', 'dpack');
 const MAGIC = Buffer.from('D-PACK2\x1a', 'ascii');
@@ -1082,3 +1089,302 @@ export function patchDressCoreWithLocalDpacks(rawCore: {
     meta,
   };
 }
+
+// --- Local Skill Popup Effect (.dat -> effect.json + sheet.png) ---
+const STEP_FRAME_2 = (STEP_FRAME * 2) >>> 0;
+const STEP_9_TO_10 = 0x3b953838;
+const STEP_8_TO_10 = 0x3ca59939;
+const STEP_PLUS_2 = (STEP_DIR_10 * 2) >>> 0;
+const STEP_PAIR_GLOW = 0x39e6202b;
+
+export interface SynthesizedPopupEffect {
+  json: {
+    name: string;
+    script: string;
+    canvas: [number, number];
+    layer: number;
+    frame_count: number;
+    sheet: string;
+    images: Array<{
+      index: number;
+      file: string;
+      sx: number;
+      sy: number;
+      w: number;
+      h: number;
+      ox: number;
+      oy: number;
+      cw: number;
+      ch: number;
+    }>;
+    frames: Array<{
+      index: number;
+      repeat: number;
+      parts: Array<{
+        index: number;
+        ref_x: number;
+        ref_y: number;
+        layer: number;
+        alpha: number;
+        lighten: number;
+        over_head: number;
+        zoom: number;
+        rotation: number;
+      }>;
+    }>;
+  };
+  sheetPng: Buffer;
+}
+
+const popupEffectCache = new Map<string, SynthesizedPopupEffect>();
+
+function getEffectDatPath(name: string): string | null {
+  const safe = name.trim();
+  if (!/^[a-z0-9_.-]+$/i.test(safe)) return null;
+  const localPath = path.join(EFFECTS_DAT_DIR, `${safe}.dat`);
+  if (fs.existsSync(localPath)) return localPath;
+  const cachePath = getDpackPath('effect', 'popup', `${safe}.dat`);
+  if (fs.existsSync(cachePath)) return cachePath;
+  return null;
+}
+
+export function hasLocalSkillEffect(name: string): boolean {
+  return getEffectDatPath(name) !== null;
+}
+
+export function listLocalSkillEffectNames(): string[] {
+  if (!fs.existsSync(EFFECTS_DAT_DIR)) return [];
+  return fs
+    .readdirSync(EFFECTS_DAT_DIR)
+    .filter((f) => f.endsWith('.dat'))
+    .map((f) => f.slice(0, -4))
+    .sort();
+}
+
+function isSequentialEffectStep(diff: number): boolean {
+  return (
+    diff === STEP_FRAME ||
+    diff === STEP_DIR_10 ||
+    diff === STEP_FRAME_2 ||
+    diff === STEP_PLUS_2 ||
+    diff === STEP_9_TO_10 ||
+    diff === STEP_8_TO_10
+  );
+}
+
+function groupPopupRuns(frames: DpackFrame[]): DpackFrame[][] {
+  if (frames.length === 0) return [];
+  const runs: DpackFrame[][] = [];
+  let cur: DpackFrame[] = [frames[0]];
+  for (let i = 1; i < frames.length; i += 1) {
+    const prev = cur[cur.length - 1];
+    const f = frames[i];
+    const diff = (f.hash - prev.hash) >>> 0;
+    const sameLayerSpec = prev.cw === f.cw && prev.ch === f.ch && prev.bpp === f.bpp;
+    if (sameLayerSpec && isSequentialEffectStep(diff)) {
+      cur.push(f);
+    } else {
+      runs.push(cur);
+      cur = [f];
+    }
+  }
+  if (cur.length > 0) runs.push(cur);
+
+  // Merge lexicographically split "1", "10..1N", "2..9" sequences
+  const merged: DpackFrame[][] = [];
+  const used = new Set<number>();
+  for (let i = 0; i < runs.length; i += 1) {
+    if (used.has(i)) continue;
+    used.add(i);
+    let combined = [...runs[i]];
+    // Look ahead for a matching "2..9" continuation of a single-frame "1"
+    if (combined.length === 1) {
+      const f1 = combined[0];
+      for (let j = i + 1; j < runs.length; j += 1) {
+        if (used.has(j)) continue;
+        const nextRun = runs[j];
+        const f2 = nextRun[0];
+        const diff = (f2.hash - f1.hash) >>> 0;
+        if (
+          f1.cw === f2.cw &&
+          f1.ch === f2.ch &&
+          f1.bpp === f2.bpp &&
+          (diff === STEP_FRAME || diff === STEP_DIR_10)
+        ) {
+          used.add(j);
+          combined = [...combined, ...nextRun];
+          // If intermediate runs between i and j were 10..1N with same spec, append them after 2..9
+          for (let k = i + 1; k < j; k += 1) {
+            if (used.has(k)) continue;
+            const midRun = runs[k];
+            const fm = midRun[0];
+            if (fm.cw === f1.cw && fm.ch === f1.ch && fm.bpp === f1.bpp) {
+              used.add(k);
+              combined = [...combined, ...midRun];
+            }
+          }
+          break;
+        }
+      }
+    }
+    merged.push(combined);
+  }
+  return merged;
+}
+
+export function synthesizePopupEffect(name: string): SynthesizedPopupEffect | null {
+  const existing = popupEffectCache.get(name);
+  if (existing) return existing;
+
+  const datPath = getEffectDatPath(name);
+  if (!datPath) return null;
+
+  const allFrames = parseDpackFrames(datPath);
+  const nonEmpty = allFrames.filter((f) => !f.empty && f.w > 0 && f.h > 0);
+  if (nonEmpty.length === 0) return null;
+
+  const packed = packFramesIntoSheet(nonEmpty);
+  const frameIndexToImageIdx = new Map<number, number>();
+  let maxCw = 128;
+  let maxCh = 128;
+
+  const images = nonEmpty.map((fr, imgIdx) => {
+    frameIndexToImageIdx.set(fr.index, imgIdx);
+    const pos = packed.coords.get(fr.index) ?? { x: 0, y: 0 };
+    const cw = fr.cw || fr.w;
+    const ch = fr.ch || fr.h;
+    maxCw = Math.max(maxCw, cw);
+    maxCh = Math.max(maxCh, ch);
+    return {
+      index: imgIdx,
+      file: 'sheet.png',
+      sx: pos.x,
+      sy: pos.y,
+      w: fr.w,
+      h: fr.h,
+      ox: fr.ox,
+      oy: fr.oy,
+      cw,
+      ch,
+    };
+  });
+
+  const makePart = (fr: DpackFrame, layer: number) => ({
+    index: frameIndexToImageIdx.get(fr.index) ?? 0,
+    ref_x: 0,
+    ref_y: 0,
+    layer,
+    alpha: 0,
+    lighten: fr.bpp === 3 ? 1 : 0,
+    over_head: 2,
+    zoom: 0,
+    rotation: 0,
+  });
+
+  // Case 1: Alternating (bpp=4 base + bpp=3 glow) frame pairs (e.g. wizard_a_cold_storm)
+  let isAlternatingPairs = nonEmpty.length >= 4 && nonEmpty.length % 2 === 0;
+  if (isAlternatingPairs) {
+    let pairMatches = 0;
+    for (let i = 0; i < nonEmpty.length; i += 2) {
+      const a = nonEmpty[i];
+      const b = nonEmpty[i + 1];
+      const diff = (b.hash - a.hash) >>> 0;
+      if (a.cw === b.cw && a.ch === b.ch && a.bpp !== b.bpp && (diff === STEP_PAIR_GLOW || a.bpp === 4)) {
+        pairMatches += 1;
+      }
+    }
+    if (pairMatches < nonEmpty.length / 2) isAlternatingPairs = false;
+  }
+
+  let frameGroups: Array<Array<{ fr: DpackFrame; layer: number }>> = [];
+  if (isAlternatingPairs) {
+    for (let i = 0; i < nonEmpty.length; i += 2) {
+      const a = nonEmpty[i];
+      const b = nonEmpty[i + 1];
+      frameGroups.push([
+        { fr: a, layer: 0 },
+        { fr: b, layer: 1 },
+      ]);
+    }
+  } else {
+    const runs = groupPopupRuns(nonEmpty);
+    // Check if runs represent multi-layer simultaneous tracks vs sequential stages
+    const staticAnchors = runs.filter((r) => r.length === 1);
+    const animRuns = runs.filter((r) => r.length > 1);
+
+    if (
+      animRuns.length >= 2 &&
+      animRuns.length <= 4 &&
+      (nonEmpty.length > 26 || animRuns.every((r) => Math.abs(r.length - animRuns[0].length) <= 3))
+    ) {
+      // Composite simultaneous layers across max length of animation tracks
+      const maxLen = Math.max(...animRuns.map((r) => r.length));
+      for (let t = 0; t < maxLen; t += 1) {
+        const parts: Array<{ fr: DpackFrame; layer: number }> = [];
+        for (const sr of staticAnchors) {
+          parts.push({ fr: sr[0], layer: 0 });
+        }
+        animRuns.forEach((ar, idx) => {
+          const fi = Math.min(ar.length - 1, Math.floor((t * ar.length) / maxLen));
+          parts.push({ fr: ar[fi], layer: ar[fi].bpp === 3 ? idx + 1 : idx });
+        });
+        frameGroups.push(parts);
+      }
+    } else if (animRuns.length > 4 && nonEmpty.length > 48) {
+      // Large multi-stage effects (e.g. warlock_dark_rain / asura_oracle_amageddon):
+      // Group into 2-3 layered streams so the full visual complexity plays cleanly within ~1s
+      const stride = Math.ceil(animRuns.length / 2);
+      const streamA = animRuns.slice(0, stride).flat();
+      const streamB = animRuns.slice(stride).flat();
+      const maxLen = Math.max(streamA.length, streamB.length);
+      for (let t = 0; t < maxLen; t += 1) {
+        const parts: Array<{ fr: DpackFrame; layer: number }> = [];
+        for (const sr of staticAnchors) parts.push({ fr: sr[0], layer: 0 });
+        if (streamA.length > 0) parts.push({ fr: streamA[t % streamA.length], layer: 0 });
+        if (streamB.length > 0) parts.push({ fr: streamB[t % streamB.length], layer: 1 });
+        frameGroups.push(parts);
+      }
+    } else {
+      // Play runs sequentially (keeping any single-frame ground ring under all frames if paired with an anim run)
+      const seqFrames = animRuns.length > 0 ? animRuns.flat() : runs.flat();
+      for (const fr of seqFrames) {
+        const parts: Array<{ fr: DpackFrame; layer: number }> = [];
+        if (animRuns.length > 0 && staticAnchors.length === 1) {
+          parts.push({ fr: staticAnchors[0][0], layer: 0 });
+        }
+        parts.push({ fr, layer: fr.bpp === 3 ? 1 : 0 });
+        frameGroups.push(parts);
+      }
+    }
+  }
+
+  const repeat = frameGroups.length >= 24 ? 1 : frameGroups.length >= 12 ? 2 : 3;
+  const framesOut = frameGroups.map((parts, idx) => ({
+    index: idx,
+    repeat,
+    parts: parts.map((p) => makePart(p.fr, p.layer)),
+  }));
+
+  const hasLighten = nonEmpty.some((f) => f.bpp === 3);
+  const out: SynthesizedPopupEffect = {
+    json: {
+      name,
+      script: `effect/popup/${name}`,
+      canvas: [maxCw, maxCh],
+      layer: hasLighten ? 1 : 0,
+      frame_count: framesOut.length * repeat,
+      sheet: 'sheet.png',
+      images,
+      frames: framesOut,
+    },
+    sheetPng: packed.png,
+  };
+
+  if (popupEffectCache.size >= 140) {
+    const first = popupEffectCache.keys().next().value;
+    if (first) popupEffectCache.delete(first);
+  }
+  popupEffectCache.set(name, out);
+  return out;
+}
+

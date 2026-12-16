@@ -1377,6 +1377,14 @@ test('basic attack weapon VFX, element tinting, and 22-job Asura skill VFX style
   const verifiedAuraEffects = new Set(
     FASHION_AURAS.map((a) => String(a.id).replace(/^aura_\d+_/, '')),
   );
+  const localEffectsDir = path.resolve(process.cwd(), 'src', 'server', 'effects_dat');
+  if (fs.existsSync(localEffectsDir)) {
+    for (const file of fs.readdirSync(localEffectsDir)) {
+      if (file.endsWith('.dat')) {
+        verifiedAuraEffects.add(file.slice(0, -4));
+      }
+    }
+  }
 
   let skillsWithAsuraOverlay = 0;
   for (const jobId of JOB_ORDER) {
@@ -1395,7 +1403,7 @@ test('basic attack weapon VFX, element tinting, and 22-job Asura skill VFX style
       }
     }
   }
-  assert.ok(skillsWithAsuraOverlay >= 20, `Expected >=20 skills with upstream Asura overlay, got ${skillsWithAsuraOverlay}`);
+  assert.ok(skillsWithAsuraOverlay >= 108, `Expected >=108 skills with Asura effect overlay, got ${skillsWithAsuraOverlay}`);
 });
 
 test('per-NPC specialization resolves authentic Asura Online functions, valid shop items, and valid warp routes', () => {

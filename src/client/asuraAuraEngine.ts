@@ -1,6 +1,8 @@
 export interface AsuraEffectImageRec {
   index: number;
   file: string;
+  sx?: number;
+  sy?: number;
   w: number;
   h: number;
   ox: number;
@@ -30,6 +32,7 @@ export interface AsuraEffectData {
   canvas: [number, number];
   layer: number;
   frame_count?: number;
+  sheet?: string;
   images: AsuraEffectImageRec[];
   frames: AsuraEffectFrame[];
   img: Array<HTMLImageElement | null>;
@@ -84,24 +87,45 @@ export function loadAsuraEffect(name: string): Promise<AsuraEffectData | null> {
         img: new Array(raw.images.length).fill(null),
         ready: false,
       };
-      await Promise.all(
-        raw.images.map(
-          (rec, idx) =>
-            new Promise<void>((resolve) => {
-              const im = new Image();
-              im.decoding = 'async';
-              im.onload = () => {
-                eff.img[idx] = im;
-                resolve();
-              };
-              im.onerror = () => {
-                eff.img[idx] = null;
-                resolve();
-              };
-              im.src = `${base}${encodeURIComponent(rec.file)}`;
-            }),
-        ),
-      );
+      const sharedSheetFile =
+        raw.sheet ||
+        (raw.images.length > 1 && raw.images.every((r) => r.file === raw.images[0].file)
+          ? raw.images[0].file
+          : null);
+      if (sharedSheetFile) {
+        await new Promise<void>((resolve) => {
+          const im = new Image();
+          im.decoding = 'async';
+          im.onload = () => {
+            eff.img.fill(im);
+            resolve();
+          };
+          im.onerror = () => {
+            eff.img.fill(null);
+            resolve();
+          };
+          im.src = `${base}${encodeURIComponent(sharedSheetFile)}`;
+        });
+      } else {
+        await Promise.all(
+          raw.images.map(
+            (rec, idx) =>
+              new Promise<void>((resolve) => {
+                const im = new Image();
+                im.decoding = 'async';
+                im.onload = () => {
+                  eff.img[idx] = im;
+                  resolve();
+                };
+                im.onerror = () => {
+                  eff.img[idx] = null;
+                  resolve();
+                };
+                im.src = `${base}${encodeURIComponent(rec.file)}`;
+              }),
+          ),
+        );
+      }
       eff.ready = true;
       loadedEffects.set(name, eff);
       failedEffects.delete(name);
@@ -178,19 +202,25 @@ function getTintedCanvas(
   r: number,
   g: number,
   b: number,
+  sx = 0,
+  sy = 0,
+  sw?: number,
+  sh?: number,
 ): HTMLCanvasElement | HTMLImageElement {
   const k = `${key}|${r},${g},${b}`;
   const cached = tintCache.get(k);
   if (cached) return cached;
-  const w = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
-  const h = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
-  if (!w || !h) return img;
+  const fullW = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+  const fullH = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+  const w = sw && sw > 0 ? sw : fullW;
+  const h = sh && sh > 0 ? sh : fullH;
+  if (!w || !h || !fullW || !fullH) return img;
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const x = c.getContext('2d');
   if (!x) return img;
-  x.drawImage(img, 0, 0);
+  x.drawImage(img, sx, sy, w, h, 0, 0, w, h);
   const px = x.getImageData(0, 0, w, h);
   const d = px.data;
   for (let i = 0; i < d.length; i += 4) {
@@ -210,18 +240,24 @@ function getTintedCanvas(
 function getLightCopyCanvas(
   img: HTMLImageElement | HTMLCanvasElement,
   key: string,
+  sx = 0,
+  sy = 0,
+  sw?: number,
+  sh?: number,
 ): HTMLCanvasElement | HTMLImageElement {
   const cached = lightCache.get(key);
   if (cached) return cached;
-  const w = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
-  const h = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
-  if (!w || !h) return img;
+  const fullW = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+  const fullH = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+  const w = sw && sw > 0 ? sw : fullW;
+  const h = sh && sh > 0 ? sh : fullH;
+  if (!w || !h || !fullW || !fullH) return img;
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const x = c.getContext('2d');
   if (!x) return img;
-  x.drawImage(img, 0, 0);
+  x.drawImage(img, sx, sy, w, h, 0, 0, w, h);
   const px = x.getImageData(0, 0, w, h);
   const d = px.data;
   for (let i = 0; i < d.length; i += 4) {
@@ -266,6 +302,8 @@ function renderAsuraEffectFrame(
     const a32 = (p.alpha ?? 0) >>> 0;
     let alpha = 1;
     let src: HTMLImageElement | HTMLCanvasElement = img;
+    let srcX = rec.sx ?? 0;
+    let srcY = rec.sy ?? 0;
 
     if (a32 > 0xff) {
       const A = (a32 >>> 24) & 255;
@@ -277,13 +315,21 @@ function renderAsuraEffectFrame(
         (a32 >>> 16) & 255,
         (a32 >>> 8) & 255,
         a32 & 255,
+        srcX,
+        srcY,
+        rec.w,
+        rec.h,
       );
+      srcX = 0;
+      srcY = 0;
     } else if (a32 > 0) {
       alpha = a32 / 255;
     }
 
     if (p.lighten) {
-      src = getLightCopyCanvas(src, `${eff.name}/${p.index}/${a32}`);
+      src = getLightCopyCanvas(src, `${eff.name}/${p.index}/${a32}`, srcX, srcY, rec.w, rec.h);
+      srcX = 0;
+      srcY = 0;
     }
 
     const z = (p.zoom ? p.zoom / 10 : 1) * scale;
@@ -308,9 +354,9 @@ function renderAsuraEffectFrame(
     if (p.rotation) {
       ctx.translate(ix + iw / 2, iy + ih / 2);
       ctx.rotate((p.rotation * Math.PI) / 180);
-      ctx.drawImage(src, 0, 0, rec.w, rec.h, -iw / 2, -ih / 2, iw, ih);
+      ctx.drawImage(src, srcX, srcY, rec.w, rec.h, -iw / 2, -ih / 2, iw, ih);
     } else {
-      ctx.drawImage(src, 0, 0, rec.w, rec.h, ix, iy, iw, ih);
+      ctx.drawImage(src, srcX, srcY, rec.w, rec.h, ix, iy, iw, ih);
     }
     ctx.restore();
   }
