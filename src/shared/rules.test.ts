@@ -137,9 +137,17 @@ import {
   ASURA_SHIP_ROUTES,
   ASURA_TRAIN_ROUTES,
   ASURA_UNDERGROUND_TRAIN_ROUTES,
+  BUFFY_AUTOLOOT_BLESSING,
   BUFFY_BLESSINGS,
+  BUFFY_FREE_MAX_LEVEL,
   GIFT_WRAP_BOX_ITEM_ID,
+  GORDON_LOCKPICK_FEE_GOLD,
+  MARVEL_BLESSINGS,
+  REBIRTH_SHADOW_QUIZ,
+  getJobNpcTip,
   resolveNpcProfile,
+  resolveNpcScript,
+  resolveStaticNpcGreeting,
 } from './npcCatalog';
 import {
   DEBIUM_UPGRADE_TABLE,
@@ -2099,8 +2107,91 @@ test('Asura authentic 8-element heal, 7-color Debium mechanics, stat caps (ASPD 
   assert.equal(audit.failedChecks, 0, `Audit failed: ${audit.checks.filter((c) => !c.passed).map((c) => c.title).join(', ')}`);
 });
 
+test('authentic Asura NPC scripts, contextual greetings, Shadow Rebirth 10-question quiz, and NPC ability specs work cleanly', () => {
+  assert.equal(BUFFY_FREE_MAX_LEVEL, 50);
+  assert.equal(GORDON_LOCKPICK_FEE_GOLD, 350);
+  assert.equal(BUFFY_AUTOLOOT_BLESSING.id, 'buffy_autoloot');
+  assert.equal(MARVEL_BLESSINGS.length, 3);
 
+  // 1. 10-question Mysterious Shadow Rebirth Room Quiz
+  assert.equal(REBIRTH_SHADOW_QUIZ.length, 10);
+  assert.ok(REBIRTH_SHADOW_QUIZ[0].options[REBIRTH_SHADOW_QUIZ[0].correctIndex].includes('ProjectONE'));
+  assert.ok(REBIRTH_SHADOW_QUIZ[1].options[REBIRTH_SHADOW_QUIZ[1].correctIndex].includes('debuz'));
+  assert.ok(REBIRTH_SHADOW_QUIZ[2].options[REBIRTH_SHADOW_QUIZ[2].correctIndex].includes('ดีบัสซ์'));
+  assert.ok(REBIRTH_SHADOW_QUIZ[6].options[REBIRTH_SHADOW_QUIZ[6].correctIndex].includes('จัดการวุ้น'));
+  for (const q of REBIRTH_SHADOW_QUIZ) {
+    assert.ok(q.prompt.length > 0);
+    assert.ok(q.options.length >= 2);
+    assert.ok(q.correctIndex >= 0 && q.correctIndex < q.options.length);
+  }
 
+  // 2. Contextual greetings & branching dialogue for key Asura Online NPCs
+  const humanLv15 = createStarterPlayer('npc_p1', 'ศิษย์ใหม่', 'cadet');
+  humanLv15.level = 15;
+  const highLvAsura = createStarterPlayer('npc_p2', 'นักรบอสุรา', 'warlord');
+  highLvAsura.level = 68;
 
+  const keyNpcNames = [
+    'บัฟฟี่',
+    'กอร์ดอนนักงัด',
+    'ลูลู่นักทำนาย',
+    'พาเวลล์',
+    'มาเวลล์',
+    'เงาปริศนา',
+    'เฮียโจ',
+    'สการ์เล็ต',
+    'ฟรอสต์',
+    'สามสหายขบวนการรถไฟใต้ดินเถื่อน',
+    'กัปตัน ไปป์ อาโนว์',
+    'ผู้จัดการโครงการบ้านต่างมิติ',
+  ];
 
+  for (const name of keyNpcNames) {
+    const sample = NPCS.find((n) => n.name.includes(name)) ?? {
+      id: `mock_${name}`,
+      name,
+      title: name,
+      role: 'quest' as const,
+      mapId: 'town' as const,
+      x: 100,
+      y: 100,
+      greeting: '',
+      color: '#fbbf24',
+    };
+    const dLow = resolveNpcScript(sample, humanLv15);
+    const dAsura = resolveNpcScript(sample, highLvAsura);
+    assert.ok(dLow.greeting.length > 10, `Missing greeting for ${name}`);
+    assert.ok(dLow.roleplayBio.length > 15, `Missing roleplayBio for ${name}`);
+    assert.ok(dLow.signatureQuote.length > 5, `Missing signatureQuote for ${name}`);
+    assert.ok(dLow.branches.length >= 1, `Missing dialogue branches for ${name}`);
+    assert.ok(dAsura.greeting.length > 10, `Missing Asura/high-level greeting for ${name}`);
+  }
 
+  // Check Buffy switches greeting for high level vs beginner, and Asura race gets Asura greeting
+  const buffyNpc = NPCS.find((n) => n.name.includes('บัฟฟี่'))!;
+  assert.ok(buffyNpc);
+  const buffyLow = resolveNpcScript(buffyNpc, humanLv15);
+  const buffyHigh = resolveNpcScript(buffyNpc, highLvAsura);
+  assert.notEqual(buffyLow.greeting, buffyHigh.greeting);
+
+  // Check Dimensional House Manager enables allowHouseBlessing & canBindRespawn
+  const houseNpc = NPCS.find((n) => n.name.includes('บ้านต่างมิติ'));
+  if (houseNpc) {
+    const houseSpec = resolveNpcProfile(houseNpc);
+    assert.equal(houseSpec.allowHouseBlessing, true);
+    assert.equal(houseSpec.canBindRespawn, true);
+  }
+
+  // 3. Every NPC spawned in NPCS across all maps resolves clean script + profile + job tip
+  for (const npc of NPCS) {
+    const spec = resolveNpcProfile(npc);
+    assert.ok(spec.badgeLabel.length > 0, `Empty badgeLabel on ${npc.id}`);
+    const staticGreeting = resolveStaticNpcGreeting(npc);
+    assert.ok(staticGreeting.length > 0, `Empty static greeting on ${npc.id}`);
+    const script = resolveNpcScript(npc, humanLv15);
+    assert.ok(script.branches.length >= 1, `No branches on ${npc.id}`);
+  }
+  for (const jobId of JOB_ORDER) {
+    assert.ok(getJobNpcTip(jobId).length > 10, `Missing job tip for ${jobId}`);
+  }
+});

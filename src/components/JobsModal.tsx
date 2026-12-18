@@ -11,16 +11,19 @@ import {
   getJobActiveSkills,
   getJobPassiveSkills,
 } from '../shared/rules';
+import { type ResolvedNpcDialogue } from '../shared/npcCatalog';
 import type { JobId, PassiveSkillDef, PlayerState, RaceId } from '../shared/types';
 import { AsuraSkillIcon } from './AsuraItemIcon';
 import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
 
 export interface JobsNpcContext {
+  npcId?: string;
   name: string;
   badgeLabel: string;
   serviceSummary: string;
   recommendedRace?: RaceId;
   focusJobs?: JobId[];
+  dialogue?: ResolvedNpcDialogue;
 }
 
 interface JobsModalProps {
@@ -75,6 +78,7 @@ export const JobsModal: React.FC<JobsModalProps> = ({
   const [raceTab, setRaceTab] = useState<RaceId>(initialRace);
   const [selectedJobId, setSelectedJobId] = useState<JobId>(initialJob);
   const [previewDyeByJob, setPreviewDyeByJob] = useState<Partial<Record<JobId, number>>>({});
+  const [npcBranchId, setNpcBranchId] = useState<string | null>(null);
 
   const raceJobs = JOB_ORDER.map((id) => JOBS[id]).filter((j) => j.race === raceTab);
   const t0Jobs = raceJobs.filter((j) => j.tier === 'T0');
@@ -199,7 +203,58 @@ export const JobsModal: React.FC<JobsModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto rpg-scroll p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="flex-1 overflow-y-auto rpg-scroll p-4 sm:p-5 space-y-4">
+          {npcContext?.dialogue && (() => {
+            const dlg = npcContext.dialogue;
+            const activeBranch =
+              (npcBranchId ? dlg.branches.find((b) => b.id === npcBranchId) : null) ??
+              dlg.branches[0] ??
+              null;
+            return (
+              <div className="p-3.5 rounded-md bg-[#0e1119] border border-stone-700/80 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-amber-200">{dlg.archetypeTag} · {dlg.faction}</span>
+                  <span className="text-[11px] italic text-amber-300/90">{dlg.signatureQuote}</span>
+                </div>
+                <p className="text-xs text-stone-200 leading-relaxed">{dlg.greeting}</p>
+                <p className="text-[11px] text-stone-400 leading-relaxed">{dlg.roleplayBio}</p>
+                {dlg.branches.length > 0 && (
+                  <div className="space-y-2 pt-1 border-t border-stone-800/90">
+                    <div className="flex flex-wrap gap-1.5">
+                      {dlg.branches.map((br) => (
+                        <button
+                          key={br.id}
+                          type="button"
+                          onClick={() => setNpcBranchId(br.id)}
+                          className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                            activeBranch?.id === br.id
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                              : 'bg-[#141926] border-stone-700 text-stone-300 hover:border-stone-500'
+                          }`}
+                        >
+                          {br.label}
+                        </button>
+                      ))}
+                    </div>
+                    {activeBranch && (
+                      <div className="p-2.5 rounded bg-[#141926] border border-stone-800 space-y-1">
+                        {activeBranch.lines.map((ln, idx) => (
+                          <p key={idx} className="text-xs text-stone-200 leading-relaxed">
+                            {ln}
+                          </p>
+                        ))}
+                        {activeBranch.tip && (
+                          <p className="text-[11px] text-emerald-300 pt-1">คำแนะนำ: {activeBranch.tip}</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Left: Job Tree & Spirit Summary */}
           <div className="lg:col-span-6 space-y-4">
             <div className="flex items-center gap-2">
@@ -579,6 +634,7 @@ export const JobsModal: React.FC<JobsModalProps> = ({
                 ))}
               </div>
             </div>
+          </div>
           </div>
         </div>
       </div>

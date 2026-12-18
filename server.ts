@@ -52,9 +52,15 @@ import {
 import { isPointWalkableOnGrid, snapToWalkableGrid } from './src/shared/mapCollision';
 import {
   ALL_NPC_SHOP_ITEM_IDS,
+  BUFFY_AUTOLOOT_BLESSING,
   BUFFY_BLESSINGS,
+  BUFFY_FREE_MAX_LEVEL,
+  BUFFY_HIGH_LEVEL_FEE_GOLD,
   GIFT_WRAP_BOX_ITEM_ID,
   GIFT_WRAP_FEE_GOLD,
+  GORDON_LOCKPICK_FEE_GOLD,
+  MARVEL_BLESSINGS,
+  REBIRTH_SHADOW_QUIZ,
   resolveNpcProfile,
 } from './src/shared/npcCatalog';
 import { ASURA_PETS, ASURA_RENTAL_PETS, getPetSkillDef } from './src/shared/petsData';
@@ -1656,12 +1662,50 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     killer.c3UnlockedJobs,
   );
   const siegeExpBonus = hasCastleSiegeBuff(killer) ? SIEGE_CASTLE_BONUS.expPct : 0;
-  const baseExpGain = Math.max(1, Math.round(mDef.expReward * (1 + ((killerDerived.expRatePct ?? 0) + siegeExpBonus) / 100)));
+  const marvelExpBonus =
+    killer.marvelBuffUntil && killer.marvelBuffUntil > now && killer.marvelBuffKind === 'exp_100' ? 100 : 0;
+  const fortuneExpBonus =
+    killer.fortuneLuckUntil && killer.fortuneLuckUntil > now
+      ? killer.fortuneLuckTier === 'great'
+        ? 15
+        : killer.fortuneLuckTier === 'good'
+          ? 5
+          : 0
+      : 0;
+  const houseExpBonus = killer.houseBuffUntil && killer.houseBuffUntil > now ? 10 : 0;
+  const baseExpGain = Math.max(
+    1,
+    Math.round(
+      mDef.expReward *
+        (1 +
+          ((killerDerived.expRatePct ?? 0) +
+            siegeExpBonus +
+            marvelExpBonus +
+            fortuneExpBonus +
+            houseExpBonus) /
+            100),
+    ),
+  );
   const partyMult = partyReceivers.length > 1 ? 1 + Math.min(0.8, (partyReceivers.length - 1) * 0.25) : 1;
   const perMemberExp =
     partyReceivers.length > 1
       ? Math.max(1, Math.round((baseExpGain * partyMult) / partyReceivers.length))
       : baseExpGain;
+
+  // Authentic Asura Parvel (Lv.21+ mentoring Cadet <=21 -> ค่าชื่อเสียง) & Marvel (Lv.61+ mentoring Lv.21..60 -> ค่าบารมี)
+  if (partyReceivers.length === 2) {
+    const [pA, pB] = partyReceivers;
+    const awardMentorCurrency = (mentor: PlayerState, apprentice: PlayerState) => {
+      if (mentor.level >= 21 && mentor.classId !== 'cadet' && apprentice.classId === 'cadet' && apprentice.level <= 21) {
+        mentor.mentorFame = (mentor.mentorFame ?? 0) + 1;
+      }
+      if (mentor.level >= 61 && apprentice.level >= 21 && apprentice.level <= 60) {
+        mentor.mentorPrestige = (mentor.mentorPrestige ?? 0) + 1;
+      }
+    };
+    awardMentorCurrency(pA, pB);
+    awardMentorCurrency(pB, pA);
+  }
 
   let killerLeveledUp = false;
   let killerOldLevel = killer.level;
@@ -1855,8 +1899,18 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     createdAt: now,
   });
 
-  // Spawn item drops on ground (LUK & Drop Rate bonus increase drop luck)
-  const dropBonus = 1 + (killerDerived.dropRatePct ?? 0) / 100;
+  // Spawn item drops on ground (LUK, Drop Rate, Marvel & Lulu Fortune increase drop luck)
+  const marvelDropBonus =
+    killer.marvelBuffUntil && killer.marvelBuffUntil > now && killer.marvelBuffKind === 'drop_20' ? 20 : 0;
+  const fortuneDropBonus =
+    killer.fortuneLuckUntil && killer.fortuneLuckUntil > now
+      ? killer.fortuneLuckTier === 'great'
+        ? 20
+        : killer.fortuneLuckTier === 'good'
+          ? 10
+          : 5
+      : 0;
+  const dropBonus = 1 + ((killerDerived.dropRatePct ?? 0) + marvelDropBonus + fortuneDropBonus) / 100;
   const lukFactor = (1 + Math.max(0, (killer.baseStats.luk ?? 5) - 5) * 0.006) * dropBonus;
   for (const drop of mDef.drops) {
     if (Math.random() <= Math.min(1, drop.chance * lukFactor)) {
@@ -1946,6 +2000,42 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     }
     if (Math.random() <= 0.35) {
       spawnGroundDrop(Math.random() < 0.5 ? 'wiki_10259' : 'wiki_10261', true);
+    }
+  }
+
+  // Buffy's "หนูขี้เกียจเก็บของ" Auto-Loot immediately collects drops around the killer
+  if (killer.autoLootUntil && killer.autoLootUntil > now) {
+    autoCollectDropsForPlayer(killer, 260);
+  }
+}
+
+function autoCollectDropsForPlayer(player: PlayerState, radius: number) {
+  const drops = lootByMap[player.mapId];
+  if (!drops || drops.length === 0) return;
+  for (let i = drops.length - 1; i >= 0; i -= 1) {
+    const drop = drops[i];
+    if (Math.hypot(drop.x - player.x, drop.y - player.y) > radius) continue;
+    if (drop.gold > 0) {
+      player.gold += drop.gold;
+      addFloatingText(player.mapId, {
+        x: player.x,
+        y: player.y - 36,
+        text: `+${drop.gold} G`,
+        tone: 'gold',
+      });
+      drops.splice(i, 1);
+    } else if (drop.itemId) {
+      if (wouldExceedMaxWeight(player, [{ itemId: drop.itemId, qty: 1 }])) continue;
+      if (addItemToInventory(player, drop.itemId, 1, drop.plusLevel ?? 0)) {
+        const itemName = getItemDef(drop.itemId)?.name ?? drop.itemId;
+        addFloatingText(player.mapId, {
+          x: player.x,
+          y: player.y - 36,
+          text: `เก็บ ${itemName}`,
+          tone: 'gold',
+        });
+        drops.splice(i, 1);
+      }
     }
   }
 }
@@ -4934,6 +5024,16 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
       if (msg.action === 'buffy_buff') {
         if (spec.kind !== 'buffy') return;
+        const fee = player.level <= BUFFY_FREE_MAX_LEVEL ? 0 : BUFFY_HIGH_LEVEL_FEE_GOLD;
+        if (fee > 0 && player.gold < fee) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `ผู้เล่น Lv.${player.level} ขึ้นไปมีค่าธรรมเนียมบัฟฟี่ ${fee} G (ฟรีสำหรับ Lv.<=${BUFFY_FREE_MAX_LEVEL})`,
+            tone: 'warning',
+          });
+          return;
+        }
+        if (fee > 0) player.gold -= fee;
         const blessing = BUFFY_BLESSINGS.find((b) => b.id === msg.param) ?? BUFFY_BLESSINGS[0];
         const now = Date.now();
         player.buffUntil = now + 300_000;
@@ -4952,7 +5052,36 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         });
         sendTo(ws, {
           type: 'notice',
-          text: `${npc.name} มอบ "${blessing.name}" และฟื้นพลังเต็ม 100%!`,
+          text: `${npc.name} มอบ "${blessing.name}" และฟื้นพลังเต็ม 100%!${fee > 0 ? ` (-${fee} G)` : ' (ฟรี!)'}`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'buffy_autoloot') {
+        if (spec.kind !== 'buffy') return;
+        const fee = player.level <= BUFFY_FREE_MAX_LEVEL ? 0 : BUFFY_HIGH_LEVEL_FEE_GOLD;
+        if (fee > 0 && player.gold < fee) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `ผู้เล่น Lv.${player.level} ขึ้นไปมีค่าธรรมเนียม "หนูขี้เกียจเก็บของ" ${fee} G`,
+            tone: 'warning',
+          });
+          return;
+        }
+        if (fee > 0) player.gold -= fee;
+        const now = Date.now();
+        player.autoLootUntil = now + BUFFY_AUTOLOOT_BLESSING.durationMs;
+        autoCollectDropsForPlayer(player, 240);
+        addEffect(player.mapId, {
+          kind: 'buff',
+          vfxStyle: 'buff_holy',
+          asuraEffectName: 'cast_buff',
+          x: player.x,
+          y: player.y,
+          radius: 75,
+          color: '#34d399',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: `${npc.name} เปิดใช้ "หนูขี้เกียจเก็บของ" ให้นาน 5 นาที! ไอเทมและทองที่ดรอปจะเด้งเข้าตัวอัตโนมัติ`,
           tone: 'success',
         });
       } else if (msg.action === 'bind_respawn') {
@@ -4973,6 +5102,29 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         sendTo(ws, {
           type: 'notice',
           text: `บันทึกจุดเกิดใหม่ที่ "${MAPS[player.mapId]?.name ?? player.mapId}" เรียบร้อยแล้ว`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'clergy_cleanse') {
+        if (spec.kind !== 'quest_clergy' && spec.kind !== 'quest_monk' && spec.kind !== 'healer_clinic') return;
+        const now = Date.now();
+        player.respawnMapId = player.mapId;
+        player.buffUntil = Math.max(player.buffUntil, now + 180_000);
+        if (!player.activeBuffProfile) player.activeBuffProfile = 'holy_ward';
+        refreshPlayerVitals(player);
+        player.hp = player.maxHp;
+        player.mp = player.maxMp;
+        addEffect(player.mapId, {
+          kind: 'heal',
+          vfxStyle: 'heal_light',
+          asuraEffectName: 'cleric_m_god_decree',
+          x: player.x,
+          y: player.y,
+          radius: 85,
+          color: '#fde047',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: `${npc.name} สวดมนต์ชำระล้างคำสาป ฟื้นฟู HP/MP 100% มอบพรคุ้มภัย และบันทึกจุดเกิดที่นี่แล้ว!`,
           tone: 'success',
         });
       } else if (msg.action === 'sell_all_materials') {
@@ -5048,6 +5200,219 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         sendTo(ws, {
           type: 'notice',
           text: `${npc.name} ทำนายดวงชะตาและเคลือบพลัง "${chosen}" ให้อาวุธของคุณแล้ว!`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'lulu_horoscope') {
+        if (spec.kind !== 'quest_fortune') return;
+        const now = Date.now();
+        const roll = Math.random();
+        const tier: 'great' | 'good' | 'steady' = roll < 0.3 ? 'great' : roll < 0.72 ? 'good' : 'steady';
+        player.fortuneLuckTier = tier;
+        player.fortuneLuckUntil = now + 600_000;
+        const label =
+          tier === 'great'
+            ? 'มหาโชคแห่งดวงดาว (EXP +15% · Drop +20% นาน 10 นาที)'
+            : tier === 'good'
+              ? 'ดวงรุ่งเรือง (EXP +5% · Drop +10% นาน 10 นาที)'
+              : 'ดวงมั่นคง (Drop +5% นาน 10 นาที)';
+        addEffect(player.mapId, {
+          kind: 'buff',
+          vfxStyle: 'buff_magic_shield',
+          asuraEffectName: 'cleric_m_god_decree',
+          x: player.x,
+          y: player.y,
+          radius: 80,
+          color: '#e879f9',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: `${npc.name} เปิดไพ่ทำนาย: คุณได้รับ "${label}"!`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'gordon_lockpick') {
+        if (spec.kind !== 'quest_gordon') return;
+        if (player.gold < GORDON_LOCKPICK_FEE_GOLD) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `เงินบิลล่าไม่พอสำหรับจ้างกอร์ดอนงัดกล่อง (ต้องใช้ ${GORDON_LOCKPICK_FEE_GOLD} G)`,
+            tone: 'warning',
+          });
+          return;
+        }
+        if (player.inventory.length >= 80) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างอย่างน้อย 1 ช่องก่อนงัดหีบ', tone: 'warning' });
+          return;
+        }
+        player.gold -= GORDON_LOCKPICK_FEE_GOLD;
+        const roll = Math.random();
+        let rewardText = '';
+        if (roll < 0.1) {
+          addItemToInventory(player, 'amber_insurance', 1, 0);
+          rewardText = 'อำพันลึกลับ x1';
+        } else if (roll < 0.28) {
+          addItemToInventory(player, 'stone_upgrade', 2, 0);
+          rewardText = 'หินดีเบียมสีแดง x2';
+        } else if (roll < 0.45) {
+          const gemId = getItemDef('wiki_10996') ? 'wiki_10996' : 'wiki_2362';
+          addItemToInventory(player, gemId, 1, 0);
+          rewardText = `${getItemDef(gemId)?.name ?? 'ผลึกมณีวิญญาณ'} x1`;
+        } else if (roll < 0.68) {
+          const eqPool = getRandomWikiEquipIdsInRange(Math.max(10, player.level - 5), Math.min(85, player.level + 15));
+          const picked = eqPool[Math.floor(Math.random() * eqPool.length)] ?? 'wiki_42005';
+          addItemToInventory(player, picked, 1, Math.random() < 0.3 ? 3 : 0);
+          rewardText = `${getItemDef(picked)?.name ?? 'อุปกรณ์ตลาด'} x1`;
+        } else {
+          const bonusGold = 450 + Math.floor(Math.random() * 450);
+          player.gold += bonusGold;
+          addItemToInventory(player, 'pot_hp_med', 3, 0);
+          rewardText = `ถุงเงิน ${bonusGold} G + เรดโพชั่นกลาง x3`;
+        }
+        persistPlayer(player, true);
+        addEffect(player.mapId, {
+          kind: 'buff',
+          vfxStyle: 'slash',
+          asuraEffectName: 'cast_buff',
+          x: player.x,
+          y: player.y,
+          radius: 75,
+          color: '#f59e0b',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: `กอร์ดอนงัดแม่กุญแจสำเร็จ! เปิดกล่องพบ "${rewardText}"!`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'marvel_buff') {
+        if (spec.kind !== 'exchange_marvel') return;
+        const picked = MARVEL_BLESSINGS.find((m) => m.id === msg.param) ?? MARVEL_BLESSINGS[0];
+        const prestige = player.mentorPrestige ?? 0;
+        let usedPrestige = false;
+        if (prestige >= picked.prestigeCost) {
+          player.mentorPrestige = prestige - picked.prestigeCost;
+          usedPrestige = true;
+        } else if (player.gold >= picked.goldFallback) {
+          player.gold -= picked.goldFallback;
+        } else {
+          sendTo(ws, {
+            type: 'notice',
+            text: `ต้องใช้ค่าบารมี ${picked.prestigeCost} แต้ม หรือเงิน ${picked.goldFallback} G (มีบารมี ${prestige})`,
+            tone: 'warning',
+          });
+          return;
+        }
+        const now = Date.now();
+        player.marvelBuffKind = picked.id;
+        player.marvelBuffUntil = now + picked.durationMs;
+        addEffect(player.mapId, {
+          kind: 'buff',
+          vfxStyle: 'buff_rally',
+          asuraEffectName: 'cleric_m_god_decree',
+          x: player.x,
+          y: player.y,
+          radius: 85,
+          color: '#38bdf8',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: `มาเวลล์มอบ "${picked.name}" สำเร็จ! (${usedPrestige ? `ใช้บารมี ${picked.prestigeCost} แต้ม` : `ชำระ ${picked.goldFallback} G`})`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'parvel_blessing') {
+        if (spec.kind !== 'exchange_parvel') return;
+        const fame = player.mentorFame ?? 0;
+        const now = Date.now();
+        if (fame >= 5) {
+          if (player.inventory.length >= 79) {
+            sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนแลกค่าชื่อเสียง', tone: 'warning' });
+            return;
+          }
+          player.mentorFame = fame - 5;
+          addItemToInventory(player, 'stone_upgrade', 1, 0);
+          addItemToInventory(player, 'pot_hp_med', 3, 0);
+          player.buffUntil = Math.max(player.buffUntil, now + 300_000);
+          player.activeBuffProfile = 'rally';
+          refreshPlayerVitals(player);
+          sendTo(ws, {
+            type: 'notice',
+            text: `พาเวลล์แลก 5 ค่าชื่อเสียงเป็น ดีเบียมสีแดง x1 + เรดโพชั่นกลาง x3 + พรปลุกใจ!`,
+            tone: 'success',
+          });
+        } else {
+          player.buffUntil = Math.max(player.buffUntil, now + 240_000);
+          player.activeBuffProfile = 'rally';
+          refreshPlayerVitals(player);
+          player.hp = player.maxHp;
+          player.mp = player.maxMp;
+          sendTo(ws, {
+            type: 'notice',
+            text: `พาเวลล์มอบพรแห่งพี่เลี้ยง-ศิษย์ และฟื้นพลังเต็ม 100%! (จับตี้กับคาเดท Lv.<=21 เพื่อสะสมค่าชื่อเสียง)`,
+            tone: 'success',
+          });
+        }
+        addEffect(player.mapId, {
+          kind: 'buff',
+          vfxStyle: 'buff_holy',
+          asuraEffectName: 'paladin_a_lusis_blessing',
+          x: player.x,
+          y: player.y,
+          radius: 80,
+          color: '#fbbf24',
+        });
+      } else if (msg.action === 'house_blessing') {
+        if (!spec.allowHouseBlessing) return;
+        const now = Date.now();
+        player.houseBuffUntil = now + 600_000;
+        player.respawnMapId = player.mapId;
+        refreshPlayerVitals(player);
+        player.hp = player.maxHp;
+        player.mp = player.maxMp;
+        addEffect(player.mapId, {
+          kind: 'heal',
+          vfxStyle: 'heal_light',
+          asuraEffectName: 'heal',
+          x: player.x,
+          y: player.y,
+          radius: 80,
+          color: '#34d399',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: `${npc.name} มอบ "พรแห่งบ้านต่างมิติ" (EXP +10%, Regen +15/s นาน 10 นาที) และบันทึกจุดเกิดเรียบร้อย!`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'rebirth_quiz') {
+        if (spec.kind !== 'rebirth_ritual') return;
+        let answers: number[] = [];
+        try {
+          if (msg.param) answers = JSON.parse(msg.param);
+        } catch {
+          answers = [];
+        }
+        const isAllCorrect =
+          Array.isArray(answers) &&
+          answers.length === REBIRTH_SHADOW_QUIZ.length &&
+          REBIRTH_SHADOW_QUIZ.every((q, idx) => answers[idx] === q.correctIndex);
+        if (!isAllCorrect) {
+          sendTo(ws, {
+            type: 'notice',
+            text: 'คำตอบในห้องปริศนายังไม่ครบถ้วนหรือมีข้อผิด กรุณาตรวจสอบคำปฏิญาณทั้ง 10 ข้อ',
+            tone: 'warning',
+          });
+          return;
+        }
+        player.rebirthQuizPassed = true;
+        persistPlayer(player, true);
+        addEffect(player.mapId, {
+          kind: 'level_up',
+          asuraEffectName: 'cleric_m_god_decree',
+          x: player.x,
+          y: player.y,
+          radius: 90,
+          color: '#c084fc',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: 'เงาปริศนายอมรับคำปฏิญาณทั้ง 10 ข้อแล้ว! คุณผ่านบททดสอบห้องปริศนาแห่งการจุติ!',
           tone: 'success',
         });
       } else if (msg.action === 'gift_wrap') {
@@ -7791,7 +8156,7 @@ setInterval(() => {
     }
   }
 
-  // Passive HP/MP regen once per second (disabled when bag weight >= 50%)
+  // Passive HP/MP regen & NPC Buff timers once per second (regen disabled when bag weight >= 50%)
   if (tickCount % 20 === 0) {
     for (const s of sessions.values()) {
       const p = s.player;
@@ -7800,6 +8165,22 @@ setInterval(() => {
         p.buffUntil = 0;
         p.activeBuffProfile = null;
         refreshPlayerVitals(p);
+      }
+      if (p.autoLootUntil && now >= p.autoLootUntil) {
+        p.autoLootUntil = 0;
+      } else if (p.autoLootUntil && p.autoLootUntil > now) {
+        autoCollectDropsForPlayer(p, 210);
+      }
+      if (p.fortuneLuckUntil && now >= p.fortuneLuckUntil) {
+        p.fortuneLuckUntil = 0;
+        p.fortuneLuckTier = null;
+      }
+      if (p.marvelBuffUntil && now >= p.marvelBuffUntil) {
+        p.marvelBuffUntil = 0;
+        p.marvelBuffKind = null;
+      }
+      if (p.houseBuffUntil && now >= p.houseBuffUntil) {
+        p.houseBuffUntil = 0;
       }
       if (getWeightStatus(p).stopRegen50) {
         continue;
@@ -7819,12 +8200,20 @@ setInterval(() => {
         p.skillLevels,
         p.c3UnlockedJobs,
       );
+      const marvelRegenHp = p.marvelBuffUntil && p.marvelBuffUntil > now && p.marvelBuffKind === 'hp_regen' ? 35 : 0;
+      const marvelRegenMp = p.marvelBuffUntil && p.marvelBuffUntil > now && p.marvelBuffKind === 'hp_regen' ? 15 : 0;
+      const houseRegenHp = p.houseBuffUntil && p.houseBuffUntil > now ? 15 : 0;
+      const houseRegenMp = p.houseBuffUntil && p.houseBuffUntil > now ? 8 : 0;
       const hpRegen =
         (inTown ? Math.max(6, Math.round(p.maxHp * 0.04)) : Math.max(2, Math.round(p.maxHp * 0.01))) +
-        Math.max(0, derived.hpRegenBonus ?? 0);
+        Math.max(0, derived.hpRegenBonus ?? 0) +
+        marvelRegenHp +
+        houseRegenHp;
       const mpRegen =
         (inTown ? Math.max(5, Math.round(p.maxMp * 0.05)) : Math.max(2, Math.round(p.maxMp * 0.02))) +
-        Math.max(0, derived.mpRegenBonus ?? 0);
+        Math.max(0, derived.mpRegenBonus ?? 0) +
+        marvelRegenMp +
+        houseRegenMp;
       p.hp = Math.min(p.maxHp, p.hp + hpRegen);
       p.mp = Math.min(p.maxMp, p.mp + mpRegen);
     }

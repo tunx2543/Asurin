@@ -4,10 +4,16 @@ import { PLAYER_TITLE_LIST } from '../shared/asuraSystemsData';
 import { CLASSES, MAP_ORDER, MAPS, MONSTERS, QUESTS, SHOP_ITEM_IDS } from '../shared/gameData';
 import {
   ACADEMY_TRAINING_RECOMMENDATIONS,
+  BUFFY_AUTOLOOT_BLESSING,
   BUFFY_BLESSINGS,
+  BUFFY_FREE_MAX_LEVEL,
+  BUFFY_HIGH_LEVEL_FEE_GOLD,
   GIFT_WRAP_BOX_ITEM_ID,
   GIFT_WRAP_FEE_GOLD,
+  GORDON_LOCKPICK_FEE_GOLD,
+  getJobNpcTip,
   resolveNpcProfile,
+  resolveNpcScript,
 } from '../shared/npcCatalog';
 import { C3_JOB_CONFIGS } from '../shared/class3AndSkillsData';
 import {
@@ -39,6 +45,7 @@ import {
 } from '../shared/rules';
 import type {
   BossStatusEntry,
+  ClientMessage,
   ClientSettings,
   EquipSlot,
   FashionCategory,
@@ -100,7 +107,7 @@ interface GameModalsProps {
   onBuyItem: (itemId: string, quantity?: number) => void;
   onNpcAction: (
     npcId: string,
-    action: 'buffy_buff' | 'bind_respawn' | 'sell_all_materials' | 'fortune_element' | 'gift_wrap',
+    action: Extract<ClientMessage, { type: 'npc_action' }>['action'],
     param?: string,
     message?: string,
   ) => void;
@@ -262,6 +269,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const [assignSkillId, setAssignSkillId] = useState<string | null>(null);
   const [giftTargetUid, setGiftTargetUid] = useState<string>('');
   const [giftMessage, setGiftMessage] = useState<string>('');
+  const [branchSelection, setBranchSelection] = useState<{ npcId: string; branchId: string } | null>(null);
   const cls = CLASSES[self.classId] ?? CLASSES.cadet;
   const derived = calculateDerivedStats(
     self.baseStats,
@@ -279,6 +287,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   );
   const spiritTotals = calculateSpiritBonuses(self.collectedSpirits, self.race);
   const activeNpcSpec = activeNpc ? resolveNpcProfile(activeNpc) : null;
+  const activeNpcDialogue = activeNpc ? resolveNpcScript(activeNpc, self) : null;
 
   // Pause Modal
   if (gameState === 'paused') {
@@ -399,11 +408,13 @@ export const GameModals: React.FC<GameModalsProps> = ({
         npcContext={
           activeNpc && activeNpcSpec
             ? {
+                npcId: activeNpc.id,
                 name: activeNpc.name,
                 badgeLabel: activeNpcSpec.badgeLabel,
                 serviceSummary: activeNpcSpec.serviceSummary,
                 recommendedRace: activeNpcSpec.recommendedRace,
                 focusJobs: activeNpcSpec.focusJobs,
+                dialogue: activeNpcDialogue ?? undefined,
               }
             : null
         }
@@ -503,10 +514,12 @@ export const GameModals: React.FC<GameModalsProps> = ({
         npcContext={
           activeNpc && activeNpcSpec
             ? {
+                npcId: activeNpc.id,
                 name: activeNpc.name,
                 badgeLabel: activeNpcSpec.badgeLabel,
                 serviceSummary: activeNpcSpec.serviceSummary,
                 exchangeGroup: activeNpcSpec.exchangeGroup,
+                dialogue: activeNpcDialogue ?? undefined,
               }
             : null
         }
@@ -516,6 +529,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
         }}
         onOpenModal={onOpenModal}
         onWarpMap={onWarpMap}
+        onNpcAction={onNpcAction}
         onCharacterRebirth={onCharacterRebirth}
         onUpgradeSlot={onUpgradeSlot}
         onEnhanceSlot={onEnhanceSlot}
@@ -819,7 +833,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 <h2 className="text-base font-bold text-amber-200 truncate">
                   {activeNpc.name} · <span className="text-xs font-semibold text-sky-300">{activeNpcSpec.badgeLabel}</span>
                 </h2>
-                <p className="text-xs text-stone-300 mt-0.5 truncate">{activeNpc.greeting}</p>
+                <p className="text-xs text-stone-300 mt-0.5 truncate">
+                  {activeNpcDialogue?.greeting ?? activeNpc.greeting}
+                </p>
               </div>
             </div>
             <button
@@ -832,54 +848,168 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </button>
           </div>
 
-          <div className="px-5 py-2 bg-[#111520] border-b border-stone-800 text-[11px] text-amber-100/85">
-            {activeNpcSpec.serviceSummary}
+          <div className="px-5 py-2 bg-[#111520] border-b border-stone-800 text-[11px] text-amber-100/85 flex flex-wrap items-center justify-between gap-2">
+            <span>{activeNpcSpec.serviceSummary}</span>
+            {activeNpcDialogue && (
+              <span className="text-stone-400 shrink-0">{activeNpcDialogue.faction}</span>
+            )}
           </div>
 
           <div className="p-5 overflow-y-auto rpg-scroll space-y-4">
-            {/* HEALER: Buffy Buffs vs Clinic Save Point */}
-            {activeNpc.role === 'healer' && activeNpcSpec.kind === 'buffy' && (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-md bg-[#0e1119] border border-stone-700">
-                  <div className="text-xs text-stone-200">
-                    HP ปัจจุบัน <strong className="font-mono-num text-emerald-300">{Math.round(self.hp)}/{Math.round(self.maxHp)}</strong> · MP{' '}
-                    <strong className="font-mono-num text-sky-300">{Math.round(self.mp)}/{Math.round(self.maxMp)}</strong>
+            {/* Authentic Asura NPC Script, Bio & Interactive Dialogue Topics */}
+            {activeNpcDialogue && (() => {
+              const selectedBranch =
+                (branchSelection?.npcId === activeNpc.id
+                  ? activeNpcDialogue.branches.find((b) => b.id === branchSelection.branchId)
+                  : null) ??
+                activeNpcDialogue.branches[0] ??
+                null;
+              return (
+                <div className="p-3.5 rounded-md bg-[#0e1119] border border-stone-700/80 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-amber-200">
+                      {activeNpcDialogue.archetypeTag}
+                    </span>
+                    <span className="text-[11px] italic text-amber-300/90">
+                      {activeNpcDialogue.signatureQuote}
+                    </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onHealFountain}
-                    className="px-4 py-2 rounded-md bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs cursor-pointer"
-                  >
-                    ฟื้นฟู HP & MP เต็ม 100% (ฟรี)
-                  </button>
+                  <p className="text-xs text-stone-300 leading-relaxed">
+                    {activeNpcDialogue.roleplayBio}
+                  </p>
+                  {activeNpcDialogue.branches.length > 0 && (
+                    <div className="space-y-2 pt-1 border-t border-stone-800/90">
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeNpcDialogue.branches.map((br) => {
+                          const isCurrent = selectedBranch?.id === br.id;
+                          return (
+                            <button
+                              key={br.id}
+                              type="button"
+                              onClick={() => setBranchSelection({ npcId: activeNpc.id, branchId: br.id })}
+                              className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer transition-colors ${
+                                isCurrent
+                                  ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                                  : 'bg-[#141926] border-stone-700 text-stone-300 hover:border-stone-500'
+                              }`}
+                            >
+                              {br.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {selectedBranch && (
+                        <div className="p-2.5 rounded bg-[#141926] border border-stone-800 space-y-1">
+                          {selectedBranch.lines.map((line, i) => (
+                            <p key={i} className="text-xs text-stone-200 leading-relaxed">
+                              {line}
+                            </p>
+                          ))}
+                          {selectedBranch.tip && (
+                            <p className="text-[11px] text-emerald-300 pt-1">
+                              คำแนะนำ: {selectedBranch.tip}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
+              );
+            })()}
 
-                <div className="space-y-2">
-                  <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
-                    <Sparkles className="w-4 h-4 text-amber-400" />
-                    เลือกรับบัฟช่วยเหลือจากบัฟฟี่ (ฟื้นพลังเต็ม + นาน 5 นาที)
+            {/* HEALER: Buffy Buffs vs Clinic Save Point */}
+            {activeNpc.role === 'healer' && activeNpcSpec.kind === 'buffy' && (() => {
+              const nowMs = Date.now();
+              const isFree = self.level <= BUFFY_FREE_MAX_LEVEL;
+              const feeGold = isFree ? 0 : BUFFY_HIGH_LEVEL_FEE_GOLD;
+              const autoLootRemSec =
+                self.autoLootUntil && self.autoLootUntil > nowMs
+                  ? Math.ceil((self.autoLootUntil - nowMs) / 1000)
+                  : 0;
+              return (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-md bg-[#0e1119] border border-stone-700">
+                    <div className="text-xs text-stone-200 space-y-0.5">
+                      <div>
+                        HP ปัจจุบัน <strong className="font-mono-num text-emerald-300">{Math.round(self.hp)}/{Math.round(self.maxHp)}</strong> · MP{' '}
+                        <strong className="font-mono-num text-sky-300">{Math.round(self.mp)}/{Math.round(self.maxMp)}</strong>
+                      </div>
+                      <div className="text-[11px] font-mono-num text-amber-300">
+                        {isFree
+                          ? `สิทธิ์ผู้เริ่มต้น (Lv.1–${BUFFY_FREE_MAX_LEVEL}): รับบัฟฟรีไม่เสียเงิน!`
+                          : `Lv.${self.level} (เกิน ${BUFFY_FREE_MAX_LEVEL}): ค่าธรรมเนียมบัฟครั้งละ ${BUFFY_HIGH_LEVEL_FEE_GOLD} G`}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onHealFountain}
+                      className="px-4 py-2 rounded-md bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs cursor-pointer"
+                    >
+                      ฟื้นฟู HP & MP เต็ม 100% (ฟรี)
+                    </button>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {BUFFY_BLESSINGS.map((b) => (
-                      <button
-                        key={b.id}
-                        type="button"
-                        onClick={() => onNpcAction(activeNpc.id, 'buffy_buff', b.id)}
-                        className="p-3 rounded-md bg-[#0e1119] border border-amber-500/40 hover:border-amber-400 text-left cursor-pointer transition-colors"
-                      >
-                        <div className="text-xs font-bold text-amber-200">{b.name}</div>
-                        <div className="text-[11px] text-emerald-300 mt-0.5">{b.effectLabel}</div>
-                      </button>
-                    ))}
+
+                  {/* Buffy signature Auto-Loot Blessing */}
+                  <div className="p-3.5 rounded-md bg-emerald-950/25 border border-emerald-500/50 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-emerald-200 flex items-center gap-1.5">
+                        <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
+                        {BUFFY_AUTOLOOT_BLESSING.name}
+                      </div>
+                      <div className="text-[11px] text-stone-300 mt-0.5">
+                        {BUFFY_AUTOLOOT_BLESSING.effectLabel}
+                        {autoLootRemSec > 0 && (
+                          <span className="ml-2 font-mono-num text-emerald-300 font-bold">
+                            (กำลังทำงาน: เหลือ {autoLootRemSec}s)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={feeGold > 0 && self.gold < feeGold}
+                      onClick={() => onNpcAction(activeNpc.id, 'buffy_autoloot')}
+                      className="px-4 py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer shrink-0 tabular-nums"
+                    >
+                      {autoLootRemSec > 0 ? 'ต่ออายุเก็บของอัตโนมัติ' : 'เปิดใช้หนูขี้เกียจเก็บของ'}{' '}
+                      {feeGold > 0 ? `(${feeGold}G)` : '(ฟรี)'}
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-amber-400" />
+                      เลือกรับบัฟช่วยเหลือจากบัฟฟี่ (ฟื้นพลังเต็ม + นาน 5 นาที)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {BUFFY_BLESSINGS.map((b) => (
+                        <button
+                          key={b.id}
+                          type="button"
+                          disabled={feeGold > 0 && self.gold < feeGold}
+                          onClick={() => onNpcAction(activeNpc.id, 'buffy_buff', b.id)}
+                          className="p-3 rounded-md bg-[#0e1119] border border-amber-500/40 hover:border-amber-400 disabled:opacity-50 text-left cursor-pointer transition-colors"
+                        >
+                          <div className="text-xs font-bold text-amber-200 flex items-center justify-between gap-2">
+                            <span>{b.name}</span>
+                            <span className="font-mono-num text-[11px] text-amber-300">
+                              {feeGold > 0 ? `${feeGold}G` : 'ฟรี'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-emerald-300 mt-0.5">{b.effectLabel}</div>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {activeNpc.role === 'healer' && activeNpcSpec.kind === 'healer_clinic' && (
               <div className="space-y-4 py-2">
                 <div className="p-4 rounded-md bg-[#0e1119] border border-stone-700 text-center space-y-3">
-                  <p className="text-sm text-stone-200">
+                  <p className="text-sm text-stone-200 font-mono-num">
                     HP ปัจจุบัน {Math.round(self.hp)}/{Math.round(self.maxHp)} · MP ปัจจุบัน {Math.round(self.mp)}/{Math.round(self.maxMp)}
                   </p>
                   <p className="text-xs text-stone-400">
@@ -892,6 +1022,13 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       className="px-5 py-2.5 rounded-md bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs cursor-pointer"
                     >
                       ฟื้นฟู HP & MP เต็ม 100% (ฟรี)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNpcAction(activeNpc.id, 'clergy_cleanse')}
+                      className="px-5 py-2.5 rounded-md bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs cursor-pointer"
+                    >
+                      ชำระล้างคำสาป รับพรคุ้มภัย & บันทึกจุดเกิด
                     </button>
                     <button
                       type="button"
@@ -1085,87 +1222,149 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   );
                 })()}
 
-                {activeNpcSpec.kind === 'quest_fortune' && (
-                  <div className="p-3.5 rounded-md bg-[#0e1119] border border-violet-500/50 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-bold text-violet-200">
-                          พยากรณ์ธาตุอาวุธประจำวัน (ธาตุปัจจุบัน: {self.activeElement ?? 'ปกติ'})
+                {activeNpcSpec.kind === 'quest_fortune' && (() => {
+                  const nowMs = Date.now();
+                  const luckActiveSec =
+                    self.fortuneLuckUntil && self.fortuneLuckUntil > nowMs
+                      ? Math.ceil((self.fortuneLuckUntil - nowMs) / 1000)
+                      : 0;
+                  const luckTierLabel =
+                    self.fortuneLuckTier === 'great'
+                      ? 'มหาโชค (+15% EXP · +20% Drop)'
+                      : self.fortuneLuckTier === 'good'
+                        ? 'ดวงรุ่งเรือง (+5% EXP · +10% Drop)'
+                        : self.fortuneLuckTier === 'steady'
+                          ? 'ดวงมั่นคง (+5% Drop)'
+                          : null;
+                  return (
+                    <div className="space-y-3">
+                      <div className="p-3.5 rounded-md bg-[#0e1119] border border-fuchsia-500/50 flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-fuchsia-200 flex items-center gap-1.5">
+                            <Sparkles className="w-4 h-4 text-fuchsia-400 shrink-0" />
+                            พยากรณ์ดวงชะตาประจำวัน (Horoscope Luck Buff)
+                          </div>
+                          <div className="text-[11px] text-stone-300 mt-0.5">
+                            เปิดไพ่รับพรเสริมดวง +EXP และอัตราดรอปนาน 10 นาที (ฟรี)
+                            {luckActiveSec > 0 && luckTierLabel && (
+                              <span className="block font-mono-num text-emerald-300 font-semibold mt-0.5">
+                                ดวงปัจจุบัน: {luckTierLabel} · เหลือ {luckActiveSec}s
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-stone-400">
-                          ลูลู่สามารถดูดวงสุ่มหรือเลือกเคลือบธาตุอาวุธให้คุณได้ฟรีเพื่อชนะทางมอนสเตอร์
+                        <button
+                          type="button"
+                          onClick={() => onNpcAction(activeNpc.id, 'lulu_horoscope')}
+                          className="px-3.5 py-2 rounded bg-fuchsia-500 hover:bg-fuchsia-400 text-stone-950 font-bold text-xs cursor-pointer shrink-0"
+                        >
+                          {luckActiveSec > 0 ? 'เสี่ยงทายดวงใหม่อีกครั้ง' : 'พยากรณ์ดวงชะตาประจำวัน'}
+                        </button>
+                      </div>
+
+                      <div className="p-3.5 rounded-md bg-[#0e1119] border border-violet-500/50 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold text-violet-200">
+                              พยากรณ์ธาตุอาวุธประจำวัน (ธาตุปัจจุบัน: {self.activeElement ?? 'ปกติ'})
+                            </div>
+                            <div className="text-[11px] text-stone-400">
+                              ลูลู่สามารถดูดวงสุ่มหรือเลือกเคลือบธาตุอาวุธให้คุณได้ฟรีเพื่อชนะทางมอนสเตอร์
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onNpcAction(activeNpc.id, 'fortune_element')}
+                            className="px-3.5 py-1.5 rounded bg-violet-500 hover:bg-violet-400 text-white font-bold text-xs cursor-pointer"
+                          >
+                            สุ่มทำนายธาตุนำโชค
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {ELEMENT_OPTIONS.filter((e) => e !== 'ปกติ').map((el) => (
+                            <button
+                              key={el}
+                              type="button"
+                              onClick={() => onNpcAction(activeNpc.id, 'fortune_element', el)}
+                              className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                                self.activeElement === el
+                                  ? 'bg-violet-500 border-violet-300 text-white'
+                                  : 'bg-stone-900 border-stone-700 text-stone-300 hover:border-violet-400'
+                              }`}
+                            >
+                              {el}
+                            </button>
+                          ))}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onNpcAction(activeNpc.id, 'fortune_element')}
-                        className="px-3.5 py-1.5 rounded bg-violet-500 hover:bg-violet-400 text-white font-bold text-xs cursor-pointer"
-                      >
-                        สุ่มทำนายธาตุนำโชค
-                      </button>
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {ELEMENT_OPTIONS.filter((e) => e !== 'ปกติ').map((el) => (
-                        <button
-                          key={el}
-                          type="button"
-                          onClick={() => onNpcAction(activeNpc.id, 'fortune_element', el)}
-                          className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
-                            self.activeElement === el
-                              ? 'bg-violet-500 border-violet-300 text-white'
-                              : 'bg-stone-900 border-stone-700 text-stone-300 hover:border-violet-400'
-                          }`}
-                        >
-                          {el}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {(activeNpcSpec.kind === 'quest_monk' || activeNpcSpec.kind === 'quest_clergy') && (
                   <div className="p-3.5 rounded-md bg-[#0e1119] border border-amber-500/40 flex flex-wrap items-center justify-between gap-3">
                     <div className="text-xs text-stone-200">
                       {activeNpcSpec.kind === 'quest_clergy' ? (
                         <>
-                          รับพรจากคณะนักบวชเพื่อฟื้นพลัง HP/MP เต็ม 100% และตั้งค่า{' '}
+                          รับพรชำระล้างคำสาปจากคณะนักบวช ฟื้นพลัง HP/MP เต็ม 100% และตั้งค่า{' '}
                           <strong className="text-amber-300">{currentMap?.name}</strong> เป็นจุดเกิด
                         </>
                       ) : (
                         <>
-                          รับพรจากหลวงตาเพื่อฟื้นพลัง HP/MP และตั้งค่า{' '}
+                          รับพรปัดเป่าภัยจากหลวงตา ฟื้นพลัง HP/MP เต็ม 100% และตั้งค่า{' '}
                           <strong className="text-amber-300">{currentMap?.name}</strong> เป็นจุดเกิด
                         </>
                       )}
                     </div>
                     <button
                       type="button"
-                      onClick={() => onNpcAction(activeNpc.id, 'bind_respawn')}
-                      className="px-4 py-2 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs cursor-pointer"
+                      onClick={() => onNpcAction(activeNpc.id, 'clergy_cleanse')}
+                      className="px-4 py-2 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs cursor-pointer shrink-0"
                     >
-                      รับพร & บันทึกจุดเกิด
+                      ชำระล้างคำสาป รับพร & บันทึกจุดเกิด
                     </button>
                   </div>
                 )}
 
                 {activeNpcSpec.kind === 'quest_gordon' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => onOpenModal('systems')}
-                      className="p-3 rounded-md bg-[#0e1119] border border-fuchsia-500/50 hover:border-fuchsia-400 text-left cursor-pointer"
-                    >
-                      <div className="text-xs font-bold text-fuchsia-200">ห้องปรับแต่ง / ฟิวชัน / มณี [U]</div>
-                      <div className="text-[11px] text-stone-400">ปลดล็อกรูมณีและสุ่มออปชันฟิวชันอุปกรณ์</div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenModal('gacha')}
-                      className="p-3 rounded-md bg-[#0e1119] border border-amber-500/50 hover:border-amber-400 text-left cursor-pointer"
-                    >
-                      <div className="text-xs font-bold text-amber-200">สุ่มกล่องสมบัติตลาด</div>
-                      <div className="text-[11px] text-stone-400">เปิดหีบเสี่ยงโชคกับกอร์ดอนนักงัด</div>
-                    </button>
+                  <div className="space-y-2.5">
+                    <div className="p-3.5 rounded-md bg-amber-950/25 border border-amber-500/60 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-amber-200">
+                          บริการงัดแม่กุญแจกล่องสมบัติตลาด (กอร์ดอนนักงัด)
+                        </div>
+                        <div className="text-[11px] text-stone-300 mt-0.5">
+                          ลุ้นอำพันลึกลับ, หินดีเบียม, ผลึกมณีวิญญาณ, หรืออุปกรณ์ตลาดแบบไม่ใช้กุญแจ (ค่าจ้าง{' '}
+                          <span className="font-mono-num text-amber-300">{GORDON_LOCKPICK_FEE_GOLD} G</span>)
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={self.gold < GORDON_LOCKPICK_FEE_GOLD}
+                        onClick={() => onNpcAction(activeNpc.id, 'gordon_lockpick')}
+                        className="px-4 py-2 rounded-md bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer shrink-0 tabular-nums"
+                      >
+                        จ้างงัดกล่องสมบัติ ({GORDON_LOCKPICK_FEE_GOLD}G)
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenModal('systems')}
+                        className="p-3 rounded-md bg-[#0e1119] border border-fuchsia-500/50 hover:border-fuchsia-400 text-left cursor-pointer"
+                      >
+                        <div className="text-xs font-bold text-fuchsia-200">ห้องปรับแต่ง / ฟิวชัน / มณี [U]</div>
+                        <div className="text-[11px] text-stone-400">ปลดล็อกรูมณีและสุ่มออปชันฟิวชันอุปกรณ์</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenModal('gacha')}
+                        className="p-3 rounded-md bg-[#0e1119] border border-amber-500/50 hover:border-amber-400 text-left cursor-pointer"
+                      >
+                        <div className="text-xs font-bold text-amber-200">สุ่มกล่องสมบัติตลาด (กาชา)</div>
+                        <div className="text-[11px] text-stone-400">เปิดหีบเสี่ยงโชคกับกอร์ดอนนักงัด</div>
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1247,6 +1446,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     )}
                   </div>
                 )}
+
+                <div className="px-3 py-2 rounded bg-[#111623] border border-stone-800 text-[11px] text-sky-200">
+                  {getJobNpcTip(self.classId)}
+                </div>
 
                 {renderQuestCards(
                   activeNpcSpec.kind === 'quest_academy'
@@ -1583,9 +1786,41 @@ export const GameModals: React.FC<GameModalsProps> = ({
               </div>
             )}
 
-            {/* MAYOR: Arena Guard vs Town Hall */}
+            {/* MAYOR: Arena Guard vs Town Hall vs Dimensional House */}
             {activeNpc.role === 'mayor' && (
               <div className="space-y-3">
+                {activeNpcSpec.allowHouseBlessing && (() => {
+                  const nowMs = Date.now();
+                  const houseRemSec =
+                    self.houseBuffUntil && self.houseBuffUntil > nowMs
+                      ? Math.ceil((self.houseBuffUntil - nowMs) / 1000)
+                      : 0;
+                  return (
+                    <div className="p-3.5 rounded-md bg-emerald-950/25 border border-emerald-500/50 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-emerald-200 flex items-center gap-1.5">
+                          <Heart className="w-4 h-4 text-emerald-400 shrink-0" />
+                          พักผ่อนบ้านต่างมิติ (+10% EXP · ฟื้น HP/MP ต่อเนื่อง 10 นาที)
+                        </div>
+                        <div className="text-[11px] text-stone-300 mt-0.5">
+                          ฟื้นพลัง HP/MP เต็ม 100% + บันทึกจุดเกิดที่นี่พร้อมรับพรแห่งบ้านต่างมิติ
+                          {houseRemSec > 0 && (
+                            <span className="ml-2 font-mono-num text-emerald-300 font-bold">
+                              (กำลังทำงาน: เหลือ {houseRemSec}s)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onNpcAction(activeNpc.id, 'house_blessing')}
+                        className="px-4 py-2 rounded-md bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-bold text-xs cursor-pointer shrink-0"
+                      >
+                        รับพรแห่งบ้านต่างมิติ & บันทึกจุดเกิด
+                      </button>
+                    </div>
+                  );
+                })()}
                 <p className="text-xs text-stone-300 leading-relaxed">
                   {activeNpcSpec.kind === 'mayor_arena'
                     ? 'ศูนย์ลงทะเบียนแบทเทิลอารีน่า กิลด์วอร์ และทางเข้าลานประลองมหาบอสโลก'

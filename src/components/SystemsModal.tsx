@@ -74,8 +74,14 @@ import {
 } from '../shared/rules';
 import { toProxiedMonsterUrl } from '../shared/asuraAssetsCatalog';
 import { getFashionItem } from '../shared/fashionData';
+import {
+  MARVEL_BLESSINGS,
+  REBIRTH_SHADOW_QUIZ,
+  type ResolvedNpcDialogue,
+} from '../shared/npcCatalog';
 import type {
   BuffProfileId,
+  ClientMessage,
   DebiumColorId,
   EquipSlot,
   GemSlotType,
@@ -104,10 +110,12 @@ export type SystemsTab =
   | 'simulator';
 
 export interface SystemsNpcContext {
+  npcId?: string;
   name: string;
   badgeLabel: string;
   serviceSummary: string;
   exchangeGroup?: 'parvel' | 'marvel' | 'pet' | 'gem' | 'debium' | 'rebirth' | 'gear' | 'all';
+  dialogue?: ResolvedNpcDialogue;
 }
 
 interface SystemsModalProps {
@@ -117,6 +125,12 @@ interface SystemsModalProps {
   onClose: () => void;
   onOpenModal?: (modal: HudModalId) => void;
   onWarpMap?: (mapId: MapId) => void;
+  onNpcAction?: (
+    npcId: string,
+    action: Extract<ClientMessage, { type: 'npc_action' }>['action'],
+    param?: string,
+    message?: string,
+  ) => void;
   onCharacterRebirth?: (mode: 'quest' | 'billa', quizPassed: boolean) => void;
   onUpgradeSlot?: (payload: {
     slot: EquipSlot;
@@ -160,6 +174,7 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
   onClose,
   onOpenModal,
   onWarpMap,
+  onNpcAction,
   onCharacterRebirth,
   onUpgradeSlot,
   onEnhanceSlot,
@@ -205,6 +220,9 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
     score: 0,
     passed: false,
   });
+  const [shadowAnswers, setShadowAnswers] = useState<Record<number, number>>({});
+  const [shadowError, setShadowError] = useState<string | null>(null);
+  const [npcBranchId, setNpcBranchId] = useState<string | null>(null);
   const [archiveSubTab, setArchiveSubTab] = useState<
     'dungeon' | 'event' | 'library' | 'pass' | 'story' | 'prof' | 'weapon' | 'guildicon'
   >('dungeon');
@@ -404,6 +422,56 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto rpg-scroll p-4 sm:p-5 space-y-4">
+          {npcContext?.dialogue && (() => {
+            const dlg = npcContext.dialogue;
+            const activeBranch =
+              (npcBranchId ? dlg.branches.find((b) => b.id === npcBranchId) : null) ??
+              dlg.branches[0] ??
+              null;
+            return (
+              <div className="p-3.5 rounded-md bg-[#0e1119] border border-stone-700/80 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-amber-200">{dlg.archetypeTag} · {dlg.faction}</span>
+                  <span className="text-[11px] italic text-amber-300/90">{dlg.signatureQuote}</span>
+                </div>
+                <p className="text-xs text-stone-300 leading-relaxed">{dlg.greeting}</p>
+                <p className="text-[11px] text-stone-400 leading-relaxed">{dlg.roleplayBio}</p>
+                {dlg.branches.length > 0 && (
+                  <div className="space-y-2 pt-1 border-t border-stone-800/90">
+                    <div className="flex flex-wrap gap-1.5">
+                      {dlg.branches.map((br) => (
+                        <button
+                          key={br.id}
+                          type="button"
+                          onClick={() => setNpcBranchId(br.id)}
+                          className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                            activeBranch?.id === br.id
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                              : 'bg-[#141926] border-stone-700 text-stone-300 hover:border-stone-500'
+                          }`}
+                        >
+                          {br.label}
+                        </button>
+                      ))}
+                    </div>
+                    {activeBranch && (
+                      <div className="p-2.5 rounded bg-[#141926] border border-stone-800 space-y-1">
+                        {activeBranch.lines.map((ln, idx) => (
+                          <p key={idx} className="text-xs text-stone-200 leading-relaxed">
+                            {ln}
+                          </p>
+                        ))}
+                        {activeBranch.tip && (
+                          <p className="text-[11px] text-emerald-300 pt-1">คำแนะนำ: {activeBranch.tip}</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* 0. REFINE (ดีเบียม +N และสีออร่า + ใบเพิ่มโอกาส + ใบประกัน) */}
           {tab === 'refine' && (
             <div className="space-y-4">
@@ -1139,21 +1207,84 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <div className="text-xs font-bold text-violet-200">
-                            บททดสอบห้องปริศนา — เงาปริศนา (ตอบถูกอย่างน้อย 4/5 ข้อ)
+                            {npcContext?.npcId
+                              ? 'บททดสอบห้องปริศนา — เงาปริศนา 10 ข้อ (อสุราออนไลน์)'
+                              : 'บททดสอบห้องปริศนา — เงาปริศนา (ตอบถูกอย่างน้อย 4/5 ข้อ)'}
                           </div>
                           <div className="text-[11px] text-stone-400">
-                            ผู้เล่นต้องผ่านบททดสอบความรู้แห่งอสุราก่อนประกอบพิธีจุติ
+                            ผู้เล่นต้องผ่านบททดสอบความรู้และคำสัตย์ปฏิญาณต่อหน้าเงาปริศนาก่อนประกอบพิธีจุติ
                           </div>
                         </div>
-                        {quizResult.passed && (
+                        {(quizResult.passed || self.rebirthQuizPassed) && (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/20 border border-emerald-500/60 text-emerald-300 text-xs font-bold">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            ผ่านบททดสอบ ({quizResult.score}/5)
+                            {self.rebirthQuizPassed ? 'เงาปริศนารับรองคำปฏิญาณแล้ว (10/10)' : `ผ่านบททดสอบ (${quizResult.score}/5)`}
                           </span>
                         )}
                       </div>
 
-                      {!quizResult.passed && (
+                      {npcContext?.npcId && onNpcAction && !self.rebirthQuizPassed && !quizResult.passed ? (
+                        <div className="space-y-2.5">
+                          <div className="max-h-[300px] overflow-y-auto rpg-scroll space-y-2 pr-1">
+                            {REBIRTH_SHADOW_QUIZ.map((q) => (
+                              <div key={q.id} className="p-2.5 rounded bg-[#0e1119] border border-stone-800 space-y-1.5">
+                                <div className="text-xs font-semibold text-stone-100">
+                                  {q.id}. {q.prompt}
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                                  {q.options.map((opt, optIdx) => {
+                                    const selected = shadowAnswers[q.id] === optIdx;
+                                    return (
+                                      <button
+                                        key={optIdx}
+                                        type="button"
+                                        onClick={() => {
+                                          setShadowError(null);
+                                          setShadowAnswers((prev) => ({ ...prev, [q.id]: optIdx }));
+                                        }}
+                                        className={`text-left px-2.5 py-1.5 rounded border text-[11px] cursor-pointer transition-colors ${
+                                          selected
+                                            ? 'bg-violet-600/35 border-violet-400 text-white font-semibold'
+                                            : 'bg-[#141824] border-stone-700 text-stone-300 hover:border-stone-500'
+                                        }`}
+                                      >
+                                        {opt}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            {shadowError ? (
+                              <span className="text-xs text-rose-400 font-semibold">{shadowError}</span>
+                            ) : (
+                              <span className="text-[11px] font-mono-num text-stone-400">
+                                ปฏิญาณแล้ว {Object.keys(shadowAnswers).length}/{REBIRTH_SHADOW_QUIZ.length} ข้อ
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={Object.keys(shadowAnswers).length < REBIRTH_SHADOW_QUIZ.length}
+                              onClick={() => {
+                                const ordered = REBIRTH_SHADOW_QUIZ.map((q) => shadowAnswers[q.id] ?? -1);
+                                const wrongQ = REBIRTH_SHADOW_QUIZ.find((q, i) => ordered[i] !== q.correctIndex);
+                                onNpcAction(npcContext.npcId!, 'rebirth_quiz', JSON.stringify(ordered));
+                                if (wrongQ) {
+                                  setShadowError(`ข้อที่ ${wrongQ.id} ยังไม่ตรงตามคำสัตย์ (${wrongQ.hint})`);
+                                } else {
+                                  setShadowError(null);
+                                  setQuizResult({ submitted: true, score: 5, passed: true });
+                                }
+                              }}
+                              className="px-4 py-1.5 rounded bg-violet-500 hover:bg-violet-400 disabled:bg-stone-800 disabled:text-stone-500 text-white font-bold text-xs cursor-pointer"
+                            >
+                              กล่าวคำสัตย์ปฏิญาณทั้ง 10 ข้อต่อเงาปริศนา
+                            </button>
+                          </div>
+                        </div>
+                      ) : !(quizResult.passed || self.rebirthQuizPassed) && (
                         <div className="space-y-2.5">
                           {quizQuestions.map((q, qIdx) => (
                             <div key={`${quizSeed}_${q.id}`} className="p-2.5 rounded bg-[#0e1119] border border-stone-800 space-y-1.5">
@@ -1236,33 +1367,39 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                     </div>
 
                     {/* Execute Rebirth */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                      <div className="text-xs text-rose-300">
-                        {!check.ok
-                          ? check.reason
-                          : !quizResult.passed
-                            ? 'กรุณาทำบททดสอบห้องปริศนาให้ผ่าน (≥ 4/5) ก่อนทำพิธี'
-                            : `พร้อมประกอบพิธีจุติรอบที่ ${check.nextRound} (หักค่าธรรมเนียม ${check.fee.toLocaleString()} G)`}
-                      </div>
-                      <button
-                        type="button"
-                        disabled={!check.ok || !quizResult.passed || !onCharacterRebirth}
-                        onClick={() => {
-                          if (!onCharacterRebirth) return;
-                          onCharacterRebirth(rebirthMode, quizResult.passed);
-                          setQuizSeed((s) => s + 2);
-                          setQuizAnswers({});
-                          setQuizResult({ submitted: false, score: 0, passed: false });
-                        }}
-                        className={`px-5 py-2.5 rounded-md font-bold text-xs cursor-pointer shrink-0 ${
-                          nextRule.auraColor === 'red'
-                            ? 'bg-red-500 hover:bg-red-400 text-white'
-                            : 'bg-sky-400 hover:bg-sky-300 text-stone-950'
-                        } disabled:bg-stone-800 disabled:text-stone-500`}
-                      >
-                        ประกอบพิธีจุติรอบที่ {nextRule.round}
-                      </button>
-                    </div>
+                    {(() => {
+                      const hasPassedQuiz = quizResult.passed || Boolean(self.rebirthQuizPassed);
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                          <div className="text-xs text-rose-300">
+                            {!check.ok
+                              ? check.reason
+                              : !hasPassedQuiz
+                                ? 'กรุณาทำบททดสอบห้องปริศนาให้ผ่านก่อนทำพิธี'
+                                : `พร้อมประกอบพิธีจุติรอบที่ ${check.nextRound} (หักค่าธรรมเนียม ${check.fee.toLocaleString()} G)`}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!check.ok || !hasPassedQuiz || !onCharacterRebirth}
+                            onClick={() => {
+                              if (!onCharacterRebirth) return;
+                              onCharacterRebirth(rebirthMode, hasPassedQuiz);
+                              setQuizSeed((s) => s + 2);
+                              setQuizAnswers({});
+                              setShadowAnswers({});
+                              setQuizResult({ submitted: false, score: 0, passed: false });
+                            }}
+                            className={`px-5 py-2.5 rounded-md font-bold text-xs cursor-pointer shrink-0 ${
+                              nextRule.auraColor === 'red'
+                                ? 'bg-red-500 hover:bg-red-400 text-white'
+                                : 'bg-sky-400 hover:bg-sky-300 text-stone-950'
+                            } disabled:bg-stone-800 disabled:text-stone-500`}
+                          >
+                            ประกอบพิธีจุติรอบที่ {nextRule.round}
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
                 ) : (
                   <div className="p-4 rounded-md bg-red-950/35 border border-red-500/70 text-center space-y-1">
@@ -2128,6 +2265,79 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
           {/* 7. EXCHANGE */}
           {tab === 'exchange' && (
             <div className="space-y-3">
+              {npcContext?.exchangeGroup === 'parvel' && npcContext.npcId && onNpcAction && (
+                <div className="p-3.5 rounded-md bg-amber-950/25 border border-amber-500/50 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-xs font-bold text-amber-200">
+                      ระบบอาจารย์-ศิษย์ พาเวลล์ (ค่าชื่อเสียงปัจจุบัน:{' '}
+                      <span className="font-mono-num text-emerald-300">{self.mentorFame ?? 0} แต้ม</span>)
+                    </div>
+                    <div className="text-[11px] text-stone-300">
+                      จับปาร์ตี้ 2 คนกับคาเดท Lv.1–21 เพื่อสะสมค่าชื่อเสียง · ใช้ 5 แต้มแลกดีเบียมสีแดง + โพชั่น หรือรับพรฟรี!
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNpcAction(npcContext.npcId!, 'parvel_blessing')}
+                    className="px-4 py-2 rounded-md bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs cursor-pointer shrink-0"
+                  >
+                    {(self.mentorFame ?? 0) >= 5
+                      ? 'แลก 5 ชื่อเสียง → ดีเบียม + โพชั่น + พร'
+                      : 'รับพรอาจารย์-ศิษย์ & ฟื้นพลัง (ฟรี)'}
+                  </button>
+                </div>
+              )}
+
+              {npcContext?.exchangeGroup === 'marvel' && npcContext.npcId && onNpcAction && (() => {
+                const nowMs = Date.now();
+                const marvelRemSec =
+                  self.marvelBuffUntil && self.marvelBuffUntil > nowMs
+                    ? Math.ceil((self.marvelBuffUntil - nowMs) / 1000)
+                    : 0;
+                const prestige = self.mentorPrestige ?? 0;
+                return (
+                  <div className="p-3.5 rounded-md bg-sky-950/25 border border-sky-500/50 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-sky-200">
+                          พรสายบารมี มาเวลล์ (ค่าบารมีปัจจุบัน:{' '}
+                          <span className="font-mono-num text-amber-300">{prestige} แต้ม</span>)
+                        </div>
+                        <div className="text-[11px] text-stone-300">
+                          ผู้เล่น Lv.61+ จับตี้ 2 คนพา Lv.21–60 ฟาร์มรับค่าบารมี หรือใช้เงินบิลล่าแลกบัฟได้ทันที
+                        </div>
+                      </div>
+                      {marvelRemSec > 0 && (
+                        <span className="text-xs font-mono-num font-bold text-emerald-300">
+                          บัฟมาเวลล์ทำงานอยู่: {marvelRemSec}s
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {MARVEL_BLESSINGS.map((m) => {
+                        const usePrestige = prestige >= m.prestigeCost;
+                        const canPay = usePrestige || self.gold >= m.goldFallback;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            disabled={!canPay}
+                            onClick={() => onNpcAction(npcContext.npcId!, 'marvel_buff', m.id)}
+                            className="p-2.5 rounded bg-[#0e1119] border border-sky-500/40 hover:border-sky-300 disabled:opacity-50 text-left cursor-pointer"
+                          >
+                            <div className="text-xs font-bold text-sky-200">{m.name}</div>
+                            <div className="text-[11px] text-stone-300 mt-0.5">{m.effectLabel}</div>
+                            <div className="text-[11px] font-mono-num text-amber-300 mt-1 font-semibold">
+                              {usePrestige ? `ใช้ ${m.prestigeCost} บารมี` : `ใช้ ${m.goldFallback} G`}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="flex flex-wrap gap-1.5">
                 {[
                   { id: 'all', label: 'ทั้งหมด' },

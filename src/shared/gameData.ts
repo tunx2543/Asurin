@@ -9,6 +9,7 @@ import {
   snapClearPos,
   wikiCellToWorld,
 } from './worldBuilder';
+import { resolveStaticNpcGreeting } from './npcScriptsData';
 import type {
   ItemDef,
   JobDef,
@@ -1369,20 +1370,19 @@ function npcTitleForRole(role: NpcDef['role'], rawRole: string): string {
   return 'NPC ประจำแผนที่';
 }
 
-function npcGreetingForRole(role: NpcDef['role'], name: string): string {
-  if (role === 'shop') return `ยินดีต้อนรับสู่ร้านของ ${name}! เลือกซื้อเสบียงหรืออุปกรณ์ได้ที่นี่เลย`;
-  if (role === 'exchange') return `สวัสดีนักผจญภัย! ข้า ${name} รับแลกเปลี่ยนไอเทม ผอบ และของรางวัลพิเศษ`;
-  if (role === 'storage') return `สวัสดีนักผจญภัย! ข้า ${name} ดูแลคลังเก็บของและเงินบิลล่าให้ปลอดภัย`;
-  if (role === 'teleporter') return `ข้า ${name} พร้อมส่งเจ้าเดินทางข้ามเขตแดนอสุราได้ทันที!`;
-  if (role === 'jobmaster') return `ข้า ${name} ผู้ฝึกสอนสายอาชีพและดวงจิตแห่งอสุรา`;
-  if (role === 'crafter') return `ข้า ${name} ยินดีช่วยคราฟต์และแปรรูปวัตถุดิบให้เจ้า`;
-  if (role === 'blacksmith') return `นำดีเบียมและอุปกรณ์มาให้ข้า ${name} ช่วยตีบวกเพิ่มพลังได้เลย!`;
-  if (role === 'stylist') return `เชิญเลือกชมและเปลี่ยนชุดแฟชั่นกับ ${name} ได้เลย!`;
-  if (role === 'gacha') return `ลองเสี่ยงโชคลุ้นของแรร์กับ ${name} ได้เลย!`;
-  if (role === 'healer') return `เหนื่อยล้าจากการต่อสู้หรือ? ให้ ${name} ช่วยฟื้นฟู HP/MP ให้เต็มเปี่ยม!`;
-  if (role === 'mayor') return `จัดการกิลด์ ปาร์ตี้ หรือเตรียมตัวลงสมรภูมิได้ที่ ${name}!`;
-  if (role === 'rebirth') return `แท่นพิธีจุติอันศักดิ์สิทธิ์ — เฉพาะผู้กล้า Lv.99 ที่พร้อมถือกำเนิดใหม่`;
-  return `สวัสดีนักผจญภัย ข้าคือ ${name} มีสิ่งใดให้ช่วยหรือรับภารกิจหรือไม่?`;
+function npcGreetingForRole(
+  role: NpcDef['role'],
+  name: string,
+  title = '',
+  wikiImgUrl?: string,
+): string {
+  return resolveStaticNpcGreeting({
+    id: `npc_${name}`,
+    name,
+    title,
+    role,
+    wikiImgUrl,
+  });
 }
 
 function normalizeWikiNpcNameKey(name: string): string {
@@ -1945,17 +1945,19 @@ const populateWikiNpcsForTargetMap = (targetMapId: string, wikiSlug: string) => 
     const pos = placeNpcClear(rawPos.x, rawPos.y, mapDef, placed);
     placed.push({ x: pos.x, y: pos.y });
     idx += 1;
+    const title = npcTitleForRole(role, rawRole);
+    const wikiImgUrl = `/api/asura-dress/npc/${imgFile}`;
     WIKI_MAP_NPCS.push({
       id: `npc_wiki_${targetMapId}_${idx}`,
       name,
-      title: npcTitleForRole(role, rawRole),
+      title,
       mapId: targetMapId,
       x: pos.x,
       y: pos.y,
       role,
-      greeting: npcGreetingForRole(role, name),
+      greeting: npcGreetingForRole(role, name, title, wikiImgUrl),
       color: npcColorForRole(role),
-      wikiImgUrl: `/api/asura-dress/npc/${imgFile}`,
+      wikiImgUrl,
     });
   }
 };

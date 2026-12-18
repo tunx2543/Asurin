@@ -807,6 +807,15 @@ export interface PlayerState {
   mutedUntil?: number;
   activityStats?: PlayerActivityStats;
   activeDuelId?: string | null;
+  autoLootUntil?: number;
+  fortuneLuckUntil?: number;
+  fortuneLuckTier?: 'great' | 'good' | 'steady' | null;
+  marvelBuffUntil?: number;
+  marvelBuffKind?: 'exp_100' | 'drop_20' | 'hp_regen' | null;
+  houseBuffUntil?: number;
+  mentorFame?: number;
+  mentorPrestige?: number;
+  rebirthQuizPassed?: boolean;
 }
 
 export interface PublicPlayer {
@@ -1234,7 +1243,20 @@ export type ClientMessage =
   | {
       type: 'npc_action';
       npcId: string;
-      action: 'buffy_buff' | 'bind_respawn' | 'sell_all_materials' | 'fortune_element' | 'gift_wrap';
+      action:
+        | 'buffy_buff'
+        | 'buffy_autoloot'
+        | 'bind_respawn'
+        | 'sell_all_materials'
+        | 'fortune_element'
+        | 'lulu_horoscope'
+        | 'gordon_lockpick'
+        | 'marvel_buff'
+        | 'parvel_blessing'
+        | 'clergy_cleanse'
+        | 'house_blessing'
+        | 'rebirth_quiz'
+        | 'gift_wrap';
       param?: string;
       message?: string;
     }

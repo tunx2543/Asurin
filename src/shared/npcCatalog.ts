@@ -1,4 +1,12 @@
 import type { JobId, MapId, NpcDef, RaceId } from './types';
+export {
+  resolveNpcScript,
+  resolveStaticNpcGreeting,
+  REBIRTH_SHADOW_QUIZ,
+  getJobNpcTip,
+  type NpcDialogueBranch,
+  type ResolvedNpcDialogue,
+} from './npcScriptsData';
 
 export type NpcFunctionKind =
   | 'buffy'
@@ -42,6 +50,9 @@ export type NpcFunctionKind =
 
 export const GIFT_WRAP_FEE_GOLD = 500;
 export const GIFT_WRAP_BOX_ITEM_ID = 'wiki_31073';
+export const BUFFY_FREE_MAX_LEVEL = 50;
+export const BUFFY_HIGH_LEVEL_FEE_GOLD = 200;
+export const GORDON_LOCKPICK_FEE_GOLD = 350;
 
 export interface NpcWarpRoute {
   mapId: MapId;
@@ -65,6 +76,7 @@ export interface NpcSpecialization {
   exchangeGroup?: 'parvel' | 'marvel' | 'pet' | 'gem' | 'debium' | 'rebirth' | 'gear' | 'all';
   canBindRespawn?: boolean;
   allowGiftWrap?: boolean;
+  allowHouseBlessing?: boolean;
 }
 
 export const SHOP_ALCHEMIST_ITEMS: string[] = [
@@ -466,6 +478,47 @@ export const BUFFY_BLESSINGS: Array<{
     name: 'พรว่องไวโจมตี (ASPD)',
     effectLabel: 'ความเร็วโจมตีและร่ายสกิล +30% (5 นาที)',
     buffProfile: 'aspd',
+  },
+];
+
+export const BUFFY_AUTOLOOT_BLESSING = {
+  id: 'buffy_autoloot',
+  name: 'หนูขี้เกียจเก็บของ (Auto-Loot)',
+  effectLabel: 'เก็บทองและไอเทมดรอปเข้าตัวอัตโนมัติทันที (นาน 5 นาที)',
+  durationMs: 300_000,
+};
+
+export const MARVEL_BLESSINGS: Array<{
+  id: 'exp_100' | 'drop_20' | 'hp_regen';
+  name: string;
+  effectLabel: string;
+  prestigeCost: number;
+  goldFallback: number;
+  durationMs: number;
+}> = [
+  {
+    id: 'exp_100',
+    name: 'บัฟคูณ EXP +100% (มาเวลล์)',
+    effectLabel: 'เพิ่มค่าประสบการณ์จากการล่ามอนสเตอร์ +100% (10 นาที)',
+    prestigeCost: 15,
+    goldFallback: 600,
+    durationMs: 600_000,
+  },
+  {
+    id: 'drop_20',
+    name: 'บัฟเพิ่มอัตราดรอป +20% (มาเวลล์)',
+    effectLabel: 'เพิ่มโอกาสดรอปไอเทมและหินดีเบียม +20% (10 นาที)',
+    prestigeCost: 10,
+    goldFallback: 450,
+    durationMs: 600_000,
+  },
+  {
+    id: 'hp_regen',
+    name: 'บัฟรีเจน HP/MP ต่อเนื่อง (มาเวลล์)',
+    effectLabel: 'ฟื้นฟู HP +35 และ MP +15 ทุกวินาที (10 นาที)',
+    prestigeCost: 8,
+    goldFallback: 350,
+    durationMs: 600_000,
   },
 ];
 
@@ -1025,9 +1078,11 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
     if (name.includes('บ้านต่างมิติ')) {
       return {
         kind: 'mayor_town',
-        badgeLabel: 'โครงการบ้านต่างมิติ · คลัง & กิลด์',
-        serviceSummary: 'บริการพื้นที่ส่วนตัวอย่างคลังฝากของ กิลด์ ปาร์ตี้ และโซนกิจกรรมประจำเมือง',
-        loreNote: 'ผู้จัดการโครงการบ้านต่างมิติประจำหมู่บ้านเซาท์เทิร์นไชร์',
+        badgeLabel: 'โครงการบ้านต่างมิติ · คลัง & พรพักผ่อน',
+        serviceSummary: 'บริการพื้นที่ส่วนตัวอย่างคลังฝากของ กิลด์ ปาร์ตี้ และรับพรบ้านต่างมิติ (+10% EXP & ฟื้นพลัง)',
+        loreNote: 'ผู้จัดการโครงการบ้านต่างมิติประจำหมู่บ้านเซาท์เทิร์นไชร์และบางกระท่อม',
+        allowHouseBlessing: true,
+        canBindRespawn: true,
       };
     }
     return {
