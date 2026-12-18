@@ -79,7 +79,7 @@ export interface SystemsNpcContext {
   name: string;
   badgeLabel: string;
   serviceSummary: string;
-  exchangeGroup?: 'parvel' | 'marvel' | 'pet' | 'gem' | 'debium' | 'rebirth' | 'all';
+  exchangeGroup?: 'parvel' | 'marvel' | 'pet' | 'gem' | 'debium' | 'rebirth' | 'gear' | 'all';
 }
 
 interface SystemsModalProps {
@@ -153,9 +153,11 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
       ? 'pet'
       : npcContext?.exchangeGroup === 'rebirth'
         ? 'mount'
-        : npcContext?.exchangeGroup === 'gem' || npcContext?.exchangeGroup === 'debium'
-          ? 'upgrade'
-          : 'all';
+        : npcContext?.exchangeGroup === 'gear'
+          ? 'gear'
+          : npcContext?.exchangeGroup === 'gem' || npcContext?.exchangeGroup === 'debium'
+            ? 'upgrade'
+            : 'all';
   const [tab, setTab] = useState<SystemsTab>(initialTab);
   const [selectedSlot, setSelectedSlot] = useState<EquipSlot>('weapon');
   const [debiumId, setDebiumId] = useState<string>('stone_upgrade');

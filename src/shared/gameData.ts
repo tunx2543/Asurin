@@ -1228,24 +1228,25 @@ function inferWikiNpcRole(rawRole: string, name: string, imgFile = ''): NpcDef['
   }
   // Rebirth altar
   if (name === 'แท่นพิธีกรรม' && img === 'general_podium.png') return 'rebirth';
-  // Exchange NPCs & exchange coin machines
+  // Storage / Bank NPCs (only actual โตลัส / bank vault, never พ่อค้าเร่ร่อน จอห์น who shares the sprite)
+  if (r.includes('คลัง') || name.includes('ฝากของ') || name === 'โตลัส' || name.includes('โตลัส')) {
+    return 'storage';
+  }
+  // Exchange NPCs & exchange coin machines (do not hijack normal ร้านค้า merchants using asura_asura_merchant.png)
   if (
     r.includes('แลก') ||
     name.includes('แลก') ||
     img === 'general_parvel.png' ||
     img === 'general_marvel.png' ||
-    img === 'asura_asura_merchant.png' ||
-    img === 'windonesis_valley_npc_jek.png'
+    (img === 'asura_asura_merchant.png' && !r.includes('ร้านค้า')) ||
+    img === 'windonesis_valley_npc_jek.png' ||
+    name.includes('เฮอร์ราเคิล')
   ) {
     return 'exchange';
   }
   // Gacha machines & prize card games
   if (r.includes('ตู้หยอดเหรียญ') || img.startsWith('gachapon_') || name.includes('ไพ่จับคู่')) {
     return 'gacha';
-  }
-  // Storage / Bank NPCs (including โตลัส across Asura Online towns)
-  if (r.includes('คลัง') || name.includes('ฝากของ') || img === 'death_valley_john.png' || name === 'โตลัส') {
-    return 'storage';
   }
   // Teleporters / Warps / Ships / Trains / Magic Gates / Dungeon Guides / Caravan Animals
   if (
@@ -1266,7 +1267,7 @@ function inferWikiNpcRole(rawRole: string, name: string, imgFile = ''): NpcDef['
   ) {
     return 'teleporter';
   }
-  // Debium Upgrade / Blacksmith NPCs (upgrade dwarves & equipment craftsmen)
+  // Debium Upgrade / Blacksmith NPCs (upgrade dwarves *รี่, ตีบวก NPCs, and dungeon ช่างทำอุปกรณ์ fieldsmiths)
   if (
     r.includes('ตีบวก') ||
     img.startsWith('southern_shire_dwarf_upgrade_ani') ||
@@ -1276,22 +1277,41 @@ function inferWikiNpcRole(rawRole: string, name: string, imgFile = ''): NpcDef['
   ) {
     return 'blacksmith';
   }
-  // Jobmasters (including guild leaders, association reps & shamans)
+  // Jobmasters (guild leaders, association reps, trainers, shamans & elemental caster masters)
   if (
     r.includes('อาชีพ') ||
     name.includes('เปลี่ยนอาชีพ') ||
     name.includes('หัวหน้าสมาคม') ||
     name.includes('ตัวแทนสมาคม') ||
     name.includes('คนทรง') ||
+    name === 'สัสดี' ||
+    name === 'แคสก้า' ||
+    name === 'บริทนี่' ||
+    name === 'อลัน' ||
+    name === 'เฮียโจ' ||
+    name === 'ลูกเป็ด' ||
+    name === 'นัยน์ตาเหยี่ยว' ||
+    name === 'มีดสั้นปลิดวิญญาณ' ||
+    name === 'แซลลี่' ||
+    name === 'แฮร์รี่' ||
+    name.startsWith('ฟรอสต์') ||
+    name.startsWith('เบิร์น') ||
+    name.startsWith('ราซอร์') ||
     img === 'training_ground_npc_room4_11.png'
   ) {
     return 'jobmaster';
   }
-  // Crafters
-  if (r.includes('สร้าง') || r.includes('คราฟต์') || name.includes('ช่างตัดเย็บ')) {
+  // Crafters & Profession Masters
+  if (
+    r.includes('สร้าง') ||
+    r.includes('คราฟต์') ||
+    name.includes('ช่างตัดเย็บ') ||
+    img.includes('professional_npc_pro_tailor') ||
+    img.includes('professional_npc_pro_chef')
+  ) {
     return 'crafter';
   }
-  // Shops (including น้องตั๊ก pet shop even when rawRole is omitted)
+  // Shops (merchants, pet shops, seafood sellers, field equipment dealers)
   if (
     r.includes('ร้านค้า') ||
     r.includes('พ่อค้า') ||
@@ -1299,7 +1319,9 @@ function inferWikiNpcRole(rawRole: string, name: string, imgFile = ''): NpcDef['
     name.includes('คนจ่ายยา') ||
     name.includes('แม่ค้า') ||
     name.includes('น้องตั๊ก') ||
-    img === 'general_pet_npc.png'
+    name.includes('ขายปู') ||
+    img === 'general_pet_npc.png' ||
+    img.includes('crap_seller')
   ) {
     return 'shop';
   }
@@ -1307,8 +1329,12 @@ function inferWikiNpcRole(rawRole: string, name: string, imgFile = ''): NpcDef['
   if (img === 'guild_war_guard.png' || img === 'guild_war_guild_flag.png' || img === 'training_ground_npc_room5_11.png') {
     return 'mayor';
   }
-  // Healers & Buff NPCs (Buffy human/asura & village doctors/priests)
-  if (name.includes('บัฟฟี่') || img.includes('buffy') || name.includes('หมอ') || name.includes('นักบวช')) {
+  // Healers & Buff NPCs (Buffy human/asura & village doctors/priests, excluding fortune/witch NPCs)
+  if (
+    name.includes('บัฟฟี่') ||
+    img.includes('buffy') ||
+    ((name.includes('หมอ') || name.includes('นักบวช')) && !name.includes('หมอดู') && !name.includes('แม่หมอ'))
+  ) {
     return 'healer';
   }
   return 'quest';
@@ -1886,8 +1912,11 @@ const populateWikiNpcsForTargetMap = (targetMapId: string, wikiSlug: string) => 
   const seenCoordSprite = new Set<string>();
   let idx = 0;
 
-  for (const [cx, cy, name, rawRole, imgFile] of detail.n) {
-    if (!name || !imgFile || imgFile === 'none.png') continue;
+  for (const [cx, cy, name, rawRole, rawImgFile] of detail.n) {
+    if (!name) continue;
+    const isWarpWithoutSprite = rawRole.includes('วาร์ป') && (!rawImgFile || rawImgFile === 'none.png');
+    const imgFile = isWarpWithoutSprite ? 'gate_gate_01.png' : rawImgFile;
+    if (!imgFile || imgFile === 'none.png') continue;
     if (
       !rawRole &&
       (name.startsWith('ป้าย') ||

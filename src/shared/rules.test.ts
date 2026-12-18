@@ -1625,6 +1625,61 @@ test('per-NPC specialization resolves authentic Asura Online functions, valid sh
   for (const rec of ACADEMY_TRAINING_RECOMMENDATIONS) {
     assert.ok(MAPS[rec.mapId], `Invalid academy recommendation mapId: ${rec.mapId}`);
   }
+
+  // Regression checks for previously misclassified Wiki NPCs
+  const johnMerchant = NPCS.find((n) => n.mapId === 'death_valley_field04' && n.name === 'พ่อค้าเร่ร่อน จอห์น');
+  assert.ok(johnMerchant);
+  assert.equal(johnMerchant.role, 'shop');
+  assert.equal(resolveNpcProfile(johnMerchant).kind, 'shop_general');
+
+  const desertMerchant = NPCS.find((n) => n.mapId === 'asura_desert_town' && n.name === 'พ่อค้า');
+  assert.ok(desertMerchant);
+  assert.equal(desertMerchant.role, 'shop');
+  assert.equal(resolveNpcProfile(desertMerchant).kind, 'shop_general');
+
+  const nanaTailor = NPCS.find((n) => n.mapId === 'southern_fort_market' && n.name === 'นานา');
+  assert.ok(nanaTailor);
+  assert.equal(nanaTailor.role, 'crafter');
+  assert.equal(resolveNpcProfile(nanaTailor).focusProfId, 9040);
+
+  const chefHousekeeper = NPCS.find((n) => n.mapId === 'southern_fort_town_hall' && n.name === 'แม่บ้าน');
+  assert.ok(chefHousekeeper);
+  assert.equal(chefHousekeeper.role, 'crafter');
+  assert.equal(resolveNpcProfile(chefHousekeeper).focusProfId, 9020);
+
+  const duckRanger = NPCS.find((n) => n.mapId === 'red_cliff_town' && n.name === 'ลูกเป็ด');
+  assert.ok(duckRanger);
+  assert.equal(duckRanger.role, 'jobmaster');
+
+  const sallyCaster = NPCS.find((n) => n.mapId === 'red_cliff_town' && n.name === 'แซลลี่');
+  assert.ok(sallyCaster);
+  assert.equal(sallyCaster.role, 'jobmaster');
+
+  const frostMaster = NPCS.find((n) => n.mapId === 'southern_fort_field03' && n.name.startsWith('ฟรอสต์'));
+  assert.ok(frostMaster);
+  assert.equal(frostMaster.role, 'jobmaster');
+
+  const crabSeller = NPCS.find((n) => n.mapId === 'red_cliff_town' && n.name === 'คนขายปู');
+  assert.ok(crabSeller);
+  assert.equal(crabSeller.role, 'shop');
+  assert.equal(resolveNpcProfile(crabSeller).kind, 'shop_sea');
+
+  const lalaFruit = NPCS.find((n) => n.mapId === 'southern_fort_market' && n.name.includes('ลาล่า'));
+  assert.ok(lalaFruit);
+  assert.equal(resolveNpcProfile(lalaFruit).kind, 'shop_fruit');
+
+  const orbMountBooth = NPCS.find((n) => n.mapId === 'thaitania_wat' && n.name === 'ตู้แลกสัตว์ขี่ด้วยลูกแก้ว');
+  assert.ok(orbMountBooth);
+  assert.notEqual(resolveNpcProfile(orbMountBooth).exchangeGroup, 'rebirth');
+
+  const nangNoppamas = NPCS.find((n) => n.mapId === 'southern_shire_town' && n.name === 'นางนพมาศ');
+  assert.ok(nangNoppamas);
+  assert.notEqual(resolveNpcProfile(nangNoppamas).kind, 'quest_academy');
+
+  const dungeonGearSmith = NPCS.find((n) => n.mapId === 'ice_cave_field02' && n.name === 'ช่างทำอุปกรณ์');
+  assert.ok(dungeonGearSmith);
+  assert.equal(dungeonGearSmith.role, 'blacksmith');
+  assert.equal(resolveNpcProfile(dungeonGearSmith).kind, 'blacksmith_upgrade');
 });
 
 test('Asura Soul Shop catalog resolves every offer item, sprite, and category', () => {

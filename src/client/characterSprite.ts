@@ -1,5 +1,4 @@
 import { getFashionItem } from '../shared/fashionData';
-import { JOBS } from '../shared/gameData';
 import { getItemDef, getWeaponVisualKind } from '../shared/rules';
 import type {
   BuffProfileId,
@@ -8,7 +7,6 @@ import type {
   JobId,
   RaceId,
   SkillVfxStyle,
-  WeaponVisualKind,
 } from '../shared/types';
 import {
   ASURA_FX_TICK_MS,
@@ -18,7 +16,7 @@ import {
   parseAuraEffectName,
 } from './asuraAuraEngine';
 import { buildCharacterRenderPlan, type DrawLayerItem } from './asuraDressEngine';
-import { getHeldWeaponSprite, getShadowSpriteImage, type HeldWeaponSprite } from './itemSpriteCache';
+import { getShadowSpriteImage } from './itemSpriteCache';
 import {
   getMountGifImage,
   getMountScaleForWorld,
@@ -322,125 +320,21 @@ function drawBuffAuraFront(
   ctx.restore();
 }
 
-function easeOutCubic(t: number): number {
-  const clamped = Math.max(0, Math.min(1, t));
-  return 1 - (1 - clamped) ** 3;
-}
-
-function drawHeldWeaponSprite(
-  ctx: CanvasRenderingContext2D,
-  sprite: HeldWeaponSprite,
-  kind: WeaponVisualKind,
-  debiumAura: string | null,
-  debiumBlade: string | null,
-  handColor: string | null | undefined,
-  behindBody: boolean,
-  wPlus: number,
-  swingProgress: number,
-  animAngle: number,
-  nowPerf: number,
-) {
-  const glowColor =
-    debiumAura ??
-    (wPlus >= 14
-      ? 'rgba(244,63,94,0.82)'
-      : wPlus >= 10
-        ? 'rgba(168,85,247,0.75)'
-        : wPlus >= 6
-          ? 'rgba(249,115,22,0.68)'
-          : wPlus >= 4
-            ? 'rgba(251,191,36,0.58)'
-            : wPlus >= 1
-              ? 'rgba(56,189,248,0.52)'
-              : null);
-
-  ctx.save();
-  if (sprite.isOrb) {
-    const floatY = -3 + Math.sin(nowPerf * 0.0065) * 2.0;
-    ctx.translate(0, floatY);
-  } else {
-    ctx.rotate(animAngle);
-    // Keep asymmetric weapons upright when facing left
-    if (Math.cos(animAngle) < 0) {
-      ctx.scale(1, -1);
-    }
-    ctx.rotate(-sprite.naturalTipAngle);
-  }
-
-  ctx.imageSmoothingEnabled = false;
-  if (glowColor) {
-    ctx.shadowColor = glowColor;
-    ctx.shadowBlur = wPlus >= 10 ? 9 : 5;
-  }
-
-  const s = sprite.scale;
-  ctx.drawImage(
-    sprite.canvas,
-    -sprite.gripX * s,
-    -sprite.gripY * s,
-    sprite.width * s,
-    sprite.height * s,
-  );
-  ctx.shadowBlur = 0;
-
-  // Draw crisp closed-fist / finger clasp right over (0, 0) grip so the hilt sits inside the hand
-  if (!sprite.isOrb && !behindBody && kind !== 'knuckle' && handColor) {
-    ctx.save();
-    // Undo sprite naturalTipAngle rotation so fingers align cleanly perpendicular to animAngle shaft
-    ctx.rotate(sprite.naturalTipAngle);
-    ctx.fillStyle = 'rgba(24, 18, 22, 0.72)';
-    ctx.fillRect(-1.4, -1.6, 2.8, 3.2);
-    ctx.fillStyle = handColor;
-    ctx.fillRect(-1.0, -1.2, 2.0, 2.4);
-    ctx.restore();
-  }
-
-  // Muzzle flash or bow draw gleam synced to real sprite tip
-  if (kind === 'gun' && swingProgress < 0.30) {
-    const flashT = 1 - swingProgress / 0.30;
-    const tipX = Math.cos(sprite.naturalTipAngle) * sprite.reachPx;
-    const tipY = Math.sin(sprite.naturalTipAngle) * sprite.reachPx;
-    ctx.fillStyle = `rgba(254, 240, 138, ${flashT * 0.92})`;
-    ctx.beginPath();
-    ctx.arc(tipX, tipY, 2 + flashT * 3.5, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (kind === 'bow' && swingProgress < 0.45) {
-    const drawT = Math.sin((swingProgress / 0.45) * Math.PI);
-    const tipX = Math.cos(sprite.naturalTipAngle) * (sprite.reachPx + 3);
-    const tipY = Math.sin(sprite.naturalTipAngle) * (sprite.reachPx + 3);
-    ctx.strokeStyle = debiumBlade ?? '#fef08a';
-    ctx.lineWidth = 1.6;
-    ctx.globalAlpha *= 0.85 * drawT;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(tipX, tipY);
-    ctx.stroke();
-  }
-
-  // +7..+16 / Debium color sparks along weapon blade/head
-  if (wPlus >= 7 || debiumAura?.includes('hsl')) {
-    const reach = Math.max(8, sprite.reachPx);
-    const t = ((nowPerf * 0.025) % reach) / reach;
-    const tx = Math.cos(sprite.naturalTipAngle);
-    const ty = Math.sin(sprite.naturalTipAngle);
-    const px = -ty;
-    const py = tx;
-    ctx.fillStyle = debiumBlade ?? '#fde047';
-    ctx.beginPath();
-    ctx.arc(tx * reach * t + px * 2.2, ty * reach * t + py * 2.2, 1.35, 0, Math.PI * 2);
-    ctx.arc(tx * reach * (1 - t * 0.65) - px * 2, ty * reach * (1 - t * 0.65) - py * 2, 1.15, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  ctx.restore();
-}
-
 export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterSpriteParams) {
-  const job = JOBS[p.classId] ?? JOBS.cadet;
   const scale = p.scale ?? 1;
   const isMoving = Boolean(p.isMoving);
+  const isDead = p.hp !== undefined && p.hp <= 0;
   const swingElapsed = p.nowEpoch - (p.lastSwingAt ?? 0);
-  const inCombat = Boolean(p.inCombat) || (swingElapsed >= 0 && swingElapsed < 2200);
+  const weaponKind = getWeaponVisualKind(p.weaponItemId, p.classId);
+  const swingDuration =
+    weaponKind === 'dagger' || weaponKind === 'knuckle'
+      ? 275
+      : weaponKind === 'bow' || weaponKind === 'gun'
+        ? 300
+        : weaponKind === 'greatsword' || weaponKind === 'axe' || weaponKind === 'spear'
+          ? 360
+          : 320;
+  const inCombat = !isDead && (Boolean(p.inCombat) || (swingElapsed >= 0 && swingElapsed < 1100));
 
   const mount = getFashionItem('mount', p.fashion.mountId);
   const aura = getFashionItem('aura', p.fashion.auraId);
@@ -461,6 +355,8 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     dirY: p.dirY,
     isMoving,
     inCombat,
+    attackElapsedMs: !isDead && swingElapsed >= 0 && swingElapsed < swingDuration ? swingElapsed : undefined,
+    attackDurationMs: swingDuration,
     nowPerf: p.nowPerf,
   });
 
@@ -482,7 +378,6 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     spriteScale = getMountScaleForWorld(mountFrame.mountHeight, p.maxMountHeight ?? 132);
   }
 
-  const isDead = p.hp !== undefined && p.hp <= 0;
   const hurtElapsed = p.nowEpoch - (p.lastHurtAt ?? 0);
   const isHurtFlash = !isDead && hurtElapsed >= 0 && hurtElapsed < 200;
   const castElapsed = p.nowEpoch - (p.lastCastAt ?? 0);
@@ -644,190 +539,37 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     }
   }
 
-  // 3. Prepare Real Held Weapon Sprite + Balanced Swing Timing
+  // 3. Draw Full Asura Sprite Stack with Native Normal Attack Motion (no external hand weapon)
   const isStealthed = Boolean(p.buffActive && p.buffProfile === 'stealth');
-  const weaponDef = p.weaponItemId ? getItemDef(p.weaponItemId) : undefined;
-  const weaponKind = getWeaponVisualKind(p.weaponItemId, p.classId);
-  const hideHeldWeapon = p.classId === 'centurion';
-  const weaponSprite = p.weaponItemId && !hideHeldWeapon
-    ? getHeldWeaponSprite(p.weaponItemId, weaponDef?.wikiId, weaponKind)
-    : null;
-  const wPlus = p.weaponPlus ?? 0;
-
-  const swingDuration =
-    weaponKind === 'dagger' || weaponKind === 'knuckle'
-      ? 275
-      : weaponKind === 'bow' || weaponKind === 'gun'
-        ? 300
-        : weaponKind === 'greatsword' || weaponKind === 'axe' || weaponKind === 'spear'
-          ? 380
-          : 330;
-  const swingProgress = swingElapsed >= 0 ? Math.min(1, swingElapsed / swingDuration) : 1;
-
+  const swingProgress = !isDead && swingElapsed >= 0 && swingElapsed < swingDuration
+    ? swingElapsed / swingDuration
+    : 1;
   const dLen = Math.hypot(p.dirX, p.dirY);
   const nx = dLen >= 0.05 ? p.dirX / dLen : 0;
   const ny = dLen >= 0.05 ? p.dirY / dLen : 1;
-  const facingAngle = Math.atan2(ny, nx);
-  const swingSign = nx < -0.15 ? -1 : 1;
 
-  let debiumAura: string | null = null;
-  let debiumBlade: string | null = null;
-  if (p.weaponColor === 'rainbow') {
-    const hue = (p.nowPerf * 0.16) % 360;
-    debiumAura = `hsla(${hue}, 92%, 58%, 0.78)`;
-    debiumBlade = `hsl(${hue}, 95%, 82%)`;
-  } else if (p.weaponColor === 'red') {
-    debiumAura = 'rgba(239, 68, 68, 0.78)';
-    debiumBlade = '#fca5a5';
-  } else if (p.weaponColor === 'purple') {
-    debiumAura = 'rgba(168, 85, 247, 0.78)';
-    debiumBlade = '#e9d5ff';
-  } else if (p.weaponColor === 'blue') {
-    debiumAura = 'rgba(56, 189, 248, 0.78)';
-    debiumBlade = '#bae6fd';
-  } else if (p.weaponColor === 'green') {
-    debiumAura = 'rgba(34, 197, 94, 0.78)';
-    debiumBlade = '#bbf7d0';
-  } else if (p.weaponColor === 'yellow') {
-    debiumAura = 'rgba(234, 179, 8, 0.78)';
-    debiumBlade = '#fef08a';
-  } else if (p.weaponColor === 'orange') {
-    debiumAura = 'rgba(249, 115, 22, 0.78)';
-    debiumBlade = '#fed7aa';
-  }
-
-  // Natural rest angle extending cleanly outward from the weapon hand (never crossing torso/face)
-  const wSide = plan?.weaponSide ?? (Math.abs(nx) > 0.28 ? (nx > 0 ? 'east' : 'west') : ny < -0.35 ? 'back' : 'front');
-  let restAngle: number;
-  if (weaponKind === 'bow' || weaponKind === 'gun') {
-    if (wSide === 'west') {
-      restAngle = nx < -0.1 ? Math.atan2(ny * 0.45, nx) : Math.PI - 0.22;
-    } else if (wSide === 'east') {
-      restAngle = nx > 0.1 ? Math.atan2(ny * 0.45, nx) : 0.22;
-    } else if (wSide === 'back') {
-      restAngle = -Math.PI * 0.34;
-    } else {
-      restAngle = Math.PI * 0.22;
-    }
-  } else if (weaponKind === 'staff' || weaponKind === 'mace' || weaponKind === 'spear') {
-    if (wSide === 'west') {
-      restAngle = -Math.PI * 0.66 - ny * 0.14;
-    } else if (wSide === 'east') {
-      restAngle = -Math.PI * 0.34 + ny * 0.14;
-    } else if (wSide === 'back') {
-      restAngle = -Math.PI * 0.36;
-    } else {
-      restAngle = -Math.PI * 0.34;
-    }
-  } else if (weaponKind === 'orb') {
-    restAngle = 0;
-  } else {
-    // Sword, Greatsword, Axe, Dagger, Knuckle, Whip
-    if (wSide === 'west') {
-      restAngle = Math.PI - 0.42 - ny * 0.20;
-    } else if (wSide === 'east') {
-      restAngle = 0.42 + ny * 0.20;
-    } else if (wSide === 'back') {
-      restAngle = -0.68;
-    } else {
-      restAngle = 0.52;
-    }
-  }
-
-  const walkBobAngle = isMoving && swingProgress >= 1 ? Math.sin(p.nowPerf * 0.011) * 0.11 : 0;
-  let animAngle = restAngle + walkBobAngle;
-  let lungeOffset = 0;
-
+  let strikeOffsetX = 0;
+  let strikeOffsetY = 0;
+  let bodyTilt = 0;
   if (swingProgress < 1) {
-    if (weaponKind === 'spear') {
-      if (swingProgress < 0.22) {
-        const t = easeOutCubic(swingProgress / 0.22);
-        lungeOffset = -4.5 * t;
-      } else if (swingProgress < 0.62) {
-        const t = easeOutCubic((swingProgress - 0.22) / 0.40);
-        lungeOffset = -4.5 + t * 17.5;
-      } else {
-        const t = easeOutCubic((swingProgress - 0.62) / 0.38);
-        lungeOffset = 13 * (1 - t);
-      }
-      const blend = swingProgress > 0.72 ? easeOutCubic((swingProgress - 0.72) / 0.28) : 0;
-      animAngle = facingAngle + (restAngle - facingAngle) * blend;
-    } else if (weaponKind === 'dagger' || weaponKind === 'knuckle') {
-      const wave = Math.sin(swingProgress * Math.PI * 2);
-      lungeOffset = Math.sin(swingProgress * Math.PI) * 8.5;
-      const strikeAngle = facingAngle + swingSign * wave * 0.82;
-      const blend = swingProgress > 0.76 ? easeOutCubic((swingProgress - 0.76) / 0.24) : 0;
-      animAngle = strikeAngle + (restAngle - strikeAngle) * blend;
-    } else if (weaponKind === 'bow') {
-      lungeOffset = swingProgress < 0.42 ? -2.2 * easeOutCubic(swingProgress / 0.42) : 2.2 * (1 - (swingProgress - 0.42) / 0.58);
-      const blend = swingProgress > 0.74 ? easeOutCubic((swingProgress - 0.74) / 0.26) : 0;
-      animAngle = facingAngle + (restAngle - facingAngle) * blend;
-    } else if (weaponKind === 'gun') {
-      const recoil = swingProgress < 0.28 ? 1 - swingProgress / 0.28 : 0;
-      lungeOffset = -4.2 * recoil;
-      const aimAngle = facingAngle - swingSign * 0.16 * recoil;
-      const blend = swingProgress > 0.70 ? easeOutCubic((swingProgress - 0.70) / 0.30) : 0;
-      animAngle = aimAngle + (restAngle - aimAngle) * blend;
-    } else if (weaponKind === 'staff' || weaponKind === 'orb') {
-      const raise = Math.sin(swingProgress * Math.PI);
-      lungeOffset = raise * 4.5;
-      const castAngle = facingAngle - swingSign * (0.48 - raise * 0.45);
-      const blend = swingProgress > 0.74 ? easeOutCubic((swingProgress - 0.74) / 0.26) : 0;
-      animAngle = castAngle + (restAngle - castAngle) * blend;
-    } else {
-      // Sword, Greatsword, Axe, Mace, Whip: crisp 20% windup -> 36% cleave -> 44% follow-through back to rest
-      let slashOffset: number;
-      if (swingProgress < 0.20) {
-        slashOffset = -swingSign * 1.15 * easeOutCubic(swingProgress / 0.20);
-      } else if (swingProgress < 0.58) {
-        const t = easeOutCubic((swingProgress - 0.20) / 0.38);
-        slashOffset = swingSign * (-1.15 + t * 2.35);
-      } else {
-        const t = easeOutCubic((swingProgress - 0.58) / 0.42);
-        const endAngle = facingAngle + swingSign * 1.20;
-        animAngle = endAngle + (restAngle - endAngle) * t;
-        slashOffset = 0;
-      }
-      if (swingProgress < 0.58) {
-        animAngle = facingAngle + slashOffset;
-      }
-      lungeOffset = Math.sin(swingProgress * Math.PI) * 5;
-    }
+    const isRangedRecoil = weaponKind === 'bow' || weaponKind === 'gun';
+    const impulse =
+      swingProgress < 0.16
+        ? -(swingProgress / 0.16) * 1.4
+        : swingProgress < 0.52
+          ? Math.sin(((swingProgress - 0.16) / 0.36) * Math.PI) * (isRangedRecoil ? -2.2 : 4.8)
+          : (1 - (swingProgress - 0.52) / 0.48) * (isRangedRecoil ? -0.6 : 1.2);
+    const moveScale = plan?.mounted ? 0.55 : 1;
+    strikeOffsetX = nx * impulse * moveScale;
+    strikeOffsetY = ny * impulse * moveScale * 0.55;
+    const bodyTiltMax = plan?.mounted ? 0.018 : 0.036;
+    bodyTilt = (nx < -0.15 ? -1 : 1) * Math.sin(swingProgress * Math.PI) * bodyTiltMax;
   }
-
-  // 4. Draw Full Asura Sprite Stack + Depth-Interleaved Real Weapon Sprite
-  const drawWeaponInLocalPlan = (hx: number, hy: number) => {
-    if (!weaponSprite) return;
-    const lx = hx + (nx * lungeOffset) / spriteScale;
-    const ly = hy + (ny * lungeOffset) / spriteScale;
-    ctx.save();
-    if (isStealthed) ctx.globalAlpha = 0.65;
-    ctx.translate(lx, ly);
-    drawHeldWeaponSprite(
-      ctx,
-      weaponSprite,
-      weaponKind,
-      debiumAura,
-      debiumBlade,
-      plan?.weaponHandColor,
-      Boolean(plan?.weaponBehindBody),
-      wPlus,
-      swingProgress,
-      animAngle,
-      p.nowPerf,
-    );
-    ctx.restore();
-  };
 
   if (plan && plan.draws.length > 0) {
-    const bodyTiltMax = plan.mounted ? 0.022 : 0.048;
-    const tiltDur = Math.min(240, swingDuration * 0.72);
-    const hasTilt = swingElapsed >= 0 && swingElapsed < tiltDur;
-    const bodyTilt = hasTilt ? (nx < -0.15 ? -1 : 1) * Math.sin((swingElapsed / tiltDur) * Math.PI) * bodyTiltMax : 0;
-
     ctx.save();
     if (isStealthed) ctx.globalAlpha = 0.56;
-    ctx.translate(0, groundY);
+    ctx.translate(strikeOffsetX, groundY + strikeOffsetY);
     if (spriteScale !== 1) ctx.scale(spriteScale, spriteScale);
     ctx.imageSmoothingEnabled = false;
     if (isHurtFlash) {
@@ -835,22 +577,8 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     }
     if (bodyTilt !== 0) ctx.rotate(bodyTilt);
 
-    const [hx, hy] = plan.weaponAnchor;
-    let weaponDrawn = false;
-
     for (const layer of plan.draws) {
-      if (!weaponDrawn && plan.weaponBehindBody && layer.kind !== 'ride') {
-        drawWeaponInLocalPlan(hx, hy);
-        weaponDrawn = true;
-      }
-      if (!weaponDrawn && !plan.weaponBehindBody && layer.kind === 'ride_over') {
-        drawWeaponInLocalPlan(hx, hy);
-        weaponDrawn = true;
-      }
       blitLayer(ctx, layer, 0, 0);
-    }
-    if (!weaponDrawn) {
-      drawWeaponInLocalPlan(hx, hy);
     }
     // Equipped armor shoulder/crest accent when wearing armor
     if (p.armorItemId && !isDead) {
@@ -870,20 +598,10 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     const drawW = Math.min(96, drawH * aspect);
     ctx.save();
     if (isStealthed) ctx.globalAlpha = 0.56;
-    ctx.translate(0, groundY);
+    ctx.translate(strikeOffsetX, groundY + strikeOffsetY);
     if (p.dirX < 0) ctx.scale(-1, 1);
     ctx.drawImage(fallbackMountGif, -drawW / 2, -drawH + 4, drawW, drawH);
     ctx.restore();
-
-    if (weaponSprite) {
-      const wx = (nx >= 0 ? 8 : -8) + nx * lungeOffset;
-      const wy = groundY - 14 + ny * lungeOffset;
-      ctx.save();
-      if (isStealthed) ctx.globalAlpha = 0.65;
-      ctx.translate(wx, wy);
-      drawHeldWeaponSprite(ctx, weaponSprite, weaponKind, debiumAura, debiumBlade, null, false, wPlus, swingProgress, animAngle, p.nowPerf);
-      ctx.restore();
-    }
   }
 
   // Foreground Asura Aura Effect

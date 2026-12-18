@@ -4880,10 +4880,12 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
     case 'heal_fountain': {
       const nearHealer = NPCS.some(
-        (n) =>
-          n.mapId === player.mapId &&
-          (n.role === 'healer' || resolveNpcProfile(n).kind === 'quest_monk') &&
-          Math.hypot(n.x - player.x, n.y - player.y) <= 240,
+        (n) => {
+          if (n.mapId !== player.mapId || Math.hypot(n.x - player.x, n.y - player.y) > 240) return false;
+          if (n.role === 'healer') return true;
+          const k = resolveNpcProfile(n).kind;
+          return k === 'quest_monk' || k === 'quest_clergy';
+        },
       );
       if (!MAPS[player.mapId]?.isSafeZone && !nearHealer) return;
       refreshPlayerVitals(player);

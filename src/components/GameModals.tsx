@@ -1118,10 +1118,20 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   </div>
                 )}
 
-                {activeNpcSpec.kind === 'quest_monk' && (
+                {(activeNpcSpec.kind === 'quest_monk' || activeNpcSpec.kind === 'quest_clergy') && (
                   <div className="p-3.5 rounded-md bg-[#0e1119] border border-amber-500/40 flex flex-wrap items-center justify-between gap-3">
                     <div className="text-xs text-stone-200">
-                      รับพรจากหลวงตาเพื่อฟื้นพลัง HP/MP และตั้งค่า <strong className="text-amber-300">{currentMap?.name}</strong> เป็นจุดเกิด
+                      {activeNpcSpec.kind === 'quest_clergy' ? (
+                        <>
+                          รับพรจากคณะนักบวชเพื่อฟื้นพลัง HP/MP เต็ม 100% และตั้งค่า{' '}
+                          <strong className="text-amber-300">{currentMap?.name}</strong> เป็นจุดเกิด
+                        </>
+                      ) : (
+                        <>
+                          รับพรจากหลวงตาเพื่อฟื้นพลัง HP/MP และตั้งค่า{' '}
+                          <strong className="text-amber-300">{currentMap?.name}</strong> เป็นจุดเกิด
+                        </>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -1265,11 +1275,17 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     ? 'อาวุธประจำอาชีพ & ดีเบียม'
                     : activeNpcSpec.kind === 'shop_alchemist'
                       ? 'โพชั่น & ประกันชีวิต'
-                      : activeNpcSpec.kind === 'shop_pet'
-                        ? 'ผงตะโก้ & ขนมคู่หู'
-                        : activeNpcSpec.kind === 'shop_junk'
-                          ? 'กล่องสมบัติ & เสบียง'
-                          : 'สินค้าเฉพาะร้านนี้',
+                      : activeNpcSpec.kind === 'shop_general'
+                        ? 'เสบียง คาถา & อุปกรณ์พื้นฐาน'
+                        : activeNpcSpec.kind === 'shop_fruit'
+                          ? 'ผลไม้สด & เบเกอรี่'
+                          : activeNpcSpec.kind === 'shop_sea'
+                            ? 'อาหารทะเล & เสบียงท่าเรือ'
+                            : activeNpcSpec.kind === 'shop_pet'
+                              ? 'ผงตะโก้ & ขนมคู่หู'
+                              : activeNpcSpec.kind === 'shop_junk'
+                                ? 'กล่องสมบัติ & เสบียง'
+                                : 'สินค้าเฉพาะร้านนี้',
                 )}
               </div>
             )}

@@ -4,6 +4,7 @@ export type NpcFunctionKind =
   | 'buffy'
   | 'healer_clinic'
   | 'shop_alchemist'
+  | 'shop_general'
   | 'shop_weapon'
   | 'shop_wand'
   | 'shop_armor'
@@ -12,6 +13,7 @@ export type NpcFunctionKind =
   | 'shop_junk'
   | 'shop_goblin'
   | 'shop_sea'
+  | 'shop_fruit'
   | 'storage_tollus'
   | 'storage_vault'
   | 'blacksmith_upgrade'
@@ -24,6 +26,7 @@ export type NpcFunctionKind =
   | 'quest_commander'
   | 'quest_fortune'
   | 'quest_monk'
+  | 'quest_clergy'
   | 'quest_gordon'
   | 'quest_local'
   | 'exchange_parvel'
@@ -59,7 +62,7 @@ export interface NpcSpecialization {
   recommendedRace?: RaceId;
   focusJobs?: JobId[];
   focusProfId?: number;
-  exchangeGroup?: 'parvel' | 'marvel' | 'pet' | 'gem' | 'debium' | 'rebirth' | 'all';
+  exchangeGroup?: 'parvel' | 'marvel' | 'pet' | 'gem' | 'debium' | 'rebirth' | 'gear' | 'all';
   canBindRespawn?: boolean;
   allowGiftWrap?: boolean;
 }
@@ -492,7 +495,7 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
 
   // 2. Storage: โตลัส (คลัง + ร้านคู่มือ/อุปกรณ์การงาน) vs คลังกลาง
   if (npc.role === 'storage') {
-    if (name.includes('โตลัส') || img === 'death_valley_john.png') {
+    if (name.includes('โตลัส')) {
       return {
         kind: 'storage_tollus',
         badgeLabel: 'โตลัส · คลัง & เสบียงการงาน',
@@ -594,6 +597,7 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
       name.includes('ช่างเหล็ก') ||
       name.includes('ช่างตีเหล็ก') ||
       name.includes('ขายอุปกรณ์') ||
+      name === 'ช่างทำอุปกรณ์' ||
       name === 'มอร์แกน' ||
       img === 'southern_fort_godo.png' ||
       img === 'red_cliff_morgan_weapon_seller.png' ||
@@ -602,14 +606,37 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
     ) {
       return {
         kind: 'shop_weapon',
-        badgeLabel: 'ร้านอาวุธ 22 อาชีพ',
+        badgeLabel: name === 'ช่างทำอุปกรณ์' ? 'ช่างซ่อม & อุปกรณ์ภาคสนาม' : 'ร้านอาวุธ 22 อาชีพ',
         serviceSummary: 'จำหน่ายอาวุธมาตรฐานครบทุกสายอาชีพ (ดาบ, สนับ, มีด, คทา, ธนู, ปืน, กระบอง, หอก) และหินดีเบียมสีแดง',
-        loreNote: 'ช่างเหล็กท้องถิ่นผู้หลอมศาสตราสำหรับผู้เล่นทุกคลาส',
+        loreNote:
+          name === 'ช่างทำอุปกรณ์'
+            ? 'ช่างอุปกรณ์ประจำทางเข้าดันเจี้ยน จำหน่ายอาวุธสำรองและหินดีเบียม'
+            : 'ช่างเหล็กท้องถิ่นผู้หลอมศาสตราสำหรับผู้เล่นทุกคลาส',
         shopItemIds: SHOP_WEAPON_ITEMS,
       };
     }
 
-    if (name.includes('เครื่องประดับ') || name.includes('ลอร่า') || name.includes('แม่หมอ') || img === 'southern_fort_aldo.png') {
+    if (name.includes('ลอร่า') || img === 'southern_fort_npc_taerhunter_girl.png') {
+      return {
+        kind: 'shop_accessory',
+        badgeLabel: 'นักล่าสมบัติ · เครื่องประดับ & มณี',
+        serviceSummary: 'จำหน่ายแหวน กำไล เครื่องประดับนักผจญภัย มณีวิญญาณ และแผ่นวิญญาณปรับแต่งอุปกรณ์',
+        loreNote: 'นักล่าสมบัติลอร่าประจำเมืองวินโดเนีย จำหน่ายเครื่องประดับและวัตถุโบราณแดนเหนือ',
+        shopItemIds: SHOP_ACCESSORY_ITEMS,
+      };
+    }
+
+    if (name.includes('แม่หมอ') || img === 'southern_fort_lulu.png') {
+      return {
+        kind: 'shop_accessory',
+        badgeLabel: 'แม่หมอราวน์ · มณีวิญญาณ & เครื่องราง',
+        serviceSummary: 'จำหน่ายมณีวิญญาณ แผ่นวิญญาณ และเครื่องรางเสริมพลังประจำวินโดเนีย',
+        loreNote: 'แม่หมอประจำเมืองหิมะวินโดเนีย ผู้เชี่ยวชาญมณีวิญญาณและเครื่องราง',
+        shopItemIds: SHOP_ACCESSORY_ITEMS,
+      };
+    }
+
+    if (name.includes('เครื่องประดับ') || img === 'southern_fort_aldo.png') {
       return {
         kind: 'shop_accessory',
         badgeLabel: 'ร้านเครื่องประดับ & มณีวิญญาณ',
@@ -631,7 +658,7 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
 
     if (name.includes('ผลไม้') || name.includes('โทนี่') || img.includes('fruit_seller') || img.includes('tony_pang')) {
       return {
-        kind: 'shop_sea',
+        kind: 'shop_fruit',
         badgeLabel: 'ร้านผลไม้ & เบเกอรี่',
         serviceSummary: 'จำหน่ายผลไม้สด น้ำผลไม้ ขนมปัง และเค้กฟื้นพลัง HP/MP',
         loreNote: 'พ่อค้าผลไม้และขนมอบประจำตลาดและโบสถ์เมทาลิกาน่า',
@@ -642,9 +669,11 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
     if (
       name.includes('ปลา') ||
       name.includes('หอย') ||
+      name.includes('ปู') ||
       title.includes('พ่อค้าทะเล') ||
       img.includes('fish_seller') ||
-      img.includes('shell_seller')
+      img.includes('shell_seller') ||
+      img.includes('crap_seller')
     ) {
       return {
         kind: 'shop_sea',
@@ -673,19 +702,35 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
     }
 
     return {
-      kind: 'shop_alchemist',
-      badgeLabel: 'ร้านค้าเสบียงทั่วไป',
+      kind: 'shop_general',
+      badgeLabel: 'ร้านค้าสรรพสิ่งทั่วไป',
       serviceSummary: 'ซื้อ-ขายโพชั่น เสบียง คาถาวาร์ป และอาวุธชุดเกราะพื้นฐานประจำเมือง',
-      loreNote: 'ร้านค้าทั่วไปประจำแผนที่',
+      loreNote: 'พ่อค้าแม่ค้าสรรพสิ่งประจำพื้นที่',
       shopItemIds: SHOP_GENERAL_ITEMS,
     };
   }
 
   // 4. Blacksmiths
   if (npc.role === 'blacksmith') {
+    if (name.includes('หมอดู')) {
+      return {
+        kind: 'blacksmith_upgrade',
+        badgeLabel: 'หมอดูแห่งโชคชะตา · เสริมพลัง & C3',
+        serviceSummary: 'ตีบวกอุปกรณ์ด้วยดีเบียม พร้อมเข้าถึงระบบเสริมพลัง โยกสเตตัส และสีชุดสกิล C3',
+        loreNote: 'หมอดูแห่งสวรรค์น้อย ผู้ดูแลดวงชะตาการเสริมพลังและสีชุดคลาส 3 (Lv.70+)',
+      };
+    }
+    if (name === 'ช่างทำอุปกรณ์') {
+      return {
+        kind: 'blacksmith_upgrade',
+        badgeLabel: 'ช่างทำอุปกรณ์ภาคสนาม · ตีบวกดีเบียม',
+        serviceSummary: 'ตีบวกอุปกรณ์ด้วยหินดีเบียม ประกันอำพันไม่ลดระดับ และเชื่อมต่อไปยังห้องยกระดับ/ฟิวชัน/มณีวิญญาณ',
+        loreNote: 'ช่างอุปกรณ์ประจำหน้าทางเข้าดันเจี้ยน คอยดูแลซ่อมแซมและตีบวกอุปกรณ์ให้นักผจญภัยก่อนลงดันเจี้ยน',
+      };
+    }
     return {
       kind: 'blacksmith_upgrade',
-      badgeLabel: name.includes('หมอดู') ? 'หมอดูแห่งโชคชะตา & ตีบวก' : 'โรงตีบวกดีเบียม (+1 ถึง +16)',
+      badgeLabel: 'โรงตีบวกดีเบียม (+1 ถึง +16)',
       serviceSummary: 'ตีบวกอุปกรณ์ด้วยหินดีเบียม ประกันอำพันไม่ลดระดับ และเชื่อมต่อไปยังห้องยกระดับ/ฟิวชัน/มณีวิญญาณ',
       loreNote: 'ปรมาจารย์โรงหลอมดีเบียม — สามารถตีบวกได้ถึงระดับ +16 เทพพร้อมออร่าอาวุธ',
     };
@@ -771,15 +816,39 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
     if (name.includes('สัตว์ขี่') || name.includes('หมวก')) {
       return {
         kind: 'exchange_special',
-        badgeLabel: 'ตู้แลกเครื่องบูชาจุติ & สัตว์ขี่',
-        serviceSummary: 'แลกเปลี่ยนตราจุติ เครื่องบูชา 6 ชิ้น และไอเทมหายาก',
-        loreNote: 'ตู้แลกของรางวัลพิเศษด้วยลูกแก้วและเหรียญกิจกรรม',
-        exchangeGroup: 'rebirth',
+        badgeLabel: name.includes('สัตว์ขี่')
+          ? 'ตู้แลกสัตว์ขี่ด้วยลูกแก้วกิจกรรม'
+          : 'ตู้แลกหมวกแฟชั่นด้วยลูกแก้วกิจกรรม',
+        serviceSummary: 'นำลูกแก้วและเหรียญกิจกรรมมาแลกหมวกแฟชั่น สัตว์ขี่ และของรางวัลประจำเทศกาล',
+        loreNote: 'ตู้แลกของรางวัลกิจกรรมด้วยลูกแก้วในวัดไทยทาเนียและสวรรค์น้อย',
+        exchangeGroup: 'all',
+      };
+    }
+    if (name.includes('ability') || img === 'professional_npc_june.png') {
+      return {
+        kind: 'exchange_special',
+        badgeLabel: 'ศูนย์แลกเปลี่ยน Ability & ปรับสมดุล',
+        serviceSummary: 'แลกเปลี่ยนไอเทมความสามารถ ปรับแต่งอุปกรณ์ และเตรียมความพร้อมหลังปรับสมดุล',
+        loreNote: 'เจ้าหน้าที่ประจำเมืองสวรรค์น้อย ดูแลการแลกเปลี่ยนความสามารถ',
+        exchangeGroup: 'all',
+      };
+    }
+    if (name.includes('เฮอร์ราเคิล')) {
+      return {
+        kind: 'exchange_special',
+        badgeLabel: 'เฮอร์ราเคิล จอมพลัง · ทดสอบ & แลกของ',
+        serviceSummary: 'แลกเปลี่ยนกล่องอุปกรณ์และรางวัลท้าทายแห่งค่ายจอมเวท',
+        loreNote: 'หนึ่งในปรมาจารย์ประจำค่ายจอมเวท เซาท์เทิร์นฟอร์ท field03',
+        exchangeGroup: 'gear',
       };
     }
     return {
       kind: 'exchange_special',
-      badgeLabel: 'จุดแลกเปลี่ยนไอเทม & เหรียญบอส',
+      badgeLabel: name.includes('กอบบลิน')
+        ? 'ก๊อบลินดอกไม้ไฟ · แลกของเทศกาล'
+        : name.includes('บ๊อบ')
+          ? 'บ๊อบ ชาวเล · แลกไอเทมริมท่าเรือ'
+          : 'จุดแลกเปลี่ยนไอเทม & เหรียญบอส',
       serviceSummary: 'นำเหรียญภูเขาไฟ เหรียญคลื่น เหรียญป่าดงดิบ และดีเบียมมาแลกของรางวัลระดับสูง',
       loreNote: 'NPC แลกเปลี่ยนไอเทมเฉพาะทางของอสุราออนไลน์',
       exchangeGroup: 'all',
@@ -788,17 +857,32 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
 
   // 7. Jobmasters (Specialized per trainer!)
   if (npc.role === 'jobmaster') {
-    if (name.includes('สการ์เล็ต') || name.includes('ลูกเป็ด')) {
+    if (
+      name.includes('สการ์เล็ต') ||
+      name.includes('ลูกเป็ด') ||
+      name.includes('นัยน์ตาเหยี่ยว') ||
+      name.includes('มีดสั้นปลิดวิญญาณ')
+    ) {
       return {
         kind: 'jobmaster_specialized',
         badgeLabel: 'สมาคมเรนเจอร์ · สายธนู/มีด/ปืน',
         serviceSummary: 'แนะแนวการเปลี่ยนอาชีพสายเรนเจอร์, แอสแซสซิน, ชาร์ปชูตเตอร์ และเทรเชอร์ฮันเตอร์',
-        loreNote: 'หัวหน้าและตัวแทนสมาคมเรนเจอร์แห่งเร้ดคลิฟ',
+        loreNote: 'หัวหน้าและครูฝึกสมาคมเรนเจอร์แห่งเมืองท่าเร้ดคลิฟ',
         recommendedRace: 'human',
         focusJobs: ['ranger', 'assassin', 'sharpshooter', 'treasurehunter'],
       };
     }
-    if (name.includes('เซรีน') || name.includes('แซลลี่')) {
+    if (name.startsWith('ฟรอสต์') || name.startsWith('เบิร์น') || name.startsWith('ราซอร์')) {
+      return {
+        kind: 'jobmaster_specialized',
+        badgeLabel: 'จตุรธาตุแห่งค่ายจอมเวท · แคสเตอร์/วิซาร์ด',
+        serviceSummary: 'ทดสอบธาตุเวทมนตร์และแนะแนวสายเวทมนุษย์: แคสเตอร์, วิซาร์ด, เคลริค และวอร์ล็อก',
+        loreNote: 'ปรมาจารย์ธาตุประจำค่ายจอมเวท เซาท์เทิร์นฟอร์ท field03 ผู้รับรองการเปลี่ยนอาชีพสายเวท',
+        recommendedRace: 'human',
+        focusJobs: ['caster', 'wizard', 'cleric', 'warlock'],
+      };
+    }
+    if (name.includes('เซรีน') || name.includes('แซลลี่') || name.includes('แฮร์รี่')) {
       return {
         kind: 'jobmaster_specialized',
         badgeLabel: 'สมาคมผู้ใช้เวท · แคสเตอร์/วิซาร์ด/เคลริค',
@@ -857,13 +941,31 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
 
   // 8. Crafters (Specialized per profession!)
   if (npc.role === 'crafter') {
-    if (name.includes('ตัดเย็บ')) {
+    if (name.includes('ตัดเย็บ') || name === 'นานา' || img.includes('pro_tailor')) {
       return {
         kind: 'crafter_specialized',
         badgeLabel: 'อาจารย์สายช่างตัดเย็บ & ฟอกหนัง',
         serviceSummary: 'เปิดตำราการงานเน้นสายช่างตัดเย็บเสื้อผ้า ผ้าคลุม และหมวก',
         loreNote: 'ครูฝึกการผลิตอาภรณ์และเครื่องนุ่งห่ม',
         focusProfId: 9040,
+      };
+    }
+    if (name.includes('แม่บ้าน') || img.includes('pro_chef')) {
+      return {
+        kind: 'crafter_specialized',
+        badgeLabel: 'แม่ครัว · การงานสายทำอาหาร & แปรรูป',
+        serviceSummary: 'เปิดตำราการงานเน้นสายคนครัว ปรุงอาหารฟื้นพลังและบัฟ',
+        loreNote: 'ผู้เชี่ยวชาญสายการงานคนครัวประจำศาลาว่าการเซาท์เทิร์นฟอร์ท',
+        focusProfId: 9020,
+      };
+    }
+    if (name.includes('บ๊อบ')) {
+      return {
+        kind: 'crafter_specialized',
+        badgeLabel: 'บ๊อบ ชาวเล · แปรรูปอาหาร & บรรจุภัณฑ์',
+        serviceSummary: 'เปิดตำราการงานสายแปรรูปอาหารและนักบรรจุภัณฑ์ประจำเกาะรายาบุรี',
+        loreNote: 'ผู้เชี่ยวชาญอาหารทะเลและบรรจุภัณฑ์แห่งหมู่เกาะรายาบุรี',
+        focusProfId: 9044,
       };
     }
     if (name.includes('วิญญาณแห่งเงา')) {
@@ -960,7 +1062,7 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
     name.includes('อะคาเดมี่') ||
     name.includes('อควาเมทีส') ||
     name.includes('เหมยกุ้ยซาน') ||
-    img.includes('academy')
+    (!name.includes('นพมาศ') && (img.includes('academy') || img.includes('aquamatis')))
   ) {
     return {
       kind: 'quest_academy',
@@ -974,12 +1076,30 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
     };
   }
 
-  if (name.includes('ลูลู่') || name.includes('ทำนาย')) {
+  if (name.includes('ลูลู่') || name.includes('ทำนาย') || name.includes('นักพยากรณ์')) {
     return {
       kind: 'quest_fortune',
-      badgeLabel: 'ลูลู่นักทำนาย · พยากรณ์ธาตุประจำตัว',
+      badgeLabel: name.includes('ลูลู่') ? 'ลูลู่นักทำนาย · พยากรณ์ธาตุประจำตัว' : 'นักพยากรณ์ · พยากรณ์ธาตุอาวุธ',
       serviceSummary: 'ทำนายธาตุนำโชคและเคลือบธาตุอาวุธฟรี (ไฟ/น้ำ/ลม/ดิน/แสง/มืด) พร้อมเควสย่อยประจำเมือง',
-      loreNote: 'หมอดูแห่งตลาดเซาท์เทิร์น ผู้รอบรู้เรื่องธาตุและเควสปลดล็อกพิเศษ',
+      loreNote: 'หมอดูผู้รอบรู้เรื่องธาตุและเควสปลดล็อกพิเศษ',
+    };
+  }
+
+  if (
+    name.includes('สาธุคุณ') ||
+    name.includes('ซิสเตอร์') ||
+    name.includes('ภราดา') ||
+    img === 'southern_fort_priest.png' ||
+    img === 'southern_fort_cardinal.png' ||
+    img === 'southern_fort_nun.png' ||
+    img === 'general_wedding_priest.png'
+  ) {
+    return {
+      kind: 'quest_clergy',
+      badgeLabel: 'นักบวชแห่งโบสถ์ · ให้พร & บันทึกจุดเกิด',
+      serviceSummary: 'รับพรศักดิ์สิทธิ์ฟื้น HP/MP เต็ม 100%, บันทึกจุดเกิด และรับภารกิจจากโบสถ์',
+      loreNote: 'คณะนักบวชและซิสเตอร์ประจำโบสถ์ลูซิสและโบสถ์ประจำเมือง',
+      canBindRespawn: true,
     };
   }
 
@@ -1016,6 +1136,24 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
       serviceSummary: 'รับภารกิจเนื้อเรื่องหลักและคำสั่งปราบมหาบอสโลก + บันทึกจุดเกิดประจำเมืองนี้',
       loreNote: 'ผู้บัญชาการกองกำลังรักษาเมืองและแนวหน้า',
       canBindRespawn: true,
+    };
+  }
+
+  if (name.includes('ตัวตลก')) {
+    return {
+      kind: 'quest_local',
+      badgeLabel: 'ตัวตลกประจำตลาด · ข่าวสาร & เควสสนุกสนาน',
+      serviceSummary: 'บอกเล่าเรื่องราวประจำตลาดเซาท์เทิร์นฟอร์ท ข้อมูลพื้นที่ และภารกิจย่อย',
+      loreNote: 'ตัวตลกสร้างสีสันประจำตลาดเซาท์เทิร์นฟอร์ท',
+    };
+  }
+
+  if (name.includes('ซุ้ม') || name.includes('นางนพมาศ') || name.includes('เบลลี่') || name.includes('สุดสาคร')) {
+    return {
+      kind: 'quest_local',
+      badgeLabel: 'NPC กิจกรรม & เทศกาลอสุรา',
+      serviceSummary: 'ร่วมกิจกรรมเทศกาลประจำเมือง ตรวจสอบข้อมูลมอนสเตอร์ในเขต และรับภารกิจย่อย',
+      loreNote: 'ตัวละครกิจกรรมพิเศษและเทศกาลประจำโลกอสุราออนไลน์',
     };
   }
 
