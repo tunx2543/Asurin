@@ -256,6 +256,7 @@ export interface ItemDef {
   petId?: number;
   fashionCategory?: FashionCategory;
   fashionId?: number | string;
+  minLevel?: number;
   requiredRebirth?: number;
   atkBonus?: number;
   matkBonus?: number;

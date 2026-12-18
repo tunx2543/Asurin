@@ -1625,4 +1625,48 @@ test('ServerDatabase ban, unban, and character lookup behave safely', () => {
   }
 });
 
+test('Asura Online equipment enforces authentic minLevel, allowedClasses, and subtype stat/price scaling', () => {
+  // Starter weapons remain equippable at Lv.1 by their starter classes
+  assert.equal(canEquipItemForJob(ITEMS.wp_iron_sword, 'cadet', 0, 1), true);
+  assert.equal(canEquipItemForJob(ITEMS.wp_oak_staff, 'caster', 0, 1), true);
+  assert.equal(canEquipItemForJob(ITEMS.wp_hunter_bow, 'ranger', 0, 1), true);
+  assert.equal(canEquipItemForJob(ITEMS.arm_traveler, 'cadet', 0, 1), true);
+
+  // T2 & Boss gear enforce both minLevel and authentic job restrictions
+  assert.equal(canEquipItemForJob(ITEMS.wp_asura_knuckle, 'champion', 0, 40), false);
+  assert.equal(canEquipItemForJob(ITEMS.wp_asura_knuckle, 'champion', 0, 41), true);
+  assert.equal(canEquipItemForJob(ITEMS.wp_asura_knuckle, 'assassin', 0, 99), false);
+
+  assert.equal(canEquipItemForJob(ITEMS.wp_imperial_rifle, 'centurion', 0, 41), true);
+  assert.equal(canEquipItemForJob(ITEMS.wp_imperial_rifle, 'sharpshooter', 0, 99), false);
+
+  assert.equal(canEquipItemForJob(ITEMS.wp_icy_staff, 'wizard', 0, 79), false);
+  assert.equal(canEquipItemForJob(ITEMS.wp_icy_staff, 'wizard', 0, 80), true);
+  assert.equal(canEquipItemForJob(ITEMS.wp_icy_staff, 'berserker', 0, 99), false);
+
+  // Subtype stat differentiation: greatsword > dagger per-hit ATK at same Lv, body armor > cape DEF at same Lv
+  const greatsword = resolveWikiItemDef('wiki_50702')!; // ไฮแลนเดอร์ Lv.40
+  const rifle = resolveWikiItemDef('wiki_50904')!; // ปืนไรเฟิลฝึกหัด Lv.40
+  const bodyArmor = resolveWikiItemDef('wiki_43806')!; // เกราะลงอาคม Lv.30
+  const cape = resolveWikiItemDef('wiki_43204')!; // ผ้าคลุมพรานท่องป่า Lv.10
+  assert.ok(greatsword && rifle && bodyArmor && cape);
+  assert.ok((greatsword.atkBonus ?? 0) > (rifle.atkBonus ?? 0));
+  assert.ok((bodyArmor.defBonus ?? 0) > (cape.defBonus ?? 0));
+  assert.equal(canEquipItemForJob(rifle, 'centurion', 0, 40), true);
+  assert.equal(canEquipItemForJob(rifle, 'ranger', 0, 40), false);
+
+  // Every wiki weapon/armor/accessory resolves cleanly with non-empty allowedClasses (or all jobs) and valid stats
+  for (const w of WIKI_ITEMS) {
+    if (w.category !== 'อาวุธ' && w.category !== 'เกราะ' && w.category !== 'เครื่องประดับ') continue;
+    const def = resolveWikiItemDef(`wiki_${w.id}`);
+    assert.ok(def, `Failed to resolve wiki_${w.id}`);
+    assert.ok((def.minLevel ?? 0) >= 1 && (def.minLevel ?? 0) <= 99, `Invalid minLevel on wiki_${w.id}`);
+    assert.ok(def.buyPrice > def.sellPrice && def.sellPrice > 0, `Invalid price on wiki_${w.id}`);
+    if (def.allowedClasses) {
+      assert.ok(def.allowedClasses.length > 0, `Empty allowedClasses on wiki_${w.id}`);
+    }
+  }
+});
+
+
 

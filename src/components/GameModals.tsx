@@ -1914,8 +1914,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     const def = getItemDef(inv.itemId);
                     if (!def) return null;
                     const curRebirth = self.rebirthCount ?? 0;
-                    const equipAllowed = def.equipSlot ? canEquipItemForJob(def, self.classId, curRebirth) : false;
+                    const equipAllowed = def.equipSlot ? canEquipItemForJob(def, self.classId, curRebirth, self.level) : false;
                     const needsRebirth = Boolean(def.requiredRebirth && curRebirth < def.requiredRebirth);
+                    const needsLevel = Boolean(def.minLevel && self.level < def.minLevel);
                     return (
                       <div
                         key={inv.uid}
@@ -1957,12 +1958,20 @@ export const GameModals: React.FC<GameModalsProps> = ({
                                   ? 'สวมใส่อุปกรณ์นี้'
                                   : needsRebirth
                                     ? `ต้องจุติตัวละครอย่างน้อยรอบที่ ${def.requiredRebirth}`
-                                    : `อาชีพ ${cls.name} ไม่สามารถสวมใส่อาวุธชนิดนี้`
+                                    : needsLevel
+                                      ? `ต้องมีเลเวลอย่างน้อย Lv.${def.minLevel}`
+                                      : `อาชีพ ${cls.name} ไม่สามารถสวมใส่อุปกรณ์ชิ้นนี้`
                               }
                               onClick={() => onEquipItem(inv.uid)}
                               className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
                             >
-                              {equipAllowed ? 'สวมใส่' : needsRebirth ? `จุติ ${def.requiredRebirth}` : 'ต่างสาย'}
+                              {equipAllowed
+                                ? 'สวมใส่'
+                                : needsRebirth
+                                  ? `จุติ ${def.requiredRebirth}`
+                                  : needsLevel
+                                    ? `Lv.${def.minLevel}`
+                                    : 'ต่างสาย'}
                             </button>
                           )}
                         </div>

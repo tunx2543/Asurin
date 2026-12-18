@@ -454,15 +454,23 @@ export function canDrawSpirit(
   return { ok: true };
 }
 
-export function canEquipItemForJob(itemDef: ItemDef, jobId: JobId, rebirthCount = 0): boolean {
+export function canEquipItemForJob(
+  itemDef: ItemDef,
+  jobId: JobId,
+  rebirthCount = 0,
+  playerLevel?: number,
+): boolean {
   if (!itemDef.equipSlot) return false;
   if (itemDef.requiredRebirth && rebirthCount < itemDef.requiredRebirth) {
     return false;
   }
-  if (itemDef.equipSlot !== 'weapon') return true;
+  if (playerLevel != null && itemDef.minLevel && playerLevel < itemDef.minLevel) {
+    return false;
+  }
   if (itemDef.allowedClasses && itemDef.allowedClasses.length > 0) {
     return itemDef.allowedClasses.includes(jobId);
   }
+  if (itemDef.equipSlot !== 'weapon') return true;
   const job = JOBS[jobId];
   if (!job) return true;
   const arch = itemDef.weaponArchetype;

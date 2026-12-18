@@ -2861,7 +2861,16 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         return;
       }
 
-      if (def.equipSlot && !canEquipItemForJob(def, player.classId, rebCount)) {
+      if (def.minLevel && player.level < def.minLevel) {
+        sendTo(ws, {
+          type: 'notice',
+          text: `ต้องมีเลเวลอย่างน้อย Lv.${def.minLevel} ก่อนจึงจะสวมใส่ ${def.name} ได้`,
+          tone: 'warning',
+        });
+        return;
+      }
+
+      if (def.equipSlot && !canEquipItemForJob(def, player.classId, rebCount, player.level)) {
         sendTo(ws, {
           type: 'notice',
           text: `อาชีพ ${CLASSES[player.classId].name} ไม่สามารถสวมใส่ ${def.name} ได้`,

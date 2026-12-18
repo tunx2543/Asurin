@@ -1,6 +1,6 @@
 import { ASURA_PETS } from './petsData';
 import { ASURA_CRAFT_ITEMS } from './professionsData';
-import type { FashionCategory, ItemDef, MapId, WeaponArchetype } from './types';
+import type { FashionCategory, ItemDef, JobId, MapId, WeaponArchetype } from './types';
 import type { WikiItemEntry } from './wikiCatalog';
 import { WIKI_ITEMS_FULL } from './wikiItemsCatalog';
 
@@ -15,6 +15,83 @@ for (const pet of ASURA_PETS) {
 }
 
 const RESOLVED_CACHE = new Map<string, ItemDef>();
+
+const WEAPON_TYPE_JOBS: Record<string, JobId[]> = {
+  ดาบ: ['cadet', 'fighter', 'blademaster', 'apprentice', 'warrior', 'warlord'],
+  คฑา: ['caster', 'wizard', 'warlock', 'apprentice', 'magician', 'oracle', 'necrolyte'],
+  ไม้เท้า: ['caster', 'wizard', 'cleric'],
+  ขวาน: ['fighter', 'berserker', 'warlord'],
+  ขวานใหญ่: ['berserker'],
+  ดาบใหญ่: ['berserker', 'blademaster'],
+  หอก: ['fighter', 'paladin', 'warlord'],
+  กระบี่: ['paladin', 'centurion'],
+  ค้อน: ['paladin', 'cleric'],
+  คมแฝก: ['apprentice', 'warrior', 'warlord'],
+  สนับมือ: ['warrior', 'champion'],
+  มีดสั้น: ['ranger', 'assassin', 'treasurehunter'],
+  ปลอกแขน: ['assassin'],
+  ธนู: ['ranger', 'sharpshooter'],
+  หน้าไม้: ['ranger', 'treasurehunter'],
+  ปืนพก: ['treasurehunter'],
+  แส้: ['treasurehunter'],
+  ปืนไรเฟิล: ['centurion'],
+  ลูกแก้ว: ['warlock', 'oracle', 'necrolyte', 'shaman'],
+};
+
+function parseWikiAllowedClasses(jobsStr: string, wikiCat: string, itemType: string): JobId[] | undefined {
+  const raw = (jobsStr || '').trim();
+  if (!raw || raw.includes('ทุกอาชีพ')) return undefined;
+
+  const jobs = new Set<JobId>();
+  const add = (...ids: JobId[]) => {
+    for (const id of ids) jobs.add(id);
+  };
+
+  if (raw.includes('นักรบฝึกหัด')) add('cadet');
+  if (raw.includes('ผู้ฝึกตน')) add('apprentice');
+  if (raw.includes('ไฟเตอร์คลาส')) add('fighter', 'berserker', 'paladin', 'blademaster');
+  else if (raw.includes('ไฟเตอร์')) add('fighter');
+  if (raw.includes('เรนเจอร์คลาส')) add('ranger', 'assassin', 'sharpshooter', 'treasurehunter');
+  else if (raw.includes('เรนเจอร์')) add('ranger');
+  if (raw.includes('แคสเตอร์คลาส')) add('caster', 'wizard', 'cleric', 'warlock');
+  else if (raw.includes('แคสเตอร์')) add('caster');
+  if (raw.includes('นักรบคลาส')) add('warrior', 'warlord', 'champion');
+  else if (raw.includes('นักรบ') && !raw.includes('นักรบฝึกหัด')) add('warrior');
+  if (raw.includes('ผู้ใช้มนตราคลาส')) add('magician', 'oracle', 'necrolyte', 'shaman');
+  else if (raw.includes('ผู้ใช้มนตรา')) add('magician');
+
+  if (raw.includes('เบอร์เซอร์เกอร์')) add('berserker');
+  if (raw.includes('พาลาดิน')) add('paladin');
+  if (raw.includes('เบลดมาสเตอร์')) add('blademaster');
+  if (raw.includes('แอสแซสซิน')) add('assassin');
+  if (raw.includes('ชาร์ปชูตเตอร์')) add('sharpshooter');
+  if (raw.includes('เทรเชอร์ฮันเตอร์')) add('treasurehunter');
+  if (raw.includes('วิซาร์ด')) add('wizard');
+  if (raw.includes('เครลิค')) add('cleric');
+  if (raw.includes('วอร์ลอค')) add('warlock');
+  if (raw.includes('เซนจูเรี่ยน')) add('centurion');
+  if (raw.includes('ขุนศึก')) add('warlord');
+  if (raw.includes('จ้าวสังเวียน')) add('champion');
+  if (raw.includes('นักพยากรณ์')) add('oracle');
+  if (raw.includes('ผู้สื่อวิญญาณ')) add('necrolyte');
+  if (raw.includes('คนทรง')) add('shaman');
+
+  // If the Wiki jobs field was truncated with '…', supplement authentic Asura job branches
+  if (raw.includes('…')) {
+    if (wikiCat === 'อาวุธ') {
+      const byType = WEAPON_TYPE_JOBS[itemType.trim()];
+      if (byType) add(...byType);
+    } else if (itemType.trim() === 'โล่') {
+      add('cadet', 'fighter', 'berserker', 'paladin', 'blademaster', 'centurion', 'apprentice', 'warrior', 'warlord');
+    } else if (raw.includes('ผู้ใช้มนตรา') || raw.includes('นักพยากรณ์') || raw.includes('ผู้สื่อวิญญาณ') || raw.includes('วิซาร์ด') || raw.includes('วอร์ลอค')) {
+      add('magician', 'oracle', 'necrolyte', 'shaman');
+    } else if (raw.includes('ไฟเตอร์') || raw.includes('พาลาดิน') || raw.includes('เบลดมาสเตอร์')) {
+      add('warlord', 'warrior', 'berserker');
+    }
+  }
+
+  return jobs.size > 0 ? [...jobs] : undefined;
+}
 
 function inferWeaponArchetype(itemType: string): WeaponArchetype {
   const t = itemType.trim();
@@ -248,61 +325,150 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
       color: '#f472b6',
     };
   } else if (wikiCat === 'อาวุธ') {
-    const arch = inferWeaponArchetype(itemType);
-    const atkPower = Math.round((14 + lv * 1.45) * rebPowerMult);
-    const isMagic = arch === 'magic';
-    const isHybrid = arch === 'hybrid';
+    const t = itemType.trim();
+    const arch = inferWeaponArchetype(t);
+    const reqLv = Math.min(99, Math.max(1, wikiEntry?.level ?? 15));
+    const allowedClasses = parseWikiAllowedClasses(wikiEntry?.jobs ?? '', wikiCat, t) ?? WEAPON_TYPE_JOBS[t];
+    const baseOffense = 12 + reqLv * 1.48;
+    const typeScale =
+      t === 'ดาบใหญ่' || t === 'ขวานใหญ่'
+        ? 1.22
+        : t === 'ขวาน' || t === 'หอก' || t === 'ปืนไรเฟิล'
+          ? 1.12
+          : t === 'ไม้เท้า'
+            ? 1.14
+            : t === 'คฑา'
+              ? 1.06
+              : t === 'มีดสั้น' || t === 'ปลอกแขน' || t === 'สนับมือ' || t === 'ปืนพก' || t === 'แส้'
+                ? 0.92
+                : 1.0;
+    const atkPower = Math.round(baseOffense * typeScale * rebPowerMult);
+    const isOrb = t === 'ลูกแก้ว';
+    const isMace = t === 'ค้อน';
+    const isDualBlade = t === 'คมแฝก';
+    const isSpear = t === 'หอก';
+    const isMagic = arch === 'magic' && !isOrb;
+    const isHybrid = arch === 'hybrid' || isOrb || isSpear || isDualBlade;
+    const atkBonus = isMagic
+      ? Math.round(atkPower * 0.25)
+      : isOrb
+        ? Math.round(atkPower * 0.55)
+        : isMace
+          ? Math.round(atkPower * 0.82)
+          : atkPower;
+    const matkBonus = isMagic
+      ? atkPower
+      : isOrb
+        ? Math.round(atkPower * 1.08)
+        : isMace
+          ? Math.round(atkPower * 0.88)
+          : isDualBlade
+            ? Math.round(atkPower * 0.55)
+            : isSpear
+              ? Math.round(atkPower * 0.35)
+              : 0;
+    const mainStat = Math.max(1, Math.floor(reqLv / 10));
+    const subStat = Math.max(1, Math.floor(reqLv / 18));
+    const statBonuses = isMagic || isOrb
+      ? { int: mainStat, dex: subStat, vit: isOrb ? subStat : 0 }
+      : isMace
+        ? { int: mainStat, vit: mainStat }
+        : arch === 'ranged'
+          ? t === 'ปืนไรเฟิล' || t === 'ปืนพก'
+            ? { dex: mainStat, vit: subStat, luk: Math.floor(reqLv / 25) }
+            : { agi: mainStat, dex: mainStat }
+          : t === 'สนับมือ' || t === 'มีดสั้น' || t === 'ปลอกแขน'
+            ? { agi: mainStat, str: subStat, dex: subStat }
+            : { str: mainStat, vit: subStat };
+
+    const eqBuy = Math.round((220 + reqLv * 38 + (reqLv >= 50 ? (reqLv - 45) * 90 : 0)) * typeScale * rebPowerMult);
+    const eqSell = Math.max(45, Math.round(eqBuy * 0.32));
+    const statLabel = isMagic
+      ? `+${matkBonus} MATK`
+      : isHybrid && matkBonus > 0
+        ? `+${atkBonus} ATK / +${matkBonus} MATK`
+        : `+${atkBonus} ATK`;
     def = {
       id: itemId,
       wikiId,
       name,
       category: 'weapon',
       equipSlot: 'weapon',
-      weaponArchetype: arch,
+      weaponArchetype: isOrb ? 'hybrid' : arch,
+      allowedClasses,
+      minLevel: reqLv,
       requiredRebirth,
-      description: `${itemType} Lv.${lv}${requiredRebirth ? ` · ต้องจุติ ${requiredRebirth}` : ''}${jobsLabel} · +${atkPower} ${isMagic ? 'MATK' : 'ATK'}`,
-      buyPrice: Math.round((180 + lv * 28) * rebPowerMult),
-      sellPrice: Math.round((60 + lv * 10) * rebPowerMult),
-      atkBonus: isMagic ? Math.round(atkPower * 0.35) : atkPower,
-      matkBonus: isMagic || isHybrid ? atkPower : 0,
-      statBonuses: isMagic
-        ? { int: Math.max(1, Math.floor(lv / 10)), dex: Math.max(1, Math.floor(lv / 20)) }
-        : arch === 'ranged'
-          ? { agi: Math.max(1, Math.floor(lv / 12)), dex: Math.max(1, Math.floor(lv / 12)) }
-          : { str: Math.max(1, Math.floor(lv / 10)), vit: Math.max(1, Math.floor(lv / 22)) },
+      description: `${t} Lv.${reqLv}${requiredRebirth ? ` · ต้องจุติ ${requiredRebirth}` : ''}${jobsLabel} · ${statLabel}`,
+      buyPrice: eqBuy,
+      sellPrice: eqSell,
+      atkBonus,
+      matkBonus,
+      statBonuses,
       color: categoryColor(wikiCat, itemType),
     };
   } else if (wikiCat === 'เกราะ') {
-    const defPower = Math.round((8 + lv * 1.1) * rebPowerMult);
+    const t = itemType.trim();
+    const reqLv = Math.min(99, Math.max(1, wikiEntry?.level ?? 1));
+    const allowedClasses = parseWikiAllowedClasses(wikiEntry?.jobs ?? '', wikiCat, t);
+    const defBase =
+      t === 'เกราะ'
+        ? 10 + reqLv * 1.15
+        : t === 'โล่'
+          ? 6 + reqLv * 0.72
+          : t === 'หมวก'
+            ? 4 + reqLv * 0.48
+            : t === 'ผ้าคลุม' || t === 'รองเท้า'
+              ? 3 + reqLv * 0.4
+              : 2 + reqLv * 0.35;
+    const defPower = Math.round(defBase * rebPowerMult);
+    const mainBonus = Math.max(1, Math.floor(reqLv / 12));
+    const subBonus = Math.floor(reqLv / 24);
+    const statBonuses =
+      t === 'ผ้าคลุม' || t === 'รองเท้า'
+        ? { agi: mainBonus, dex: subBonus, luk: subBonus }
+        : t === 'หน้ากาก'
+          ? { dex: mainBonus, luk: Math.max(1, subBonus) }
+          : { vit: mainBonus, str: subBonus, int: subBonus };
+    const priceScale = t === 'เกราะ' ? 1.0 : t === 'โล่' ? 0.8 : 0.65;
+    const armBuy = Math.round((160 + reqLv * 32 + (reqLv >= 50 ? (reqLv - 45) * 75 : 0)) * priceScale * rebPowerMult);
+    const armSell = Math.max(35, Math.round(armBuy * 0.32));
     def = {
       id: itemId,
       wikiId,
       name,
       category: 'armor',
       equipSlot: 'armor',
+      allowedClasses,
+      minLevel: reqLv,
       requiredRebirth,
-      description: `${itemType} Lv.${lv}${requiredRebirth ? ` · ต้องจุติ ${requiredRebirth}` : ''}${jobsLabel} · +${defPower} DEF`,
-      buyPrice: Math.round((160 + lv * 24) * rebPowerMult),
-      sellPrice: Math.round((55 + lv * 8) * rebPowerMult),
+      description: `${t} Lv.${reqLv}${requiredRebirth ? ` · ต้องจุติ ${requiredRebirth}` : ''}${jobsLabel} · +${defPower} DEF`,
+      buyPrice: armBuy,
+      sellPrice: armSell,
       defBonus: defPower,
-      statBonuses: { vit: Math.max(1, Math.floor(lv / 11)), str: Math.floor(lv / 25) },
+      statBonuses,
       color: categoryColor(wikiCat, itemType),
     };
   } else if (wikiCat === 'เครื่องประดับ') {
-    const defPower = Math.round((4 + lv * 0.55) * rebPowerMult);
-    const bonus = Math.max(1, Math.floor(lv / 14)) + (requiredRebirth ? requiredRebirth : 0);
+    const reqLv = Math.min(99, Math.max(1, wikiEntry?.level ?? 1));
+    const allowedClasses = parseWikiAllowedClasses(wikiEntry?.jobs ?? '', wikiCat, itemType.trim());
+    const defPower = Math.round((2 + reqLv * 0.35) * rebPowerMult);
+    const bonus = Math.max(1, Math.floor(reqLv / 14)) + (requiredRebirth ?? 0);
+    const accBuy = Math.round((260 + reqLv * 40 + (reqLv >= 50 ? (reqLv - 45) * 85 : 0)) * rebPowerMult);
+    const accSell = Math.max(60, Math.round(accBuy * 0.32));
     def = {
       id: itemId,
       wikiId,
       name,
       category: 'accessory',
       equipSlot: 'accessory',
+      allowedClasses,
+      minLevel: reqLv,
       requiredRebirth,
-      description: `${itemType} Lv.${lv}${requiredRebirth ? ` · ต้องจุติ ${requiredRebirth}` : ''}${jobsLabel} · +${defPower} DEF, +${bonus} All Stats`,
-      buyPrice: Math.round((220 + lv * 26) * rebPowerMult),
-      sellPrice: Math.round((75 + lv * 9) * rebPowerMult),
+      description: `${itemType} Lv.${reqLv}${requiredRebirth ? ` · ต้องจุติ ${requiredRebirth}` : ''}${jobsLabel} · +${defPower} DEF, +${bonus} All Stats`,
+      buyPrice: accBuy,
+      sellPrice: accSell,
       defBonus: defPower,
-      statBonuses: { str: bonus, agi: bonus, vit: bonus, int: bonus, dex: bonus, luk: Math.max(1, Math.floor(lv / 18)) },
+      statBonuses: { str: bonus, agi: bonus, vit: bonus, int: bonus, dex: bonus, luk: Math.max(1, Math.floor(reqLv / 16)) },
       color: categoryColor(wikiCat, itemType),
     };
   } else if (wikiCat === 'แฟชั่น' || wikiCat === 'ปีก' || wikiCat === 'สัตว์ขี่') {
