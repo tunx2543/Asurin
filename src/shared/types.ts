@@ -1332,6 +1332,7 @@ export type ClientMessage =
       trialLv45?: boolean;
       savedPlayer?: Partial<PlayerState>;
       accountKey?: string;
+      authToken?: string;
       characterId?: string;
     }
   | { type: 'move'; x: number; y: number; dirX: number; dirY: number; isMoving: boolean }
@@ -1493,12 +1494,14 @@ export type ClientMessage =
       moves?: number;
     }
   | { type: 'respawn' }
+  | { type: 'ping'; ts?: number }
   | { type: 'emote'; kind: 'emotion' | 'sticker'; id: number }
   | { type: 'chat'; channel: 'world' | 'map' | 'party' | 'guild'; text: string };
 
 export type ServerMessage =
   | { type: 'welcome'; snapshot: WorldSnapshot }
   | { type: 'state'; snapshot: WorldSnapshot }
+  | { type: 'pong'; ts: number }
   | { type: 'effects'; effects: CombatEffectEvent[]; texts: FloatingTextEvent[] }
   | { type: 'chat'; message: ChatMessage }
   | { type: 'notice'; text: string; tone?: 'info' | 'success' | 'warning' | 'error' }
@@ -1510,5 +1513,10 @@ export type ServerMessage =
   | { type: 'pvp_invite'; fromPlayerId: string; fromPlayerName: string; fromLevel: number; fromClassId: JobId }
   | { type: 'saved_ack'; characterId: string; savedAt: number }
   | { type: 'kicked'; reason: string };
+
+export interface AuthUserInfo {
+  username: string;
+  accountKey: string;
+}
 
 

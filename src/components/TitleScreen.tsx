@@ -3,6 +3,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Dices,
+  Eye,
+  EyeOff,
+  LogIn,
+  LogOut,
   Maximize2,
   Minimize2,
   Plus,
@@ -12,14 +16,17 @@ import {
   Sparkles,
   Swords,
   Trash2,
+  User,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { toProxiedEmblemUrl, toProxiedStatusUrl } from '../shared/asuraAssetsCatalog';
 import { HAIR_COLORS, getHairStyleCount } from '../shared/fashionData';
 import { CLASSES, ITEMS, JOBS, JOB_ORDER, MAPS } from '../shared/gameData';
 import { calculateDerivedStats, createDefaultFashion } from '../shared/rules';
 import type {
+  AuthUserInfo,
   BaseStats,
   FashionLoadout,
   GenderId,
@@ -34,11 +41,19 @@ import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleScreenProps {
+  authUser: AuthUserInfo | null;
   serverCharacters: SavedCharacterSummary[];
   loadingServerChars: boolean;
   savedPlayer: Partial<PlayerState> | null;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  onLogin: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  onRegister: (
+    username: string,
+    password: string,
+    migrateGuest: boolean,
+  ) => Promise<{ ok: boolean; error?: string; migratedCount?: number }>;
+  onLogout: () => Promise<void> | void;
   onStartNew: (
     name: string,
     classId: JobId,
@@ -154,11 +169,15 @@ const STARTER_SUPPLIES_PREVIEW: Array<{ id: string; qty: number }> = [
 type PoseMode = 'stand' | 'walk' | 'ready';
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
+  authUser,
   serverCharacters,
   loadingServerChars,
   savedPlayer,
   isFullscreen = false,
   onToggleFullscreen,
+  onLogin,
+  onRegister,
+  onLogout,
   onStartNew,
   onContinueServerChar,
   onDeleteServerChar,
@@ -207,6 +226,52 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [trialLv45, setTrialLv45] = useState(false);
   const [name, setName] = useState('ขุนศึกอสุรินทร์');
   const [error, setError] = useState('');
+
+  // Simple ID auth modal state
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [authUsername, setAuthUsername] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authConfirmPassword, setAuthConfirmPassword] = useState('');
+  const [showAuthPassword, setShowAuthPassword] = useState(false);
+  const [migrateGuest, setMigrateGuest] = useState(true);
+  const [authError, setAuthError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUser = authUsername.trim().toLowerCase();
+    if (!/^[a-z0-9_]{3,20}$/.test(cleanUser)) {
+      setAuthError('ไอดีต้องเป็นภาษาอังกฤษพิมพ์เล็ก ตัวเลข หรือ _ ความยาว 3-20 ตัว');
+      return;
+    }
+    if (authPassword.length < 6 || authPassword.length > 64) {
+      setAuthError('รหัสผ่านต้องมีความยาว 6-64 ตัวอักษร');
+      return;
+    }
+    if (authTab === 'register' && authPassword !== authConfirmPassword) {
+      setAuthError('รหัสผ่านทั้งสองช่องไม่ตรงกัน');
+      return;
+    }
+    setAuthError('');
+    setAuthBusy(true);
+    try {
+      const res =
+        authTab === 'login'
+          ? await onLogin(cleanUser, authPassword)
+          : await onRegister(cleanUser, authPassword, migrateGuest);
+      if (!res.ok) {
+        setAuthError(res.error || 'ไม่สามารถดำเนินการได้ กรุณาลองใหม่');
+        return;
+      }
+      setAuthModalOpen(false);
+      setAuthPassword('');
+      setAuthConfirmPassword('');
+      userToggledModeRef.current = false;
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   // Stage controls (8 directions, pose, attack test, job outfit preview)
   const [dirIdx, setDirIdx] = useState(0); // Facing Front (S)
@@ -343,6 +408,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (authModalOpen) {
+        if (e.key === 'Escape') {
+          setAuthModalOpen(false);
+        }
+        return;
+      }
       const el = e.target as HTMLElement | null;
       const tag = el?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -465,6 +536,35 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 <span>สร้างตัวละครใหม่</span>
               </button>
             </div>
+          )}
+
+          {authUser ? (
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/60 border border-emerald-500/50 text-emerald-100 text-xs shrink-0">
+              <User className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <span className="font-semibold max-w-[110px] truncate">{authUser.username}</span>
+              <button
+                type="button"
+                onClick={() => void onLogout()}
+                className="ml-1 px-1.5 py-0.5 rounded bg-stone-800 hover:bg-rose-900/80 text-stone-200 hover:text-rose-100 text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+                title="ออกจากระบบไอดี"
+              >
+                <LogOut className="w-3 h-3" />
+                <span className="hidden sm:inline">ออก</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setAuthError('');
+                setAuthTab('login');
+                setAuthModalOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#161c2c]/95 hover:bg-amber-600/25 border border-amber-400/65 text-amber-200 text-xs font-semibold shadow-lg cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>เข้าสู่ระบบ / สมัครไอดี</span>
+            </button>
           )}
 
           <PWAInstallButton variant="header" />
@@ -1459,6 +1559,164 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       <footer className="relative z-10 px-4 md:px-8 py-2 text-[11px] text-stone-300/85 border-t border-stone-800/60 bg-[#0b0e17]/65 shrink-0">
         WASD เดิน 8 ทิศทาง · 1-8 คีย์ลัดสกิล/ยา · J สายอาชีพ · F แฟชั่น · G แผนที่ 257 แมพ · มือถือใช้จอยสติ๊กซ้าย-ขวาได้ทันที
       </footer>
+
+      {authModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-[2px]">
+          <div className="w-full max-w-sm rounded-lg bg-[#121622] border border-amber-500/70 shadow-2xl overflow-hidden text-stone-100">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-stone-800 bg-[#0d111a]">
+              <div>
+                <h3 className="text-sm font-bold text-amber-200">
+                  {authTab === 'login' ? 'เข้าสู่ระบบด้วยไอดี' : 'สมัครไอดีใหม่ (ไม่ใช้อีเมล)'}
+                </h3>
+                <p className="text-[11px] text-stone-400">
+                  ใช้แค่ไอดีและรหัสผ่าน เพื่อบันทึกและเข้าเล่นข้ามเครื่องได้
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(false)}
+                aria-label="ปิดหน้าต่างบัญชี"
+                className="p-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3">
+              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-[#0b0e17] border border-stone-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab('login');
+                    setAuthError('');
+                  }}
+                  className={`py-1.5 rounded text-xs font-bold cursor-pointer transition-colors ${
+                    authTab === 'login'
+                      ? 'bg-amber-500 text-stone-950'
+                      : 'text-stone-300 hover:text-amber-200'
+                  }`}
+                >
+                  เข้าสู่ระบบ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab('register');
+                    setAuthError('');
+                  }}
+                  className={`py-1.5 rounded text-xs font-bold cursor-pointer transition-colors ${
+                    authTab === 'register'
+                      ? 'bg-amber-500 text-stone-950'
+                      : 'text-stone-300 hover:text-amber-200'
+                  }`}
+                >
+                  สมัครไอดีใหม่
+                </button>
+              </div>
+
+              <form onSubmit={(e) => void handleAuthSubmit(e)} className="space-y-3">
+                <div className="space-y-1">
+                  <label htmlFor="auth-username" className="text-xs font-semibold text-stone-300 block">
+                    ไอดี (Username)
+                  </label>
+                  <input
+                    id="auth-username"
+                    type="text"
+                    autoComplete="username"
+                    value={authUsername}
+                    onChange={(e) => setAuthUsername(e.target.value)}
+                    placeholder="เช่น asura_hero01"
+                    maxLength={20}
+                    className="w-full px-3 py-2 rounded-md bg-[#0b0e17] border border-stone-700 focus:border-amber-400 focus:outline-none text-sm text-stone-100 placeholder:text-stone-500"
+                    required
+                  />
+                  <p className="text-[10px] text-stone-400">
+                    ใช้ตัวอักษรอังกฤษ (a-z) ตัวเลข (0-9) หรือ _ ความยาว 3-20 ตัว
+                  </p>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="auth-password" className="text-xs font-semibold text-stone-300 block">
+                    รหัสผ่าน (Password)
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="auth-password"
+                      type={showAuthPassword ? 'text' : 'password'}
+                      autoComplete={authTab === 'login' ? 'current-password' : 'new-password'}
+                      value={authPassword}
+                      onChange={(e) => setAuthPassword(e.target.value)}
+                      placeholder="อย่างน้อย 6 ตัวอักษร"
+                      maxLength={64}
+                      className="w-full px-3 py-2 pr-9 rounded-md bg-[#0b0e17] border border-stone-700 focus:border-amber-400 focus:outline-none text-sm text-stone-100 placeholder:text-stone-500"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAuthPassword((p) => !p)}
+                      aria-label={showAuthPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-amber-300 cursor-pointer"
+                    >
+                      {showAuthPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {authTab === 'register' && (
+                  <>
+                    <div className="space-y-1">
+                      <label htmlFor="auth-confirm-password" className="text-xs font-semibold text-stone-300 block">
+                        ยืนยันรหัสผ่าน
+                      </label>
+                      <input
+                        id="auth-confirm-password"
+                        type={showAuthPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={authConfirmPassword}
+                        onChange={(e) => setAuthConfirmPassword(e.target.value)}
+                        placeholder="กรอกรหัสผ่านอีกครั้ง"
+                        maxLength={64}
+                        className="w-full px-3 py-2 rounded-md bg-[#0b0e17] border border-stone-700 focus:border-amber-400 focus:outline-none text-sm text-stone-100 placeholder:text-stone-500"
+                        required
+                      />
+                    </div>
+
+                    {!authUser && serverCharacters.length > 0 && (
+                      <label className="flex items-start gap-2 text-[11px] text-amber-200/90 cursor-pointer select-none pt-1">
+                        <input
+                          type="checkbox"
+                          checked={migrateGuest}
+                          onChange={(e) => setMigrateGuest(e.target.checked)}
+                          className="accent-amber-500 w-3.5 h-3.5 mt-0.5 shrink-0 cursor-pointer"
+                        />
+                        <span>ย้ายตัวละครปัจจุบันในเครื่องนี้ ({serverCharacters.length} ตัว) เข้าไอดีใหม่</span>
+                      </label>
+                    )}
+                  </>
+                )}
+
+                {authError && (
+                  <div className="px-3 py-2 rounded bg-rose-950/75 border border-rose-500/60 text-xs text-rose-200">
+                    {authError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authBusy}
+                  className="w-full py-2.5 rounded-md bg-amber-500 hover:bg-amber-400 disabled:bg-stone-700 disabled:text-stone-400 text-stone-950 font-bold text-sm cursor-pointer transition-colors"
+                >
+                  {authBusy
+                    ? 'กำลังดำเนินการ...'
+                    : authTab === 'login'
+                      ? 'เข้าสู่ระบบ'
+                      : 'สมัครไอดี & เข้าสู่ระบบ'}
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 };

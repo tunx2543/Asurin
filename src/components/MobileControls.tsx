@@ -81,7 +81,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           ref={baseRef}
           onPointerDown={(e) => {
             e.preventDefault();
-            e.currentTarget.setPointerCapture(e.pointerId);
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore unsupported pointer capture
+            }
             activePointerRef.current = e.pointerId;
             setDragging(true);
             updateStick(e.clientX, e.clientY);
@@ -94,6 +98,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             if (activePointerRef.current === e.pointerId) resetStick();
           }}
           onPointerCancel={(e) => {
+            if (activePointerRef.current === e.pointerId) resetStick();
+          }}
+          onLostPointerCapture={(e) => {
             if (activePointerRef.current === e.pointerId) resetStick();
           }}
           aria-label="จอยสติ๊กควบคุมทิศทาง"

@@ -210,6 +210,90 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 
+interface AuthSessionRecord {
+  username: string;
+  accountKey: string;
+  expiresAt: number;
+}
+
+const AUTH_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const authSessions = new Map<string, AuthSessionRecord>();
+const authRateLimit = new Map<string, { count: number; resetAt: number }>();
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !keyHex) return false;
+  try {
+    const keyBuf = Buffer.from(keyHex, 'hex');
+    const derived = crypto.scryptSync(password, salt, 64);
+    if (keyBuf.length !== derived.length) return false;
+    return crypto.timingSafeEqual(keyBuf, derived);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeUsername(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+}
+
+function isValidUsername(username: string): boolean {
+  return /^[a-z0-9_]{3,20}$/.test(username);
+}
+
+function issueAuthSession(username: string, accountKey: string): string {
+  const token = crypto.randomBytes(32).toString('hex');
+  authSessions.set(token, {
+    username,
+    accountKey,
+    expiresAt: Date.now() + AUTH_SESSION_TTL_MS,
+  });
+  return token;
+}
+
+function getAuthSessionByToken(token?: string | null): AuthSessionRecord | null {
+  if (!token || typeof token !== 'string') return null;
+  const clean = token.trim();
+  const sess = authSessions.get(clean);
+  if (!sess) return null;
+  if (Date.now() > sess.expiresAt) {
+    authSessions.delete(clean);
+    return null;
+  }
+  return sess;
+}
+
+function extractBearerToken(req: express.Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || typeof header !== 'string') return null;
+  const match = header.match(/^Bearer\s+(\S+)$/i);
+  return match ? match[1] : null;
+}
+
+function checkAuthRateLimit(ip: string, maxRequests = 20, windowMs = 60_000): boolean {
+  const now = Date.now();
+  const entry = authRateLimit.get(ip);
+  if (!entry || now > entry.resetAt) {
+    authRateLimit.set(ip, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxRequests) return false;
+  entry.count += 1;
+  return true;
+}
+
+function isRegisteredAccountKey(accountKey: string): boolean {
+  return accountKey.startsWith('usr_');
+}
+
 interface ClientSession {
   ws: WebSocket;
   player: PlayerState | null;
@@ -816,8 +900,14 @@ let cachedBossStatuses: BossStatusEntry[] = buildBossStatuses(Date.now());
 let cachedRankings: ServerRankingsView = buildServerRankings(Date.now());
 
 function sendTo(ws: WebSocket, msg: ServerMessage) {
-  if (ws.readyState === WebSocket.OPEN) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  if (msg.type === 'state' && ws.bufferedAmount > 2 * 1024 * 1024) {
+    return;
+  }
+  try {
     ws.send(JSON.stringify(msg));
+  } catch (err) {
+    console.warn('[ws] send failed:', err instanceof Error ? err.message : err);
   }
 }
 
@@ -2849,9 +2939,28 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
   if (!session) return;
   const now = Date.now();
 
+  if (msg.type === 'ping') {
+    sendTo(ws, { type: 'pong', ts: now });
+    return;
+  }
+
   if (msg.type === 'join') {
     const id = nextUid('plr');
-    const accountKey = (msg.accountKey || 'default').trim().slice(0, 64) || 'default';
+    const authSess = getAuthSessionByToken(msg.authToken);
+    let accountKey = (msg.accountKey || 'default').trim().slice(0, 64) || 'default';
+    if (authSess) {
+      accountKey = authSess.accountKey;
+    } else if (isRegisteredAccountKey(accountKey)) {
+      sendTo(ws, { type: 'kicked', reason: 'กรุณาเข้าสู่ระบบด้วยไอดีและรหัสผ่านใหม่อีกครั้ง' });
+      setTimeout(() => {
+        try {
+          if (ws.readyState === WebSocket.OPEN) ws.close(4001, 'Auth required');
+        } catch {
+          // ignore
+        }
+      }, 80);
+      return;
+    }
     const banRecord = serverDb.isBanned(accountKey, msg.name);
     if (banRecord) {
       const reasonText = `บัญชีของคุณถูกแบนจากเซิร์ฟเวอร์: ${banRecord.reason} (โดย ${banRecord.bannedBy})`;
@@ -2865,13 +2974,25 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       }, 80);
       return;
     }
-    const dbSaved = msg.characterId ? serverDb.getCharacter(msg.characterId) : null;
+    const existingDbChar = msg.characterId ? serverDb.getCharacter(msg.characterId) : null;
+    if (
+      existingDbChar &&
+      isRegisteredAccountKey(existingDbChar.accountKey || '') &&
+      existingDbChar.accountKey !== accountKey
+    ) {
+      sendTo(ws, { type: 'kicked', reason: 'ไม่มีสิทธิ์เข้าใช้งานตัวละครของไอดีอื่น' });
+      return;
+    }
+    const dbSaved =
+      existingDbChar && (existingDbChar.accountKey || 'default') === accountKey
+        ? existingDbChar
+        : null;
     const rawSaved = dbSaved ?? msg.savedPlayer;
     const hydrated = rawSaved ? hydrateSavedPlayer(rawSaved, id, Boolean(dbSaved)) : null;
     const defaultJob = msg.race === 'asura' ? 'apprentice' : 'cadet';
     const player = hydrated ?? createStarterPlayer(id, msg.name, msg.classId ?? defaultJob, msg.fashion);
     player.accountKey = accountKey;
-    player.characterId = msg.characterId || hydrated?.characterId || nextUid('chr');
+    player.characterId = dbSaved?.characterId || (!existingDbChar ? msg.characterId : undefined) || nextUid('chr');
     player.partyId = null;
     player.activeDuelId = null;
     player.activityStats = ensureFreshDailyActivityStats(player.activityStats, now);
@@ -2906,6 +3027,26 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       player.hp = player.maxHp;
       player.mp = player.maxMp;
     }
+    // Cleanly replace any stale/half-open session for the exact same character on reconnect
+    for (const [otherWs, otherSess] of Array.from(sessions.entries())) {
+      if (otherWs === ws || !otherSess.player) continue;
+      if (
+        otherSess.player.accountKey === accountKey &&
+        otherSess.player.characterId === player.characterId
+      ) {
+        persistPlayer(otherSess.player, true);
+        otherSess.player = null;
+        sessions.delete(otherWs);
+        try {
+          if (otherWs.readyState === WebSocket.OPEN || otherWs.readyState === WebSocket.CONNECTING) {
+            otherWs.terminate();
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     session.player = player;
     if (player.guildId && guilds.has(player.guildId)) {
       const g = guilds.get(player.guildId)!;
@@ -10259,14 +10400,51 @@ async function startServer() {
     }
   });
 
-  wss.on('connection', (ws) => {
-    sessions.set(ws, { ws, player: null, lastSwingAt: 0, lastAttackVfx: undefined, lastPetSkillAt: 0 });
-    ws.on('message', (raw) => {
+  const aliveByWs = new WeakMap<WebSocket, boolean>();
+  const wsHeartbeat = setInterval(() => {
+    for (const client of wss.clients) {
+      if (aliveByWs.get(client) === false) {
+        try {
+          client.terminate();
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      aliveByWs.set(client, false);
       try {
-        const msg = JSON.parse(raw.toString()) as ClientMessage;
-        handleClientMessage(ws, msg);
+        if (client.readyState === WebSocket.OPEN) {
+          client.ping();
+        }
       } catch {
-        // Ignore malformed packets
+        // ignore
+      }
+    }
+  }, 20000);
+  wss.on('close', () => clearInterval(wsHeartbeat));
+
+  wss.on('connection', (ws) => {
+    aliveByWs.set(ws, true);
+    sessions.set(ws, { ws, player: null, lastSwingAt: 0, lastAttackVfx: undefined, lastPetSkillAt: 0 });
+    ws.on('pong', () => {
+      aliveByWs.set(ws, true);
+    });
+    ws.on('error', (err) => {
+      console.warn('[ws] client socket error:', err instanceof Error ? err.message : err);
+    });
+    ws.on('message', (raw) => {
+      aliveByWs.set(ws, true);
+      let msg: ClientMessage;
+      try {
+        msg = JSON.parse(raw.toString()) as ClientMessage;
+      } catch {
+        // Ignore malformed JSON packets
+        return;
+      }
+      try {
+        handleClientMessage(ws, msg);
+      } catch (err) {
+        console.error('[ws] handleClientMessage error for', msg?.type, err);
       }
     });
     ws.on('close', () => {
@@ -10303,8 +10481,94 @@ async function startServer() {
     });
   });
 
+  app.post('/api/auth/register', (req, res) => {
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    if (!checkAuthRateLimit(`reg:${ip}`, 15, 60_000)) {
+      res.status(429).json({ error: 'ลองใหม่อีกครั้งในอีกสักครู่' });
+      return;
+    }
+    const body = req.body as { username?: unknown; password?: unknown; migrateGuestKey?: unknown } | undefined;
+    const username = normalizeUsername(body?.username);
+    const password = typeof body?.password === 'string' ? body.password : '';
+    if (!isValidUsername(username)) {
+      res.status(400).json({ error: 'ไอดีต้องใช้ตัวอักษรภาษาอังกฤษพิมพ์เล็ก ตัวเลข หรือ _ ความยาว 3-20 ตัว' });
+      return;
+    }
+    if (password.length < 6 || password.length > 64) {
+      res.status(400).json({ error: 'รหัสผ่านต้องมีความยาว 6-64 ตัวอักษร' });
+      return;
+    }
+    if (serverDb.getAccount(username)) {
+      res.status(409).json({ error: 'ไอดีนี้ถูกใช้งานแล้ว กรุณาเลือกไอดีอื่น' });
+      return;
+    }
+    const account = serverDb.createAccount(username, hashPassword(password));
+    let migratedCount = 0;
+    const migrateGuestKey =
+      typeof body?.migrateGuestKey === 'string' ? body.migrateGuestKey.trim().slice(0, 64) : '';
+    if (/^acc_[a-z0-9_-]{4,60}$/i.test(migrateGuestKey)) {
+      migratedCount = serverDb.migrateGuestToAccount(migrateGuestKey, account.accountKey);
+    }
+    const token = issueAuthSession(account.username, account.accountKey);
+    res.json({
+      ok: true,
+      token,
+      user: { username: account.username, accountKey: account.accountKey },
+      migratedCount,
+    });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    if (!checkAuthRateLimit(`login:${ip}`, 25, 60_000)) {
+      res.status(429).json({ error: 'พยายามเข้าสู่ระบบบ่อยเกินไป กรุณารอสักครู่' });
+      return;
+    }
+    const body = req.body as { username?: unknown; password?: unknown } | undefined;
+    const username = normalizeUsername(body?.username);
+    const password = typeof body?.password === 'string' ? body.password : '';
+    if (!isValidUsername(username) || !password) {
+      res.status(400).json({ error: 'ไอดีหรือรหัสผ่านไม่ถูกต้อง' });
+      return;
+    }
+    const account = serverDb.getAccount(username);
+    if (!account || !verifyPassword(password, account.passwordHash)) {
+      res.status(401).json({ error: 'ไอดีหรือรหัสผ่านไม่ถูกต้อง' });
+      return;
+    }
+    serverDb.touchAccountLogin(account.username);
+    const token = issueAuthSession(account.username, account.accountKey);
+    res.json({
+      ok: true,
+      token,
+      user: { username: account.username, accountKey: account.accountKey },
+    });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const token = extractBearerToken(req);
+    const sess = getAuthSessionByToken(token);
+    if (!sess) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    res.json({ ok: true, user: { username: sess.username, accountKey: sess.accountKey } });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) authSessions.delete(token);
+    res.json({ ok: true });
+  });
+
   app.get('/api/characters', (req, res) => {
-    const accountKey = String(req.query.accountKey || 'default').trim().slice(0, 64) || 'default';
+    const authSess = getAuthSessionByToken(extractBearerToken(req));
+    const requestedKey = String(req.query.accountKey || 'default').trim().slice(0, 64) || 'default';
+    if (isRegisteredAccountKey(requestedKey) && (!authSess || authSess.accountKey !== requestedKey)) {
+      res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนโหลดตัวละครของไอดีนี้' });
+      return;
+    }
+    const accountKey = authSess && isRegisteredAccountKey(requestedKey) ? authSess.accountKey : requestedKey;
     res.json({ characters: serverDb.listCharactersByAccount(accountKey) });
   });
 
@@ -10314,13 +10578,27 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid character payload' });
       return;
     }
+    const authSess = getAuthSessionByToken(extractBearerToken(req));
+    const requestedKey = (body.accountKey || 'default').trim().slice(0, 64) || 'default';
+    if (isRegisteredAccountKey(requestedKey) && (!authSess || authSess.accountKey !== requestedKey)) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
     const existingServerChar = body.characterId ? serverDb.getCharacter(String(body.characterId)) : null;
+    if (
+      existingServerChar &&
+      isRegisteredAccountKey(existingServerChar.accountKey || '') &&
+      (!authSess || authSess.accountKey !== existingServerChar.accountKey)
+    ) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
     const hydrated = hydrateSavedPlayer(body, body.id || nextUid('plr'), false);
     if (!hydrated) {
       res.status(400).json({ error: 'Failed to hydrate character' });
       return;
     }
-    hydrated.accountKey = (body.accountKey || 'default').trim().slice(0, 64) || 'default';
+    hydrated.accountKey = authSess && isRegisteredAccountKey(requestedKey) ? authSess.accountKey : requestedKey;
     hydrated.characterId = body.characterId || nextUid('chr');
     hydrated.isGm = Boolean(
       existingServerChar?.isGm && (existingServerChar.accountKey || 'default') === hydrated.accountKey,
@@ -10331,7 +10609,22 @@ async function startServer() {
 
   app.delete('/api/characters/:characterId', (req, res) => {
     const characterId = String(req.params.characterId || '').trim();
-    const accountKey = req.query.accountKey ? String(req.query.accountKey).trim() : undefined;
+    const authSess = getAuthSessionByToken(extractBearerToken(req));
+    const existing = serverDb.getCharacter(characterId);
+    if (
+      existing &&
+      isRegisteredAccountKey(existing.accountKey || '') &&
+      (!authSess || authSess.accountKey !== existing.accountKey)
+    ) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const requestedKey = req.query.accountKey ? String(req.query.accountKey).trim() : undefined;
+    if (requestedKey && isRegisteredAccountKey(requestedKey) && (!authSess || authSess.accountKey !== requestedKey)) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const accountKey = authSess && requestedKey && isRegisteredAccountKey(requestedKey) ? authSess.accountKey : requestedKey;
     const deleted = serverDb.deleteCharacter(characterId, accountKey);
     res.json({ ok: deleted });
   });

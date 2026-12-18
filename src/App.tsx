@@ -26,6 +26,7 @@ import {
   resolveMapPosition,
 } from './shared/rules';
 import type {
+  AuthUserInfo,
   BaseStats,
   ChatMessage,
   ClientMessage,
@@ -136,7 +137,14 @@ interface PendingInvite {
 }
 
 export default function App() {
-  const [accountKey] = useState<string>(() => getOrCreateAccountKey());
+  const [guestAccountKey] = useState<string>(() => getOrCreateAccountKey());
+  const [authSession, setAuthSession] = useState<{
+    token: string;
+    user: AuthUserInfo;
+  } | null>(null);
+  const authSessionRef = useRef<{ token: string; user: AuthUserInfo } | null>(null);
+  authSessionRef.current = authSession;
+  const accountKey = authSession?.user.accountKey ?? guestAccountKey;
   const [gameState, setGameState] = useState<GamePhase>('title');
   const [savedPlayer, setSavedPlayer] = useState<Partial<PlayerState> | null>(() => loadSavedPlayer());
   const [serverCharacters, setServerCharacters] = useState<SavedCharacterSummary[]>([]);
@@ -183,6 +191,7 @@ export default function App() {
     height: typeof window !== 'undefined' ? window.innerHeight : 720,
   }));
   const [portraitHintDismissed, setPortraitHintDismissed] = useState(false);
+  const [connStatus, setConnStatus] = useState<'connected' | 'reconnecting' | 'disconnected'>('connected');
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -210,6 +219,24 @@ export default function App() {
   const lastHudSyncRef = useRef(0);
   const lastLocalSwingAtRef = useRef(0);
   const lastLocalBasicAttackAtRef = useRef(0);
+  const lastLocalSaveAtRef = useRef(0);
+  const lastDisconnectNoticeAtRef = useRef(0);
+  const lastServerMsgAtRef = useRef(0);
+  const shouldReconnectRef = useRef(false);
+  const reconnectAttemptsRef = useRef(0);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const heartbeatTimerRef = useRef<number | null>(null);
+  const lastJoinCfgRef = useRef<{
+    name: string;
+    classId: JobId;
+    race?: RaceId;
+    fashion?: Partial<FashionLoadout>;
+    starterStatAlloc?: Partial<BaseStats>;
+    trialLv45?: boolean;
+    saved?: Partial<PlayerState>;
+    characterId?: string;
+  } | null>(null);
+  const connectAndJoinRef = useRef<((cfg: NonNullable<typeof lastJoinCfgRef.current>, isReconnect?: boolean) => void) | null>(null);
   const pinchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
 
@@ -287,11 +314,25 @@ export default function App() {
     hotbarPageRef.current = hotbarPage;
   }, [hotbarPage]);
 
-  const fetchServerCharacters = useCallback(async () => {
+  const fetchServerCharacters = useCallback(async (overrideKey?: string, overrideToken?: string | null) => {
     setLoadingServerChars(true);
     try {
-      const res = await fetch(`/api/characters?accountKey=${encodeURIComponent(accountKey)}`);
-      if (!res.ok) return;
+      const targetKey = overrideKey ?? accountKey;
+      const token = overrideToken !== undefined ? overrideToken : authSessionRef.current?.token;
+      const headers: Record<string, string> = {};
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await fetch(`/api/characters?accountKey=${encodeURIComponent(targetKey)}`, {
+        headers,
+      });
+      if (!res.ok) {
+        if (res.status === 401 && token) {
+          setAuthSession(null);
+          authSessionRef.current = null;
+        }
+        return;
+      }
       const data = (await res.json()) as { characters?: SavedCharacterSummary[] };
       if (Array.isArray(data.characters)) {
         setServerCharacters(data.characters);
@@ -315,6 +356,99 @@ export default function App() {
       setNotice((prev) => (prev?.text === text ? null : prev));
     }, 3200);
   }, []);
+
+  const handleLogin = useCallback(
+    async (username: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          token?: string;
+          user?: AuthUserInfo;
+          error?: string;
+        };
+        if (!res.ok || !data.ok || !data.token || !data.user) {
+          return { ok: false, error: data.error || 'ไอดีหรือรหัสผ่านไม่ถูกต้อง' };
+        }
+        const nextSess = { token: data.token, user: data.user };
+        authSessionRef.current = nextSess;
+        setAuthSession(nextSess);
+        await fetchServerCharacters(data.user.accountKey, data.token);
+        showNotice(`เข้าสู่ระบบไอดี ${data.user.username} สำเร็จ!`, 'success');
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กรุณาลองใหม่' };
+      }
+    },
+    [fetchServerCharacters, showNotice],
+  );
+
+  const handleRegister = useCallback(
+    async (
+      username: string,
+      password: string,
+      migrateGuest: boolean,
+    ): Promise<{ ok: boolean; error?: string; migratedCount?: number }> => {
+      try {
+        const res = await fetch('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username,
+            password,
+            migrateGuestKey: migrateGuest && guestAccountKey.startsWith('acc_') ? guestAccountKey : undefined,
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          token?: string;
+          user?: AuthUserInfo;
+          migratedCount?: number;
+          error?: string;
+        };
+        if (!res.ok || !data.ok || !data.token || !data.user) {
+          return { ok: false, error: data.error || 'สมัครไอดีไม่สำเร็จ กรุณาลองใหม่' };
+        }
+        const nextSess = { token: data.token, user: data.user };
+        authSessionRef.current = nextSess;
+        setAuthSession(nextSess);
+        await fetchServerCharacters(data.user.accountKey, data.token);
+        const migrated = data.migratedCount ?? 0;
+        showNotice(
+          migrated > 0
+            ? `สมัครไอดี ${data.user.username} สำเร็จ! ย้ายตัวละครเดิม ${migrated} ตัวแล้ว`
+            : `สมัครไอดี ${data.user.username} สำเร็จ!`,
+          'success',
+        );
+        return { ok: true, migratedCount: migrated };
+      } catch {
+        return { ok: false, error: 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กรุณาลองใหม่' };
+      }
+    },
+    [fetchServerCharacters, guestAccountKey, showNotice],
+  );
+
+  const handleLogout = useCallback(async () => {
+    const token = authSessionRef.current?.token;
+    if (token) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // ignore network errors on logout
+      }
+    }
+    authSessionRef.current = null;
+    setAuthSession(null);
+    await fetchServerCharacters(guestAccountKey, null);
+    showNotice('ออกจากระบบไอดีแล้ว (กลับสู่โหมดเครื่องนี้)', 'info');
+  }, [fetchServerCharacters, guestAccountKey, showNotice]);
 
   const toggleFullscreen = useCallback(async () => {
     const doc = document as Document & {
@@ -376,12 +510,83 @@ export default function App() {
     }
   }, [showNotice]);
 
-  const sendMsg = useCallback((msg: ClientMessage) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(msg));
+  const clearReconnectTimers = useCallback(() => {
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (heartbeatTimerRef.current !== null) {
+      window.clearInterval(heartbeatTimerRef.current);
+      heartbeatTimerRef.current = null;
     }
   }, []);
+
+  const triggerReconnectNow = useCallback(() => {
+    if (!shouldReconnectRef.current || gameStateRef.current === 'title') return;
+    const baseCfg = lastJoinCfgRef.current;
+    if (!baseCfg) return;
+    const currentWs = wsRef.current;
+    if (currentWs && currentWs.readyState === WebSocket.CONNECTING) return;
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    const latestSelf = snapshotRef.current?.self;
+    connectAndJoinRef.current?.(
+      {
+        ...baseCfg,
+        name: latestSelf?.name ?? baseCfg.name,
+        classId: latestSelf?.classId ?? baseCfg.classId,
+        race: latestSelf?.race ?? baseCfg.race,
+        fashion: latestSelf?.fashion ?? baseCfg.fashion,
+        characterId: latestSelf?.characterId ?? baseCfg.characterId,
+        saved: latestSelf ?? baseCfg.saved,
+        trialLv45: false,
+        starterStatAlloc: undefined,
+      },
+      true,
+    );
+  }, []);
+
+  const scheduleReconnect = useCallback(() => {
+    if (!shouldReconnectRef.current || gameStateRef.current === 'title') return;
+    if (reconnectTimerRef.current !== null) return;
+    setConnStatus('reconnecting');
+    const attempt = reconnectAttemptsRef.current;
+    reconnectAttemptsRef.current = Math.min(attempt + 1, 10);
+    const delayMs = Math.min(4000, 700 + attempt * 600);
+    reconnectTimerRef.current = window.setTimeout(() => {
+      reconnectTimerRef.current = null;
+      triggerReconnectNow();
+    }, delayMs);
+  }, [triggerReconnectNow]);
+
+  const sendMsg = useCallback(
+    (msg: ClientMessage) => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify(msg));
+          return;
+        } catch {
+          // Fall through to reconnect handling
+        }
+      }
+      if (msg.type === 'move' || msg.type === 'ping') return;
+      const nowMs = Date.now();
+      if (nowMs - lastDisconnectNoticeAtRef.current > 2500) {
+        lastDisconnectNoticeAtRef.current = nowMs;
+        showNotice('การเชื่อมต่อเซิร์ฟเวอร์ขัดข้อง กำลังเชื่อมต่อใหม่อัตโนมัติ...', 'warning');
+      }
+      if (shouldReconnectRef.current && gameStateRef.current !== 'title') {
+        setConnStatus('reconnecting');
+        if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+          triggerReconnectNow();
+        }
+      }
+    },
+    [showNotice, triggerReconnectNow],
+  );
 
   const updateSettings = useCallback((patch: Partial<ClientSettings>) => {
     setSettings((prev) => ({
@@ -405,49 +610,139 @@ export default function App() {
   }, [showNotice]);
 
   const connectAndJoin = useCallback(
-    (cfg: {
-      name: string;
-      classId: JobId;
-      race?: RaceId;
-      fashion?: Partial<FashionLoadout>;
-      starterStatAlloc?: Partial<BaseStats>;
-      trialLv45?: boolean;
-      saved?: Partial<PlayerState>;
-      characterId?: string;
-    }) => {
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
+    (
+      cfg: {
+        name: string;
+        classId: JobId;
+        race?: RaceId;
+        fashion?: Partial<FashionLoadout>;
+        starterStatAlloc?: Partial<BaseStats>;
+        trialLv45?: boolean;
+        saved?: Partial<PlayerState>;
+        characterId?: string;
+      },
+      isReconnect = false,
+    ) => {
+      shouldReconnectRef.current = true;
+      lastJoinCfgRef.current = cfg;
+      clearReconnectTimers();
+
+      const prevWs = wsRef.current;
+      wsRef.current = null;
+      if (prevWs) {
+        try {
+          prevWs.onclose = null;
+          prevWs.onerror = null;
+          prevWs.onmessage = null;
+          prevWs.close();
+        } catch {
+          // ignore
+        }
       }
 
+      setConnStatus(isReconnect ? 'reconnecting' : 'connected');
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
       wsRef.current = ws;
+      lastServerMsgAtRef.current = Date.now();
 
       ws.onopen = () => {
-        ws.send(
-          JSON.stringify({
-            type: 'join',
-            name: cfg.name,
-            classId: cfg.classId,
-            race: cfg.race,
-            fashion: cfg.fashion,
-            starterStatAlloc: cfg.starterStatAlloc,
-            trialLv45: cfg.trialLv45,
-            savedPlayer: cfg.saved,
-            accountKey,
-            characterId: cfg.characterId,
-          } satisfies ClientMessage),
-        );
+        if (wsRef.current !== ws) return;
+        reconnectAttemptsRef.current = 0;
+        lastServerMsgAtRef.current = Date.now();
+        setConnStatus('connected');
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'join',
+              name: cfg.name,
+              classId: cfg.classId,
+              race: cfg.race,
+              fashion: cfg.fashion,
+              starterStatAlloc: cfg.starterStatAlloc,
+              trialLv45: cfg.trialLv45,
+              savedPlayer: cfg.saved,
+              accountKey: authSessionRef.current?.user.accountKey ?? guestAccountKey,
+              authToken: authSessionRef.current?.token,
+              characterId: cfg.characterId,
+            } satisfies ClientMessage),
+          );
+        } catch {
+          scheduleReconnect();
+          return;
+        }
+        if (heartbeatTimerRef.current !== null) {
+          window.clearInterval(heartbeatTimerRef.current);
+        }
+        heartbeatTimerRef.current = window.setInterval(() => {
+          if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
+          if (Date.now() - lastServerMsgAtRef.current > 35000) {
+            try {
+              ws.close();
+            } catch {
+              // ignore
+            }
+            scheduleReconnect();
+            return;
+          }
+          try {
+            ws.send(JSON.stringify({ type: 'ping', ts: Date.now() } satisfies ClientMessage));
+          } catch {
+            scheduleReconnect();
+          }
+        }, 15000);
+        if (isReconnect) {
+          showNotice('เชื่อมต่อเซิร์ฟเวอร์กลับมาเรียบร้อยแล้ว!', 'success');
+        }
+      };
+
+      ws.onerror = () => {
+        if (wsRef.current !== ws) return;
+        // onclose will trigger reconnect; keep status clear
+        if (shouldReconnectRef.current && gameStateRef.current !== 'title') {
+          setConnStatus('reconnecting');
+        }
+      };
+
+      ws.onclose = () => {
+        if (wsRef.current !== ws) return;
+        wsRef.current = null;
+        if (heartbeatTimerRef.current !== null) {
+          window.clearInterval(heartbeatTimerRef.current);
+          heartbeatTimerRef.current = null;
+        }
+        if (shouldReconnectRef.current && gameStateRef.current !== 'title') {
+          scheduleReconnect();
+        } else {
+          setConnStatus('disconnected');
+        }
       };
 
       ws.onmessage = (ev) => {
+        if (wsRef.current !== ws) return;
+        lastServerMsgAtRef.current = Date.now();
         try {
           const msg = JSON.parse(ev.data) as ServerMessage;
+          if (msg.type === 'pong') {
+            return;
+          }
           if (msg.type === 'welcome' || msg.type === 'state') {
             const snap = msg.snapshot;
             const prevSnap = snapshotRef.current;
             snapshotRef.current = snap;
+            if (msg.type === 'welcome' && lastJoinCfgRef.current) {
+              lastJoinCfgRef.current = {
+                ...lastJoinCfgRef.current,
+                name: snap.self.name,
+                classId: snap.self.classId,
+                race: snap.self.race,
+                fashion: snap.self.fashion,
+                characterId: snap.self.characterId,
+                saved: snap.self,
+                trialLv45: false,
+                starterStatAlloc: undefined,
+              };
+            }
 
             const nowMs = Date.now();
             const vitalsChanged =
@@ -568,7 +863,8 @@ export default function App() {
               setGameState('gameover');
             }
 
-            if (msg.type === 'welcome' || vitalsChanged || Math.random() < 0.08) {
+            if (!authSessionRef.current && (msg.type === 'welcome' || vitalsChanged || nowMs - lastLocalSaveAtRef.current >= 10000)) {
+              lastLocalSaveAtRef.current = nowMs;
               try {
                 localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(snap.self));
                 setSavedPlayer(snap.self);
@@ -631,10 +927,13 @@ export default function App() {
           } else if (msg.type === 'saved_ack') {
             showNotice('บันทึกตัวละครลงเซิร์ฟเวอร์เรียบร้อยแล้ว!', 'success');
           } else if (msg.type === 'kicked') {
+            shouldReconnectRef.current = false;
+            clearReconnectTimers();
             showNotice(msg.reason || 'คุณถูกตัดการเชื่อมต่อจากเซิร์ฟเวอร์', 'error');
             ws.close();
             wsRef.current = null;
             snapshotRef.current = null;
+            setConnStatus('disconnected');
             setAutoHunt(false);
             setPendingInvite(null);
             setSelectedPeerUid(null);
@@ -649,8 +948,58 @@ export default function App() {
         }
       };
     },
-    [accountKey, showNotice],
+    [guestAccountKey, clearReconnectTimers, scheduleReconnect, showNotice],
   );
+
+  useEffect(() => {
+    connectAndJoinRef.current = connectAndJoin;
+  }, [connectAndJoin]);
+
+  // Recover WebSocket immediately when returning from background tab or regaining network
+  useEffect(() => {
+    const checkConnectionHealth = () => {
+      if (!shouldReconnectRef.current || gameStateRef.current === 'title') return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        triggerReconnectNow();
+        return;
+      }
+      if (ws.readyState === WebSocket.OPEN) {
+        if (Date.now() - lastServerMsgAtRef.current > 20000) {
+          try {
+            ws.send(JSON.stringify({ type: 'ping', ts: Date.now() } satisfies ClientMessage));
+          } catch {
+            triggerReconnectNow();
+          }
+        }
+      }
+    };
+    const onVisible = () => {
+      if (!document.hidden) checkConnectionHealth();
+    };
+    window.addEventListener('online', checkConnectionHealth);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('online', checkConnectionHealth);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [triggerReconnectNow]);
+
+  useEffect(() => {
+    return () => {
+      shouldReconnectRef.current = false;
+      clearReconnectTimers();
+      const ws = wsRef.current;
+      wsRef.current = null;
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [clearReconnectTimers]);
 
   const startNewGame = useCallback(
     (
@@ -702,9 +1051,14 @@ export default function App() {
   const deleteServerCharacter = useCallback(
     async (characterId: string) => {
       try {
+        const token = authSessionRef.current?.token;
+        const headers: Record<string, string> = {};
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
         const res = await fetch(
           `/api/characters/${encodeURIComponent(characterId)}?accountKey=${encodeURIComponent(accountKey)}`,
-          { method: 'DELETE' },
+          { method: 'DELETE', headers },
         );
         if (res.ok) {
           setServerCharacters((prev) => prev.filter((c) => c.characterId !== characterId));
@@ -1001,6 +1355,9 @@ export default function App() {
   useEffect(() => {
     const clearInputs = () => {
       keysPressedRef.current.clear();
+      joystickVecRef.current = { sx: 0, sy: 0 };
+      pinchPointersRef.current.clear();
+      pinchStartRef.current = null;
     };
     const onVisibilityChange = () => {
       if (document.hidden) clearInputs();
@@ -1689,11 +2046,15 @@ export default function App() {
     return (
       <>
         <TitleScreen
+          authUser={authSession?.user ?? null}
           serverCharacters={serverCharacters}
           loadingServerChars={loadingServerChars}
-          savedPlayer={savedPlayer}
+          savedPlayer={authSession ? null : savedPlayer}
           isFullscreen={isFullscreen}
           onToggleFullscreen={() => void toggleFullscreen()}
+          onLogin={handleLogin}
+          onRegister={handleRegister}
+          onLogout={handleLogout}
           onStartNew={startNewGame}
           onContinueServerChar={continueServerCharacter}
           onDeleteServerChar={(id) => void deleteServerCharacter(id)}
@@ -1739,6 +2100,12 @@ export default function App() {
             if (pinchPointersRef.current.size < 2) pinchStartRef.current = null;
           }
         }}
+        onLostPointerCapture={(e) => {
+          if (e.pointerType === 'touch') {
+            pinchPointersRef.current.delete(e.pointerId);
+            if (pinchPointersRef.current.size < 2) pinchStartRef.current = null;
+          }
+        }}
         onWheel={(e) => {
           if (activeModal || activeNpc || gameState !== 'playing') return;
           const delta = e.deltaY > 0 ? -0.05 : 0.05;
@@ -1747,6 +2114,23 @@ export default function App() {
         }}
         className="block w-full h-full cursor-crosshair touch-none"
       />
+
+      {connStatus !== 'connected' && (
+        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 px-3.5 py-2 rounded-md bg-amber-950/95 border border-amber-400/80 text-amber-100 text-xs font-semibold shadow-2xl">
+          <span>
+            {connStatus === 'reconnecting'
+              ? 'กำลังเชื่อมต่อเซิร์ฟเวอร์ใหม่อัตโนมัติ...'
+              : 'ขาดการเชื่อมต่อกับเซิร์ฟเวอร์'}
+          </span>
+          <button
+            type="button"
+            onClick={() => triggerReconnectNow()}
+            className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-[11px] cursor-pointer"
+          >
+            เชื่อมต่อใหม่
+          </button>
+        </div>
+      )}
 
       {notice && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-40 pointer-events-none px-4 py-2 rounded-md bg-[#141722]/95 border border-amber-500/70 text-amber-100 text-xs font-semibold shadow-xl">
@@ -2156,16 +2540,29 @@ export default function App() {
               setGameState('playing');
             }}
             onReturnTitle={() => {
+              shouldReconnectRef.current = false;
+              clearReconnectTimers();
+              lastJoinCfgRef.current = null;
               sendMsg({ type: 'save_character' });
-              try {
-                localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(self));
-                setSavedPlayer(self);
-              } catch {
-                // ignore
+              if (!authSessionRef.current) {
+                try {
+                  localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(self));
+                  setSavedPlayer(self);
+                } catch {
+                  // ignore
+                }
               }
-              wsRef.current?.close();
+              const oldWs = wsRef.current;
               wsRef.current = null;
+              if (oldWs) {
+                try {
+                  oldWs.close();
+                } catch {
+                  // ignore
+                }
+              }
               snapshotRef.current = null;
+              setConnStatus('connected');
               setAutoHunt(false);
               setPendingInvite(null);
               setSelectedPeerUid(null);

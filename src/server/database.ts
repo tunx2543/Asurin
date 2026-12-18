@@ -32,8 +32,17 @@ export interface PersistedGuildSiegeData {
   lastTributeClaimByGuild: Record<string, number>;
 }
 
+export interface RegisteredAccountRecord {
+  username: string;
+  accountKey: string;
+  passwordHash: string;
+  createdAt: number;
+  lastLoginAt: number;
+}
+
 export interface PersistedDatabaseSchema {
   version: number;
+  accounts: Record<string, RegisteredAccountRecord>;
   characters: Record<string, PlayerState>;
   storages: Record<string, StorageVaultData>;
   guilds: Record<string, GuildInfo>;
@@ -68,7 +77,8 @@ export class ServerDatabase {
   constructor(filePath = DEFAULT_DB_PATH) {
     this.filePath = filePath;
     this.data = {
-      version: 2,
+      version: 3,
+      accounts: {},
       characters: {},
       storages: {},
       guilds: {},
@@ -94,7 +104,8 @@ export class ServerDatabase {
       const parsed = JSON.parse(raw) as Partial<PersistedDatabaseSchema>;
       if (parsed && typeof parsed === 'object') {
         this.data = {
-          version: Number(parsed.version ?? 2),
+          version: Number(parsed.version ?? 3),
+          accounts: parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts : {},
           characters: parsed.characters && typeof parsed.characters === 'object' ? parsed.characters : {},
           storages: parsed.storages && typeof parsed.storages === 'object' ? parsed.storages : {},
           guilds: parsed.guilds && typeof parsed.guilds === 'object' ? parsed.guilds : {},
@@ -149,6 +160,65 @@ export class ServerDatabase {
 
   public markDirty(): void {
     this.dirty = true;
+  }
+
+  public getAccount(username: string): RegisteredAccountRecord | null {
+    const key = username.trim().toLowerCase();
+    const rec = this.data.accounts[key];
+    return rec ? cloneJson(rec) : null;
+  }
+
+  public createAccount(username: string, passwordHash: string): RegisteredAccountRecord {
+    const key = username.trim().toLowerCase();
+    const now = Date.now();
+    const record: RegisteredAccountRecord = {
+      username: key,
+      accountKey: `usr_${key}`,
+      passwordHash,
+      createdAt: now,
+      lastLoginAt: now,
+    };
+    this.data.accounts[key] = record;
+    this.dirty = true;
+    this.flush();
+    return cloneJson(record);
+  }
+
+  public touchAccountLogin(username: string): void {
+    const key = username.trim().toLowerCase();
+    const rec = this.data.accounts[key];
+    if (!rec) return;
+    rec.lastLoginAt = Date.now();
+    this.dirty = true;
+    this.flush();
+  }
+
+  public migrateGuestToAccount(guestAccountKey: string, targetAccountKey: string): number {
+    const src = guestAccountKey.trim();
+    const dst = targetAccountKey.trim();
+    if (!src.startsWith('acc_') || !dst.startsWith('usr_') || src === dst) return 0;
+    let moved = 0;
+    for (const ch of Object.values(this.data.characters)) {
+      if ((ch.accountKey || 'default') === src) {
+        ch.accountKey = dst;
+        ch.updatedAt = Date.now();
+        moved += 1;
+      }
+    }
+    const guestVault = this.data.storages[src];
+    if (guestVault && (guestVault.items.length > 0 || guestVault.gold > 0)) {
+      const targetVault = this.data.storages[dst] ?? { items: [], gold: 0 };
+      targetVault.gold = Math.max(0, Math.floor(targetVault.gold + (guestVault.gold || 0)));
+      const mergedItems = [...targetVault.items, ...guestVault.items].slice(0, 120);
+      targetVault.items = mergedItems;
+      this.data.storages[dst] = targetVault;
+      delete this.data.storages[src];
+    }
+    if (moved > 0 || guestVault) {
+      this.dirty = true;
+      this.flush();
+    }
+    return moved;
   }
 
   public saveCharacter(player: PlayerState, flushNow = true): PlayerState {
