@@ -1202,7 +1202,7 @@ function inferWikiNpcRole(rawRole: string, name: string, imgFile = ''): NpcDef['
   if (r.includes('คลัง') || name.includes('ฝากของ') || img === 'death_valley_john.png' || name === 'โตลัส') {
     return 'storage';
   }
-  // Teleporters / Warps / Ships / Trains / Magic Gates / Dungeon Guides
+  // Teleporters / Warps / Ships / Trains / Magic Gates / Dungeon Guides / Caravan Animals
   if (
     r.includes('วาร์ป') ||
     r.includes('เมือง') ||
@@ -1211,8 +1211,12 @@ function inferWikiNpcRole(rawRole: string, name: string, imgFile = ''): NpcDef['
     name.includes('รถไฟ') ||
     name.includes('ประตูเวทมนต์') ||
     name.includes('ผู้นำทาง') ||
+    name.includes('ช้างขนส่ง') ||
+    name.includes('อูฐเดินทาง') ||
     img === 'general_goblin_warp.png' ||
     img === 'general_train_inspector.png' ||
+    img === 'asura_elephent.png' ||
+    img === 'asura_camel.png' ||
     img.startsWith('gate_gate_')
   ) {
     return 'teleporter';
@@ -1227,21 +1231,30 @@ function inferWikiNpcRole(rawRole: string, name: string, imgFile = ''): NpcDef['
   ) {
     return 'blacksmith';
   }
-  // Jobmasters
-  if (r.includes('อาชีพ') || name.includes('เปลี่ยนอาชีพ') || img === 'training_ground_npc_room4_11.png') {
+  // Jobmasters (including guild leaders, association reps & shamans)
+  if (
+    r.includes('อาชีพ') ||
+    name.includes('เปลี่ยนอาชีพ') ||
+    name.includes('หัวหน้าสมาคม') ||
+    name.includes('ตัวแทนสมาคม') ||
+    name.includes('คนทรง') ||
+    img === 'training_ground_npc_room4_11.png'
+  ) {
     return 'jobmaster';
   }
   // Crafters
   if (r.includes('สร้าง') || r.includes('คราฟต์') || name.includes('ช่างตัดเย็บ')) {
     return 'crafter';
   }
-  // Shops
+  // Shops (including น้องตั๊ก pet shop even when rawRole is omitted)
   if (
     r.includes('ร้านค้า') ||
     r.includes('พ่อค้า') ||
     name.includes('ขายของ') ||
     name.includes('คนจ่ายยา') ||
-    name.includes('แม่ค้า')
+    name.includes('แม่ค้า') ||
+    name.includes('น้องตั๊ก') ||
+    img === 'general_pet_npc.png'
   ) {
     return 'shop';
   }

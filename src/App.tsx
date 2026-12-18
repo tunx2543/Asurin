@@ -1909,9 +1909,9 @@ export default function App() {
               soundEngine.playPickup();
               sendMsg({ type: 'buy_item', itemId });
             }}
-            onNpcAction={(npcId: string, action, param?: string) => {
+            onNpcAction={(npcId: string, action, param?: string, message?: string) => {
               soundEngine.playPickup();
-              sendMsg({ type: 'npc_action', npcId, action, param });
+              sendMsg({ type: 'npc_action', npcId, action, param, message });
             }}
             onUpgradeSlot={(payload) =>
               sendMsg({

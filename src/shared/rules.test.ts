@@ -105,10 +105,12 @@ import {
 import {
   ACADEMY_TRAINING_RECOMMENDATIONS,
   ALL_NPC_SHOP_ITEM_IDS,
+  ASURA_CARAVAN_ROUTES,
   ASURA_SHIP_ROUTES,
   ASURA_TRAIN_ROUTES,
   ASURA_UNDERGROUND_TRAIN_ROUTES,
   BUFFY_BLESSINGS,
+  GIFT_WRAP_BOX_ITEM_ID,
   resolveNpcProfile,
 } from './npcCatalog';
 import {
@@ -1543,9 +1545,41 @@ test('per-NPC specialization resolves authentic Asura Online functions, valid sh
     assert.equal(resolveNpcProfile(luluNpc).kind, 'quest_fortune');
   }
 
-  const academyNpc = NPCS.find((n) => n.name.includes('อะคาเดมี') || n.name.includes('อควาเมทีส'));
-  if (academyNpc) {
-    assert.equal(resolveNpcProfile(academyNpc).kind, 'quest_academy');
+  const academyDear = NPCS.find((n) => n.name.includes('อะคาเดมี') && n.name.includes('เดียร์'));
+  assert.ok(academyDear, 'Expected เจ้าหน้าที่ อะคาเดมี เดียร์ in NPCS');
+  const dearSpec = resolveNpcProfile(academyDear);
+  assert.equal(dearSpec.kind, 'quest_academy');
+  assert.equal(dearSpec.canBindRespawn, true);
+  assert.equal(dearSpec.allowGiftWrap, true);
+
+  for (const n of NPCS.filter((x) => x.name.includes('อะคาเดมี') || x.name.includes('เหมยกุ้ยซาน') || x.name.includes('อควาเมทีส'))) {
+    const sp = resolveNpcProfile(n);
+    assert.equal(sp.kind, 'quest_academy', `Expected quest_academy for ${n.mapId}/${n.name}`);
+    assert.equal(sp.canBindRespawn, true, `Expected canBindRespawn for ${n.mapId}/${n.name}`);
+    assert.equal(sp.allowGiftWrap, true, `Expected allowGiftWrap for ${n.mapId}/${n.name}`);
+  }
+  const giftBoxDef = getItemDef(GIFT_WRAP_BOX_ITEM_ID);
+  assert.ok(giftBoxDef && giftBoxDef.wikiId === 31073, 'Gift wrap box item should resolve to wiki_31073');
+
+  for (const n of NPCS.filter((x) => x.name.includes('น้องตั๊ก'))) {
+    assert.equal(n.role, 'shop', `Expected shop role for ${n.mapId}/${n.name}`);
+    assert.equal(resolveNpcProfile(n).kind, 'shop_pet');
+  }
+
+  for (const n of NPCS.filter((x) => x.name.includes('ช้างขนส่ง') || x.name.includes('อูฐเดินทาง'))) {
+    assert.equal(n.role, 'teleporter', `Expected teleporter role for ${n.mapId}/${n.name}`);
+    assert.equal(resolveNpcProfile(n).kind, 'teleporter_caravan');
+  }
+
+  for (const n of NPCS.filter(
+    (x) =>
+      x.name.includes('หัวหน้าสมาคม') ||
+      x.name.includes('ตัวแทนสมาคม') ||
+      x.name.includes('คนทรง') ||
+      x.name === 'สัสดี',
+  )) {
+    assert.equal(n.role, 'jobmaster', `Expected jobmaster role for ${n.mapId}/${n.name}`);
+    assert.equal(resolveNpcProfile(n).kind, 'jobmaster_specialized');
   }
 
   const parvelNpc = NPCS.find((n) => n.name.includes('พาเวลล์'));
@@ -1560,8 +1594,8 @@ test('per-NPC specialization resolves authentic Asura Online functions, valid sh
     assert.equal(resolveNpcProfile(marvelNpc).exchangeGroup, 'gem');
   }
 
-  // All static train, ship, and academy recommendation maps exist
-  for (const r of [...ASURA_TRAIN_ROUTES, ...ASURA_UNDERGROUND_TRAIN_ROUTES, ...ASURA_SHIP_ROUTES]) {
+  // All static train, ship, caravan, and academy recommendation maps exist
+  for (const r of [...ASURA_TRAIN_ROUTES, ...ASURA_UNDERGROUND_TRAIN_ROUTES, ...ASURA_SHIP_ROUTES, ...ASURA_CARAVAN_ROUTES]) {
     assert.ok(MAPS[r.mapId], `Invalid static route mapId: ${r.mapId}`);
   }
   for (const rec of ACADEMY_TRAINING_RECOMMENDATIONS) {

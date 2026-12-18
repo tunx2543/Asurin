@@ -292,6 +292,21 @@ export interface SocketedGem {
   value: number;
 }
 
+export interface WrappedGiftPayload {
+  itemId: string;
+  plusLevel: number;
+  debiumColor?: DebiumColorId;
+  enhanceTier?: number;
+  enhanceStep?: number;
+  rebirthLevel?: number;
+  fusionOptions?: GearBonusOption[];
+  gemSlotType?: GemSlotType;
+  gemSlotLevel?: number;
+  socketedGem?: SocketedGem | null;
+  wrappedBy?: string;
+  message?: string;
+}
+
 export interface InventoryItem {
   uid: string;
   itemId: string;
@@ -305,6 +320,7 @@ export interface InventoryItem {
   gemSlotType?: GemSlotType;
   gemSlotLevel?: number; // 1..3
   socketedGem?: SocketedGem | null;
+  wrappedItem?: WrappedGiftPayload;
 }
 
 export interface EquippedGear {
@@ -875,8 +891,9 @@ export type ClientMessage =
   | {
       type: 'npc_action';
       npcId: string;
-      action: 'buffy_buff' | 'bind_respawn' | 'sell_all_materials' | 'fortune_element';
+      action: 'buffy_buff' | 'bind_respawn' | 'sell_all_materials' | 'fortune_element' | 'gift_wrap';
       param?: string;
+      message?: string;
     }
   | {
       type: 'upgrade_equip';

@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { Compass, Crown, Flame, Gem, Hammer, Heart, MapPin, Package, Plus, Shield, ShieldCheck, Sparkles, Store, Train, Users, X } from 'lucide-react';
+import { Compass, Crown, Flame, Gem, Gift, Hammer, Heart, MapPin, Package, Plus, Shield, ShieldCheck, Sparkles, Store, Train, Users, X } from 'lucide-react';
 import { PLAYER_TITLE_LIST } from '../shared/asuraSystemsData';
 import { CLASSES, MAP_ORDER, MAPS, MONSTERS, QUESTS, SHOP_ITEM_IDS } from '../shared/gameData';
 import {
   ACADEMY_TRAINING_RECOMMENDATIONS,
   BUFFY_BLESSINGS,
+  GIFT_WRAP_BOX_ITEM_ID,
+  GIFT_WRAP_FEE_GOLD,
   resolveNpcProfile,
 } from '../shared/npcCatalog';
 import {
@@ -82,8 +84,9 @@ interface GameModalsProps {
   onBuyItem: (itemId: string) => void;
   onNpcAction: (
     npcId: string,
-    action: 'buffy_buff' | 'bind_respawn' | 'sell_all_materials' | 'fortune_element',
+    action: 'buffy_buff' | 'bind_respawn' | 'sell_all_materials' | 'fortune_element' | 'gift_wrap',
     param?: string,
+    message?: string,
   ) => void;
   onUpgradeSlot: (payload: {
     slot: EquipSlot;
@@ -232,6 +235,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const [worldMapSlug, setWorldMapSlug] = useState<string | null>(null);
   const [statusTab, setStatusTab] = useState<'stats' | 'skills'>('stats');
   const [assignSkillId, setAssignSkillId] = useState<string | null>(null);
+  const [giftTargetUid, setGiftTargetUid] = useState<string>('');
+  const [giftMessage, setGiftMessage] = useState<string>('');
   const cls = CLASSES[self.classId] ?? CLASSES.cadet;
   const derived = calculateDerivedStats(
     self.baseStats,
@@ -876,50 +881,151 @@ export const GameModals: React.FC<GameModalsProps> = ({
             {/* QUEST NPCs: Academy / Fortune / Monk / Gordon / Hunter / Commander / Local */}
             {activeNpc.role === 'quest' && (
               <div className="space-y-4">
-                {activeNpcSpec.kind === 'quest_academy' && (
-                  <div className="space-y-2.5">
-                    <div className="text-xs font-bold text-sky-300">
-                      แผนที่เก็บเลเวลที่อะคาเดมีแนะนำสำหรับตัวคุณ (Lv.{self.level})
-                    </div>
-                    <div className="space-y-2">
-                      {ACADEMY_TRAINING_RECOMMENDATIONS.map((rec) => {
-                        const isMatch = self.level >= rec.minLv && self.level <= rec.maxLv;
-                        return (
-                          <div
-                            key={rec.mapId}
-                            className={`flex items-center justify-between gap-3 p-3 rounded-md border ${
-                              isMatch
-                                ? 'bg-sky-950/35 border-sky-400/70'
-                                : 'bg-[#0e1119] border-stone-700/80'
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
-                                <span>{rec.label}</span>
-                                {isMatch && (
-                                  <span className="px-1.5 py-0.5 rounded bg-sky-500 text-stone-950 text-[10px] font-bold">
-                                    เหมาะกับเลเวลคุณ!
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[11px] text-stone-300 mt-0.5">{rec.tip}</div>
+                {activeNpcSpec.kind === 'quest_academy' && (() => {
+                  const wrappableItems = self.inventory.filter((it) => !it.wrappedItem && Boolean(getItemDef(it.itemId)));
+                  const selectedGiftItem = wrappableItems.find((it) => it.uid === giftTargetUid) ?? wrappableItems[0] ?? null;
+                  const canAffordWrap = self.gold >= GIFT_WRAP_FEE_GOLD;
+                  return (
+                    <div className="space-y-3">
+                      {activeNpcSpec.canBindRespawn && (
+                        <div className="p-3.5 rounded-md bg-[#0e1119] border border-sky-500/40 flex flex-wrap items-center justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <div className="text-xs font-bold text-sky-200 flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 text-sky-400" />
+                              บันทึกเมืองเกิด (Save Point)
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onWarpMap(rec.mapId);
-                                onCloseModal();
-                              }}
-                              className="px-3 py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs shrink-0 cursor-pointer"
-                            >
-                              วาร์ปฝึกฝน
-                            </button>
+                            <div className="text-[11px] text-stone-300">
+                              จุดเกิดปัจจุบัน: <strong className="text-sky-300">{respawnMapName}</strong> (บันทึกฟรี + ฟื้นฟู HP/MP เต็ม 100%)
+                            </div>
                           </div>
-                        );
-                      })}
+                          <button
+                            type="button"
+                            onClick={() => onNpcAction(activeNpc.id, 'bind_respawn')}
+                            className="px-4 py-2 rounded-md bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs cursor-pointer shrink-0"
+                          >
+                            บันทึกเมืองเกิดที่นี่
+                          </button>
+                        </div>
+                      )}
+
+                      {activeNpcSpec.allowGiftWrap && (
+                        <div className="p-3.5 rounded-md bg-[#0e1119] border border-pink-500/40 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <AsuraItemIcon
+                                itemId={GIFT_WRAP_BOX_ITEM_ID}
+                                wikiId={31073}
+                                size={26}
+                                alt="กล่องของขวัญ"
+                                className="rounded border border-pink-500/40 bg-[#141824]"
+                              />
+                              <div>
+                                <div className="text-xs font-bold text-pink-200 flex items-center gap-1.5">
+                                  <Gift className="w-3.5 h-3.5 text-pink-400" />
+                                  บริการห่อของขวัญ (Gift Wrap)
+                                </div>
+                                <div className="text-[11px] text-stone-400">
+                                  ห่อไอเทมในกระเป๋าเป็นกล่องของขวัญ (ค่าบริการ {GIFT_WRAP_FEE_GOLD.toLocaleString()} G)
+                                </div>
+                              </div>
+                            </div>
+                            <span className="text-xs font-mono-num text-amber-300">
+                              ทอง: {self.gold.toLocaleString()} G
+                            </span>
+                          </div>
+
+                          {wrappableItems.length === 0 ? (
+                            <p className="text-xs text-stone-500 py-1">ไม่มีไอเทมในกระเป๋าที่สามารถห่อของขวัญได้</p>
+                          ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                              <select
+                                aria-label="เลือกไอเทมที่จะห่อของขวัญ"
+                                value={selectedGiftItem?.uid ?? ''}
+                                onChange={(e) => setGiftTargetUid(e.target.value)}
+                                className="sm:col-span-5 px-2.5 py-2 rounded bg-[#141824] border border-stone-700 text-xs text-stone-100"
+                              >
+                                {wrappableItems.map((it) => {
+                                  const d = getItemDef(it.itemId);
+                                  if (!d) return null;
+                                  return (
+                                    <option key={it.uid} value={it.uid}>
+                                      {d.name}
+                                      {it.plusLevel > 0 ? ` +${it.plusLevel}` : ''}
+                                      {it.quantity > 1 ? ` (x${it.quantity})` : ''}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                              <input
+                                type="text"
+                                maxLength={60}
+                                value={giftMessage}
+                                onChange={(e) => setGiftMessage(e.target.value)}
+                                placeholder="ข้อความบนกล่อง (ไม่บังคับ)"
+                                className="sm:col-span-4 px-2.5 py-2 rounded bg-[#141824] border border-stone-700 text-xs text-stone-100 placeholder:text-stone-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={!selectedGiftItem || !canAffordWrap}
+                                onClick={() => {
+                                  if (!selectedGiftItem) return;
+                                  onNpcAction(activeNpc.id, 'gift_wrap', selectedGiftItem.uid, giftMessage);
+                                  setGiftMessage('');
+                                }}
+                                className="sm:col-span-3 px-3 py-2 rounded bg-pink-500 hover:bg-pink-400 disabled:bg-stone-800 disabled:text-stone-500 text-white font-bold text-xs cursor-pointer"
+                              >
+                                ห่อของขวัญ ({GIFT_WRAP_FEE_GOLD}G)
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="space-y-2.5">
+                        <div className="text-xs font-bold text-sky-300">
+                          แผนที่เก็บเลเวลที่อะคาเดมีแนะนำสำหรับตัวคุณ (Lv.{self.level})
+                        </div>
+                        <div className="space-y-2">
+                          {ACADEMY_TRAINING_RECOMMENDATIONS.map((rec) => {
+                            const isMatch = self.level >= rec.minLv && self.level <= rec.maxLv;
+                            return (
+                              <div
+                                key={rec.mapId}
+                                className={`flex items-center justify-between gap-3 p-3 rounded-md border ${
+                                  isMatch
+                                    ? 'bg-sky-950/35 border-sky-400/70'
+                                    : 'bg-[#0e1119] border-stone-700/80'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                                    <span>{rec.label}</span>
+                                    {isMatch && (
+                                      <span className="px-1.5 py-0.5 rounded bg-sky-500 text-stone-950 text-[10px] font-bold">
+                                        เหมาะกับเลเวลคุณ!
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-stone-300 mt-0.5">{rec.tip}</div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onWarpMap(rec.mapId);
+                                    onCloseModal();
+                                  }}
+                                  className="px-3 py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs shrink-0 cursor-pointer"
+                                >
+                                  วาร์ปฝึกฝน
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {activeNpcSpec.kind === 'quest_fortune' && (
                   <div className="p-3.5 rounded-md bg-[#0e1119] border border-violet-500/50 space-y-3">
@@ -1240,7 +1346,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       )}
                       {activeNpcSpec.kind === 'teleporter_train'
                         ? 'เส้นทางรถไฟสายนี้'
-                        : 'ท่าเรือปลายทางเดินสมุทร'}
+                        : activeNpcSpec.kind === 'teleporter_caravan'
+                          ? 'เส้นทางกองคาราวาน (ช้างขนส่ง / อูฐเดินทาง)'
+                          : 'ท่าเรือปลายทางเดินสมุทร'}
                     </div>
                     {activeNpcSpec.warpRoutes.map((rt) => {
                       const isHere = self.mapId === rt.mapId;
@@ -1913,6 +2021,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   self.inventory.map((inv) => {
                     const def = getItemDef(inv.itemId);
                     if (!def) return null;
+                    const wrappedDef = inv.wrappedItem ? getItemDef(inv.wrappedItem.itemId) : null;
                     const curRebirth = self.rebirthCount ?? 0;
                     const equipAllowed = def.equipSlot ? canEquipItemForJob(def, self.classId, curRebirth, self.level) : false;
                     const needsRebirth = Boolean(def.requiredRebirth && curRebirth < def.requiredRebirth);
@@ -1932,21 +2041,25 @@ export const GameModals: React.FC<GameModalsProps> = ({
                           />
                           <div className="min-w-0">
                             <div className="text-xs font-semibold text-stone-100">
-                              {def.name}
-                              {inv.plusLevel > 0 ? ` +${inv.plusLevel}` : ''}
-                              {inv.quantity > 1 ? ` (x${inv.quantity})` : ''}
+                              {inv.wrappedItem && wrappedDef
+                                ? `กล่องของขวัญ (${wrappedDef.name}${inv.wrappedItem.plusLevel > 0 ? ` +${inv.wrappedItem.plusLevel}` : ''})`
+                                : `${def.name}${inv.plusLevel > 0 ? ` +${inv.plusLevel}` : ''}${inv.quantity > 1 ? ` (x${inv.quantity})` : ''}`}
                             </div>
-                            <div className="text-[11px] text-stone-400 truncate">{def.description}</div>
+                            <div className="text-[11px] text-stone-400 truncate">
+                              {inv.wrappedItem
+                                ? `ห่อโดย ${inv.wrappedItem.wrappedBy ?? 'นักผจญภัย'}${inv.wrappedItem.message ? ` · "${inv.wrappedItem.message}"` : ' · กดเปิดเพื่อรับไอเทมข้างใน'}`
+                                : def.description}
+                            </div>
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {(def.category === 'consumable' || def.category === 'scroll') && (
+                          {(def.category === 'consumable' || def.category === 'scroll' || Boolean(inv.wrappedItem)) && (
                             <button
                               type="button"
                               onClick={() => onUseItem(inv.uid)}
                               className="px-3 py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs cursor-pointer"
                             >
-                              ใช้
+                              {inv.wrappedItem ? 'เปิดกล่อง' : 'ใช้'}
                             </button>
                           )}
                           {def.equipSlot && (

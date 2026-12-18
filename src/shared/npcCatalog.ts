@@ -17,6 +17,7 @@ export type NpcFunctionKind =
   | 'blacksmith_upgrade'
   | 'teleporter_train'
   | 'teleporter_ship'
+  | 'teleporter_caravan'
   | 'teleporter_portal'
   | 'quest_hunter'
   | 'quest_academy'
@@ -35,6 +36,9 @@ export type NpcFunctionKind =
   | 'mayor_arena'
   | 'mayor_town'
   | 'rebirth_ritual';
+
+export const GIFT_WRAP_FEE_GOLD = 500;
+export const GIFT_WRAP_BOX_ITEM_ID = 'wiki_31073';
 
 export interface NpcWarpRoute {
   mapId: MapId;
@@ -57,6 +61,7 @@ export interface NpcSpecialization {
   focusProfId?: number;
   exchangeGroup?: 'parvel' | 'marvel' | 'pet' | 'gem' | 'debium' | 'rebirth' | 'all';
   canBindRespawn?: boolean;
+  allowGiftWrap?: boolean;
 }
 
 export const SHOP_ALCHEMIST_ITEMS: string[] = [
@@ -337,6 +342,14 @@ export const ASURA_SHIP_ROUTES: NpcWarpRoute[] = [
   { mapId: 'grand_forest_elf_town', label: 'หมู่บ้านแกรนด์ฟอเรสต์เอลฟ์', subtitle: 'ดินแดนเอลฟ์โบราณฝั่งทะเลตะวันออก' },
   { mapId: 'heaven_port', label: 'ท่าเรือสวรรค์ (Heaven Port)', subtitle: 'ท่าเรือเชื่อมเกาะลอยฟ้า' },
   { mapId: 'metaligana_metaligana_church', label: 'โบสถ์เมทาลิกาน่า', subtitle: 'วิหารจักรกลริมผา' },
+];
+
+export const ASURA_CARAVAN_ROUTES: NpcWarpRoute[] = [
+  { mapId: 'bangkratom_village_town', label: 'หมู่บ้านบางกระท่อม', subtitle: 'สถานีช้างขนส่งฝั่งทวีปอสุรา' },
+  { mapId: 'raya_buri_town_town', label: 'หมู่บ้านรายาบุรี', subtitle: 'จุดเชื่อมต่อเส้นทางช้างขนส่งรายาบุรี' },
+  { mapId: 'asura_desert_town', label: 'อัฟราฮานครแห่งทราย', subtitle: 'เส้นทางอูฐเดินทางกลางทะเลทราย' },
+  { mapId: 'sand_field_camp', label: 'ค่ายพักแรมทะเลทรายกู๋เฟน', subtitle: 'แคมป์เดินทางเชื่อมเมืองจินโจว' },
+  { mapId: 'china_field_jinzhou', label: 'เมืองจินโจว', subtitle: 'เมืองตะวันออก · ช้างขนส่งจินโจว' },
 ];
 
 export const ACADEMY_TRAINING_RECOMMENDATIONS: Array<{
@@ -669,6 +682,15 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
         shopItemIds: TRAIN_SCROLL_ITEMS,
       };
     }
+    if (name.includes('ช้างขนส่ง') || name.includes('อูฐเดินทาง') || img === 'asura_elephent.png' || img === 'asura_camel.png') {
+      return {
+        kind: 'teleporter_caravan',
+        badgeLabel: 'ช้างขนส่ง & อูฐเดินทาง',
+        serviceSummary: 'เดินทางข้ามเขตบางกระท่อม, รายาบุรี, ทะเลทรายอัฟราฮา และเมืองจินโจวได้ทันที',
+        loreNote: 'พาหนะขนส่งประจำทวีปอสุราและแดนทะเลทราย',
+        warpRoutes: ASURA_CARAVAN_ROUTES,
+      };
+    }
     if (name.includes('กัปตัน') || name.includes('วาลูโย่') || img === 'metalikanar_captain.png' || img.includes('fisherman')) {
       return {
         kind: 'teleporter_ship',
@@ -735,22 +757,22 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
 
   // 7. Jobmasters (Specialized per trainer!)
   if (npc.role === 'jobmaster') {
-    if (name.includes('สการ์เล็ต')) {
+    if (name.includes('สการ์เล็ต') || name.includes('ลูกเป็ด')) {
       return {
         kind: 'jobmaster_specialized',
         badgeLabel: 'สมาคมเรนเจอร์ · สายธนู/มีด/ปืน',
         serviceSummary: 'แนะแนวการเปลี่ยนอาชีพสายเรนเจอร์, แอสแซสซิน, ชาร์ปชูตเตอร์ และเทรเชอร์ฮันเตอร์',
-        loreNote: 'หัวหน้าสมาคมเรนเจอร์แห่งเร้ดคลิฟ',
+        loreNote: 'หัวหน้าและตัวแทนสมาคมเรนเจอร์แห่งเร้ดคลิฟ',
         recommendedRace: 'human',
         focusJobs: ['ranger', 'assassin', 'sharpshooter', 'treasurehunter'],
       };
     }
-    if (name.includes('เซรีน')) {
+    if (name.includes('เซรีน') || name.includes('แซลลี่')) {
       return {
         kind: 'jobmaster_specialized',
         badgeLabel: 'สมาคมผู้ใช้เวท · แคสเตอร์/วิซาร์ด/เคลริค',
         serviceSummary: 'แนะแนวสายเวทมนุษย์: แคสเตอร์, วิซาร์ด, เคลริค และวอร์ล็อก',
-        loreNote: 'หัวหน้าสมาคมผู้ใช้เวทแห่งแคมป์จอมเวท',
+        loreNote: 'หัวหน้าและตัวแทนสมาคมผู้ใช้เวทแห่งค่ายจอมเวท',
         recommendedRace: 'human',
         focusJobs: ['caster', 'wizard', 'cleric', 'warlock'],
       };
@@ -760,9 +782,18 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
         kind: 'jobmaster_specialized',
         badgeLabel: 'สมาคมไฟเตอร์ · สายดาบ/ขวาน/หอก',
         serviceSummary: 'แนะแนวสายนักรบมนุษย์: ไฟเตอร์, เบอร์เซิร์กเกอร์, พาลาดิน, เบลดมาสเตอร์',
-        loreNote: 'ครูฝึกสมาคมนักรบแห่งเซาท์เทิร์นฟอร์ท',
+        loreNote: 'ครูฝึกและตัวแทนสมาคมนักรบแห่งเซาท์เทิร์นฟอร์ท',
         recommendedRace: 'human',
         focusJobs: ['fighter', 'berserker', 'paladin', 'blademaster'],
+      };
+    }
+    if (name.includes('สัสดี')) {
+      return {
+        kind: 'jobmaster_specialized',
+        badgeLabel: 'สัสดีรับสมัครทหาร · สายอาชีพเริ่มต้น',
+        serviceSummary: 'แนะแนวการเกณฑ์ทหารและเปลี่ยนอาชีพขั้นต้นสำหรับผู้เริ่มต้นทั้งเผ่ามนุษย์และอสุรา',
+        loreNote: 'เจ้าหน้าที่สัสดีประจำเมือง ผู้ดูแลการเข้ารับราชการทหารและเปลี่ยนสายอาชีพเริ่มต้น',
+        focusJobs: ['fighter', 'ranger', 'caster', 'warrior', 'magician'],
       };
     }
     if (name.includes('คำสิงห์') || name.includes('ขุนศึก')) {
@@ -780,7 +811,7 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
         kind: 'jobmaster_specialized',
         badgeLabel: 'สมาคมมนตราอสุรา · ออราเคิล/เนโคร/ชาแมน',
         serviceSummary: 'แนะแนวสายเวทเผ่าอสุรา: เมจิคเชียน, ออราเคิล, เนโครไลท์ และชาแมน',
-        loreNote: 'ผู้เชี่ยวชาญมนตราแห่งป่าอสุราและหมู่บ้านบางกระท่อม',
+        loreNote: 'ผู้เชี่ยวชาญมนตราและคนทรงแห่งป่าอสุราและหมู่บ้านบางกระท่อม',
         recommendedRace: 'asura',
         focusJobs: ['magician', 'oracle', 'necrolyte', 'shaman'],
       };
@@ -858,6 +889,14 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
         loreNote: 'เจ้าหน้าที่ลงทะเบียนสมรภูมิอารีน่าและสงครามกิลด์',
       };
     }
+    if (name.includes('บ้านต่างมิติ')) {
+      return {
+        kind: 'mayor_town',
+        badgeLabel: 'โครงการบ้านต่างมิติ · คลัง & กิลด์',
+        serviceSummary: 'บริการพื้นที่ส่วนตัวอย่างคลังฝากของ กิลด์ ปาร์ตี้ และโซนกิจกรรมประจำเมือง',
+        loreNote: 'ผู้จัดการโครงการบ้านต่างมิติประจำหมู่บ้านเซาท์เทิร์นไชร์',
+      };
+    }
     return {
       kind: 'mayor_town',
       badgeLabel: 'ศาลาว่าการเมือง · กิลด์ & ปาร์ตี้',
@@ -885,12 +924,22 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
     };
   }
 
-  if (name.includes('อะคาเดมี') || name.includes('อควาเมทีส')) {
+  if (
+    name.includes('อะคาเดมี') ||
+    name.includes('อะคาเดมี่') ||
+    name.includes('อควาเมทีส') ||
+    name.includes('เหมยกุ้ยซาน') ||
+    img.includes('academy')
+  ) {
     return {
       kind: 'quest_academy',
-      badgeLabel: 'สถาบันอะคาเดมี · แนะแนวเก็บเลเวล',
-      serviceSummary: 'แนะนำแผนที่เก็บเลเวลที่เหมาะกับระดับปัจจุบันของคุณ พร้อมบริการวาร์ปไปฝึกฝนและรับเควสฝึกหัด',
-      loreNote: 'เจ้าหน้าที่อะคาเดมีผู้ดูแลนักผจญภัยหน้าใหม่ประจำเมืองต่างๆ',
+      badgeLabel: 'สถาบันอะคาเดมี · บันทึกเมืองเกิด & ห่อของขวัญ',
+      serviceSummary:
+        'บันทึกเมืองเกิด (Save Point), บริการห่อของขวัญเป็นกล่องของขวัญ, แนะแนวเก็บเลเวล และเควสฝึกหัดอะคาเดมี',
+      loreNote:
+        'เจ้าหน้าที่อะคาเดมีประจำเมือง (เช่น อะคาเดมี่เดียร์) — บันทึกจุดเกิด ห่อของขวัญ แนะนำแมพฟาร์ม และให้เควสผู้เล่นใหม่',
+      canBindRespawn: true,
+      allowGiftWrap: true,
     };
   }
 

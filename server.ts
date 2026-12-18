@@ -50,7 +50,13 @@ import {
   getRandomWikiWeaponIdsInRange,
 } from './src/shared/itemResolver';
 import { isPointWalkableOnGrid, snapToWalkableGrid } from './src/shared/mapCollision';
-import { ALL_NPC_SHOP_ITEM_IDS, BUFFY_BLESSINGS, resolveNpcProfile } from './src/shared/npcCatalog';
+import {
+  ALL_NPC_SHOP_ITEM_IDS,
+  BUFFY_BLESSINGS,
+  GIFT_WRAP_BOX_ITEM_ID,
+  GIFT_WRAP_FEE_GOLD,
+  resolveNpcProfile,
+} from './src/shared/npcCatalog';
 import { ASURA_PETS, ASURA_RENTAL_PETS, getPetSkillDef } from './src/shared/petsData';
 import { ASURA_CRAFT_RECIPES, ASURA_GATHER_TABLE, ASURA_PROFESSIONS } from './src/shared/professionsData';
 import {
@@ -633,7 +639,7 @@ function addItemToInventory(player: PlayerState, itemId: string, quantity = 1, p
     itemDef.category === 'consumable' || itemDef.category === 'material' || itemDef.category === 'scroll';
 
   if (stackable) {
-    const existing = player.inventory.find((it) => it.itemId === itemId);
+    const existing = player.inventory.find((it) => it.itemId === itemId && !it.wrappedItem);
     if (existing) {
       existing.quantity += quantity;
       return true;
@@ -2078,6 +2084,69 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const invItem = player.inventory[idx];
       const def = getItemDef(invItem.itemId);
       if (!def) return;
+
+      if (invItem.wrappedItem) {
+        const wrapped = invItem.wrappedItem;
+        const giftDef = getItemDef(wrapped.itemId);
+        if (!giftDef) {
+          sendTo(ws, { type: 'notice', text: 'ไม่พบข้อมูลไอเทมภายในกล่องของขวัญ', tone: 'warning' });
+          return;
+        }
+        const stackableGift =
+          (giftDef.category === 'consumable' || giftDef.category === 'material' || giftDef.category === 'scroll') &&
+          !wrapped.debiumColor &&
+          !wrapped.enhanceTier &&
+          !wrapped.rebirthLevel &&
+          !wrapped.fusionOptions?.length &&
+          !wrapped.socketedGem &&
+          (wrapped.plusLevel ?? 0) === 0;
+        const hasStackTarget =
+          stackableGift && player.inventory.some((it) => it.itemId === wrapped.itemId && !it.wrappedItem);
+        if (!hasStackTarget && invItem.quantity > 1 && player.inventory.length >= 80) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่องของขวัญ', tone: 'warning' });
+          return;
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) {
+          player.inventory.splice(idx, 1);
+        }
+        if (stackableGift) {
+          addItemToInventory(player, wrapped.itemId, 1, 0);
+        } else {
+          player.inventory.push({
+            uid: nextUid('inv'),
+            itemId: wrapped.itemId,
+            quantity: 1,
+            plusLevel: wrapped.plusLevel ?? 0,
+            ...(wrapped.debiumColor ? { debiumColor: wrapped.debiumColor } : {}),
+            ...(wrapped.enhanceTier ? { enhanceTier: wrapped.enhanceTier } : {}),
+            ...(wrapped.enhanceStep ? { enhanceStep: wrapped.enhanceStep } : {}),
+            ...(wrapped.rebirthLevel ? { rebirthLevel: wrapped.rebirthLevel } : {}),
+            ...(wrapped.fusionOptions?.length ? { fusionOptions: wrapped.fusionOptions } : {}),
+            ...(wrapped.gemSlotType ? { gemSlotType: wrapped.gemSlotType } : {}),
+            ...(wrapped.gemSlotLevel ? { gemSlotLevel: wrapped.gemSlotLevel } : {}),
+            ...(wrapped.socketedGem ? { socketedGem: wrapped.socketedGem } : {}),
+          });
+        }
+        persistPlayer(player, true);
+        addEffect(player.mapId, {
+          kind: 'level_up',
+          asuraEffectName: 'cleric_m_god_decree',
+          x: player.x,
+          y: player.y,
+          radius: 75,
+          color: '#f472b6',
+        });
+        const fromText = wrapped.wrappedBy ? ` (จาก ${wrapped.wrappedBy})` : '';
+        const plusText = wrapped.plusLevel > 0 ? ` +${wrapped.plusLevel}` : '';
+        const noteText = wrapped.message ? ` — "${wrapped.message}"` : '';
+        sendTo(ws, {
+          type: 'notice',
+          text: `เปิดกล่องของขวัญ${fromText} ได้รับ: ${giftDef.name}${plusText}${noteText}!`,
+          tone: 'success',
+        });
+        return;
+      }
 
       if (def.warpMapId && MAPS[def.warpMapId]) {
         const dest = MAPS[def.warpMapId];
@@ -4092,6 +4161,78 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         sendTo(ws, {
           type: 'notice',
           text: `${npc.name} ทำนายดวงชะตาและเคลือบพลัง "${chosen}" ให้อาวุธของคุณแล้ว!`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'gift_wrap') {
+        if (!spec.allowGiftWrap) return;
+        const targetUid = typeof msg.param === 'string' ? msg.param : '';
+        const targetIdx = player.inventory.findIndex((it) => it.uid === targetUid);
+        if (targetIdx === -1) {
+          sendTo(ws, { type: 'notice', text: 'ไม่พบไอเทมที่ต้องการห่อของขวัญในกระเป๋า', tone: 'warning' });
+          return;
+        }
+        const srcItem = player.inventory[targetIdx];
+        if (srcItem.wrappedItem) {
+          sendTo(ws, { type: 'notice', text: 'ไอเทมนี้ถูกห่อเป็นกล่องของขวัญอยู่แล้ว', tone: 'warning' });
+          return;
+        }
+        const srcDef = getItemDef(srcItem.itemId);
+        if (!srcDef) {
+          sendTo(ws, { type: 'notice', text: 'ไม่พบข้อมูลไอเทมนี้', tone: 'warning' });
+          return;
+        }
+        if (player.gold < GIFT_WRAP_FEE_GOLD) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `เงินบิลล่าไม่พอสำหรับค่าห่อของขวัญ (ต้องใช้ ${GIFT_WRAP_FEE_GOLD.toLocaleString()} G)`,
+            tone: 'warning',
+          });
+          return;
+        }
+        if (srcItem.quantity > 1 && player.inventory.length >= 80) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างอย่างน้อย 1 ช่องก่อนห่อของขวัญ', tone: 'warning' });
+          return;
+        }
+        const cleanMsg = typeof msg.message === 'string' ? msg.message.trim().slice(0, 60) : '';
+        const wrappedPayload = {
+          itemId: srcItem.itemId,
+          plusLevel: srcItem.plusLevel ?? 0,
+          ...(srcItem.debiumColor ? { debiumColor: srcItem.debiumColor } : {}),
+          ...(srcItem.enhanceTier ? { enhanceTier: srcItem.enhanceTier } : {}),
+          ...(srcItem.enhanceStep ? { enhanceStep: srcItem.enhanceStep } : {}),
+          ...(srcItem.rebirthLevel ? { rebirthLevel: srcItem.rebirthLevel } : {}),
+          ...(srcItem.fusionOptions?.length ? { fusionOptions: srcItem.fusionOptions } : {}),
+          ...(srcItem.gemSlotType ? { gemSlotType: srcItem.gemSlotType } : {}),
+          ...(srcItem.gemSlotLevel ? { gemSlotLevel: srcItem.gemSlotLevel } : {}),
+          ...(srcItem.socketedGem ? { socketedGem: srcItem.socketedGem } : {}),
+          wrappedBy: player.name,
+          ...(cleanMsg ? { message: cleanMsg } : {}),
+        };
+        player.gold -= GIFT_WRAP_FEE_GOLD;
+        srcItem.quantity -= 1;
+        if (srcItem.quantity <= 0) {
+          player.inventory.splice(targetIdx, 1);
+        }
+        player.inventory.push({
+          uid: nextUid('inv'),
+          itemId: GIFT_WRAP_BOX_ITEM_ID,
+          quantity: 1,
+          plusLevel: 0,
+          wrappedItem: wrappedPayload,
+        });
+        persistPlayer(player, true);
+        addEffect(player.mapId, {
+          kind: 'buff',
+          vfxStyle: 'buff_holy',
+          asuraEffectName: 'cast_buff',
+          x: player.x,
+          y: player.y,
+          radius: 75,
+          color: '#f472b6',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: `${npc.name} ห่อ "${srcDef.name}${srcItem.plusLevel > 0 ? ` +${srcItem.plusLevel}` : ''}" เป็นกล่องของขวัญเรียบร้อยแล้ว (ค่าบริการ ${GIFT_WRAP_FEE_GOLD} G)!`,
           tone: 'success',
         });
       }
