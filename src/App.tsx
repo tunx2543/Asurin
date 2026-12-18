@@ -14,6 +14,7 @@ import { isPointWalkableOnGrid, snapToWalkableGrid } from './shared/mapCollision
 import {
   calculateDerivedStats,
   createDefaultHotbar,
+  getBasicAttackAsuraEffect,
   getWeaponVisualKind,
   resolveMapPosition,
 } from './shared/rules';
@@ -482,10 +483,25 @@ export default function App() {
               setSnapshot(snap);
             }
 
-            if (msg.type === 'welcome' || prevSnap?.self.classId !== snap.self.classId) {
-              preloadAsuraEffects(
-                (CLASSES[snap.self.classId]?.skills ?? []).map((s) => s.asuraEffectName),
-              );
+            if (
+              msg.type === 'welcome' ||
+              prevSnap?.self.classId !== snap.self.classId ||
+              prevSnap?.self.equipped.weapon?.itemId !== snap.self.equipped.weapon?.itemId
+            ) {
+              const wepKind = getWeaponVisualKind(snap.self.equipped.weapon?.itemId, snap.self.classId);
+              preloadAsuraEffects([
+                ...(CLASSES[snap.self.classId]?.skills ?? []).map((s) => s.asuraEffectName),
+                getBasicAttackAsuraEffect(wepKind, snap.self.classId),
+                'power_strike',
+                'heal',
+                'cast_buff',
+                'zest_power',
+                'cleric_m_god_decree',
+                'cleric_m_god_light',
+                'asura_earth_scream',
+                'asura_high_impact',
+                'warlock_fang',
+              ]);
             }
 
             if (snap.trade && !prevSnap?.trade && !activeModalRef.current) {
@@ -589,6 +605,19 @@ export default function App() {
             });
           } else if (msg.type === 'saved_ack') {
             showNotice('บันทึกตัวละครลงเซิร์ฟเวอร์เรียบร้อยแล้ว!', 'success');
+          } else if (msg.type === 'kicked') {
+            showNotice(msg.reason || 'คุณถูกตัดการเชื่อมต่อจากเซิร์ฟเวอร์', 'error');
+            ws.close();
+            wsRef.current = null;
+            snapshotRef.current = null;
+            setAutoHunt(false);
+            setPendingInvite(null);
+            setSelectedPeerUid(null);
+            setSnapshot(null);
+            setActiveModal(null);
+            setActiveNpc(null);
+            setMapBannerEvent(null);
+            setGameState('title');
           }
         } catch {
           // ignore malformed messages
@@ -867,6 +896,21 @@ export default function App() {
     setActiveNpc(npc);
   }, []);
 
+  const flushMovePosition = useCallback(
+    (isMoving = false) => {
+      lastMoveSentRef.current = Date.now();
+      sendMsg({
+        type: 'move',
+        x: localPosRef.current.x,
+        y: localPosRef.current.y,
+        dirX: localPosRef.current.dirX,
+        dirY: localPosRef.current.dirY,
+        isMoving,
+      });
+    },
+    [sendMsg],
+  );
+
   const handleInteractOrPickup = useCallback(() => {
     const snap = snapshotRef.current;
     if (!snap || gameStateRef.current !== 'playing') return;
@@ -896,12 +940,15 @@ export default function App() {
     }
 
     const nearPortal = MAPS[snap.mapId].portals.find(
-      (p) => Math.hypot(p.x - lx, p.y - ly) <= p.radius + 35,
+      (p) => Math.hypot(p.x - lx, p.y - ly) <= p.radius + 60,
     );
     if (nearPortal) {
+      flushMovePosition(false);
+      moveTargetRef.current = null;
+      lastPortalCheckRef.current = Date.now();
       sendMsg({ type: 'portal_enter', portalId: nearPortal.id });
     }
-  }, [openNpcInteraction, sendMsg]);
+  }, [flushMovePosition, openNpcInteraction, sendMsg]);
 
   // Global Keyboard Input
   useEffect(() => {
@@ -1361,10 +1408,20 @@ export default function App() {
 
         if (nowMs - lastPortalCheckRef.current > 900) {
           const portal = MAPS[snap.mapId].portals.find(
-            (p) => Math.hypot(p.x - localPosRef.current.x, p.y - localPosRef.current.y) <= p.radius * 0.65,
+            (p) => Math.hypot(p.x - localPosRef.current.x, p.y - localPosRef.current.y) <= Math.max(40, p.radius * 0.92),
           );
           if (portal) {
             lastPortalCheckRef.current = nowMs;
+            lastMoveSentRef.current = nowMs;
+            moveTargetRef.current = null;
+            sendMsg({
+              type: 'move',
+              x: localPosRef.current.x,
+              y: localPosRef.current.y,
+              dirX: localPosRef.current.dirX,
+              dirY: localPosRef.current.dirY,
+              isMoving: false,
+            });
             sendMsg({ type: 'portal_enter', portalId: portal.id });
           }
         }
@@ -1499,6 +1556,27 @@ export default function App() {
       return;
     }
 
+    const clickedPortal = MAPS[snapshot.mapId].portals.find(
+      (p) => Math.hypot(p.x - worldPos.x, p.y - worldPos.y) <= Math.max(48, p.radius + 16),
+    );
+    if (clickedPortal) {
+      setSelectedPeerUid(null);
+      setSelectedMonsterUid(null);
+      const distToPortal = Math.hypot(
+        clickedPortal.x - localPosRef.current.x,
+        clickedPortal.y - localPosRef.current.y,
+      );
+      if (distToPortal <= clickedPortal.radius + 75) {
+        flushMovePosition(false);
+        moveTargetRef.current = null;
+        lastPortalCheckRef.current = Date.now();
+        sendMsg({ type: 'portal_enter', portalId: clickedPortal.id });
+      } else {
+        moveTargetRef.current = { x: clickedPortal.x, y: clickedPortal.y };
+      }
+      return;
+    }
+
     setSelectedPeerUid(null);
     setSelectedMonsterUid(null);
     moveTargetRef.current = worldPos;
@@ -1524,7 +1602,7 @@ export default function App() {
     }
     const npc = NPCS.find((n) => n.mapId === snapshot.mapId && Math.hypot(n.x - lx, n.y - ly) <= 95);
     if (npc) return `คุย ${npc.name}`;
-    if (MAPS[snapshot.mapId].portals.some((p) => Math.hypot(p.x - lx, p.y - ly) <= p.radius + 35)) {
+    if (MAPS[snapshot.mapId].portals.some((p) => Math.hypot(p.x - lx, p.y - ly) <= p.radius + 60)) {
       return 'เข้าวาร์ป';
     }
     return 'โต้ตอบ';
@@ -1775,6 +1853,7 @@ export default function App() {
           <GameModals
             self={self}
             players={snapshot.players}
+            gmPlayers={snapshot.gmPlayers ?? []}
             bossStatuses={snapshot.bossStatuses ?? []}
             party={snapshot.party}
             guild={snapshot.guild}
@@ -1897,6 +1976,11 @@ export default function App() {
             }}
             onWarpMap={(mapId: MapId) => {
               soundEngine.playPortal();
+              moveTargetRef.current = null;
+              keysPressedRef.current.clear();
+              joystickVecRef.current = { sx: 0, sy: 0 };
+              setActiveNpc(null);
+              setActiveModal(null);
               setSelectedMonsterUid(null);
               setSelectedPeerUid(null);
               setAutoHunt(false);
@@ -1927,9 +2011,9 @@ export default function App() {
               soundEngine.playPickup();
               sendMsg({ type: 'gacha_roll', bannerId, count });
             }}
-            onBuyPremium={(offerId) => {
+            onBuyPremium={(offerId, quantity, useNow) => {
               soundEngine.playPickup();
-              sendMsg({ type: 'buy_premium', offerId });
+              sendMsg({ type: 'buy_premium', offerId, quantity, useNow });
             }}
             onPartyAction={(action, targetPlayerId) =>
               sendMsg({ type: 'party_action', action, targetPlayerId })

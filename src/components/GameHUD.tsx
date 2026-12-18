@@ -223,7 +223,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const nearNpc = NPCS.find(
     (n) => n.mapId === self.mapId && Math.hypot(n.x - self.x, n.y - self.y) <= 86,
   );
-  const nearPortal = mapDef.portals.find((p) => Math.hypot(p.x - self.x, p.y - self.y) <= p.radius + 30);
+  const nearPortal = mapDef.portals.find((p) => Math.hypot(p.x - self.x, p.y - self.y) <= p.radius + 60);
   const nearLoot = loot.find((l) => Math.hypot(l.x - self.x, l.y - self.y) <= 75);
   const nearNode = gatheringNodes.find((n) => n.alive && Math.hypot(n.x - self.x, n.y - self.y) <= 125);
 
@@ -292,13 +292,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     { id: 'guild', label: 'สมาคมกิลด์', keyHint: '', icon: <Shield className="w-3.5 h-3.5 text-amber-300" /> },
     { id: 'storage', label: 'คลังเก็บของ', keyHint: '', icon: <Package className="w-3.5 h-3.5 text-amber-200" /> },
     { id: 'gacha', label: 'ตู้กาชาปอง', keyHint: '', icon: <Sparkles className="w-3.5 h-3.5 text-amber-300" /> },
-    { id: 'premiumshop', label: 'ร้านเพชรพรีเมียม', keyHint: '', icon: <Store className="w-3.5 h-3.5 text-sky-300" /> },
+    { id: 'premiumshop', label: 'ร้านค้าโซล', keyHint: '', icon: <Store className="w-3.5 h-3.5 text-[#f6d97a]" /> },
     { id: 'professions', label: 'การงาน 20 สาย', keyHint: 'P', icon: <Hammer className="w-3.5 h-3.5 text-emerald-300" /> },
     { id: 'systems', label: 'ตีบวก/จุติ/คู่หู', keyHint: 'U', icon: <Sparkles className="w-3.5 h-3.5 text-fuchsia-300" /> },
     { id: 'bosses', label: 'เรดาร์บอสโลก', keyHint: 'B', icon: <Skull className="w-3.5 h-3.5 text-red-400" />, badge: aliveWorldBossCount || undefined },
     { id: 'worldmap', label: 'แผนที่ 257 แมพ', keyHint: 'G', icon: <Globe className="w-3.5 h-3.5 text-sky-300" /> },
     { id: 'wiki', label: 'สารานุกรม Wiki', keyHint: 'K', icon: <Library className="w-3.5 h-3.5 text-sky-200" /> },
-    { id: 'settings', label: 'ตั้งค่า & GM', keyHint: '', icon: <Settings className="w-3.5 h-3.5 text-stone-200" /> },
+    { id: 'settings', label: self.isGm ? 'ตั้งค่า & GM' : 'ตั้งค่า', keyHint: '', icon: <Settings className="w-3.5 h-3.5 text-stone-200" /> },
   ];
 
   return (
@@ -421,9 +421,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {!cleanHud && showExpandedVitals && (
                 <div className="flex items-center justify-between gap-1 pt-0.5 text-[9.5px] font-mono-num">
                   <span className="text-amber-300 font-bold truncate">{self.gold.toLocaleString()} G</span>
-                  <span className="text-sky-300 font-bold flex items-center gap-0.5 shrink-0">
+                  <span
+                    title="โซลอสุรา (ใช้ซื้อไอเทมในร้านค้าโซล)"
+                    className="text-sky-300 font-bold flex items-center gap-0.5 shrink-0"
+                  >
                     <Gem className="w-2.5 h-2.5" />
-                    {(self.cashGems ?? 0).toLocaleString()}
+                    {(self.cashGems ?? 0).toLocaleString()} โซล
                   </span>
                   {onSelectElement && (
                     <select
@@ -647,7 +650,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   </button>
                   <button
                     type="button"
-                    title="ตู้กาชา & ร้านค้า"
+                    title="ร้านค้าโซล (Asura Soul Shop)"
+                    onClick={() => onToggleModal('premiumshop')}
+                    className="h-7 sm:h-8 px-1.5 sm:px-2 rounded-md bg-[#1a2c4b]/90 hover:bg-[#243b63] border border-[#c49a45]/80 text-[#f6d97a] text-[10px] font-bold flex items-center gap-1 cursor-pointer backdrop-blur-xs"
+                  >
+                    <Store className="w-3.5 h-3.5" />
+                    <span className="hidden lg:inline">ร้านโซล</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="ตู้กาชาปอง"
                     onClick={() => onToggleModal('gacha')}
                     className="h-7 sm:h-8 px-1.5 sm:px-2 rounded-md bg-amber-600/80 hover:bg-amber-500 border border-amber-300/70 text-stone-950 text-[10px] font-bold flex items-center gap-1 cursor-pointer backdrop-blur-xs"
                   >
@@ -1051,7 +1063,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       type="text"
                       value={chatText}
                       onChange={(e) => setChatText(e.target.value)}
-                      placeholder="พิมพ์แชท หรือ /gm heal ... (Enter)"
+                      placeholder={self.isGm ? 'พิมพ์แชท หรือ /gm heal ... (Enter)' : 'พิมพ์ข้อความแชท... (Enter)'}
                       className="flex-1 bg-transparent px-2 py-1 text-[11px] text-stone-100 focus:outline-none"
                     />
                   </form>

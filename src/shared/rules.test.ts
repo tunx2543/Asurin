@@ -21,6 +21,7 @@ import {
   ensurePetSkillsForLevel,
   executeCharacterRebirth,
   expRequiredForLevel,
+  getBasicAttackAsuraEffect,
   getBasicAttackVfxStyle,
   getBuffProfileLabel,
   getCharacterRebirthCheck,
@@ -48,8 +49,9 @@ import {
   worldDirToScreenDir,
   worldToIso,
 } from './rules';
+import type { WeaponVisualKind } from './types';
 import { ServerDatabase } from '../server/database';
-import { getRandomRebirthGearIds } from './itemResolver';
+import { getRandomRebirthGearIds, resolveWikiItemDef } from './itemResolver';
 import {
   ASURA_EXCHANGE_OFFERS,
   CHARACTER_REBIRTH_BONUS_PER_ROUND,
@@ -58,9 +60,12 @@ import {
   MODIFY_CHANCE_SCROLLS,
   MODIFY_PROTECT_ITEMS,
   MOUNT_EVOLUTION_TIERS,
+  PREMIUM_SHOP_ITEMS,
   REBIRTH_OFFERINGS,
   REBIRTH_RACE_SEALS,
   SOUL_GEM_OPTIONS,
+  SOUL_SHOP_CATEGORIES,
+  SOUL_SHOP_HOT_IDS,
 } from './asuraSystemsData';
 import { getAsuraMapSlug, resolveItemSpriteRect } from './asuraAssetsCatalog';
 import { ITEMS, JOBS, JOB_ORDER, MAP_ORDER, MAPS, MONSTERS, NPCS } from './gameData';
@@ -1404,6 +1409,36 @@ test('basic attack weapon VFX, element tinting, and 22-job Asura skill VFX style
     }
   }
   assert.ok(skillsWithAsuraOverlay >= 108, `Expected >=108 skills with Asura effect overlay, got ${skillsWithAsuraOverlay}`);
+
+  const weaponKinds: WeaponVisualKind[] = [
+    'sword',
+    'greatsword',
+    'axe',
+    'spear',
+    'dagger',
+    'knuckle',
+    'mace',
+    'whip',
+    'bow',
+    'gun',
+    'staff',
+    'orb',
+  ];
+  for (const kind of weaponKinds) {
+    const baseEffect = getBasicAttackAsuraEffect(kind);
+    assert.ok(
+      fs.existsSync(path.join(localEffectsDir, `${baseEffect}.dat`)),
+      `Missing .dat effect for basic weapon kind ${kind}: ${baseEffect}`,
+    );
+    for (const jobId of JOB_ORDER) {
+      const jobEffect = getBasicAttackAsuraEffect(kind, jobId);
+      assert.ok(
+        fs.existsSync(path.join(localEffectsDir, `${jobEffect}.dat`)),
+        `Missing .dat effect for ${jobId}/${kind}: ${jobEffect}`,
+      );
+    }
+  }
+  assert.equal(getBasicAttackAsuraEffect('gun', 'centurion'), 'centurion_continuous_shot');
 });
 
 test('per-NPC specialization resolves authentic Asura Online functions, valid shop items, and valid warp routes', () => {
@@ -1510,4 +1545,61 @@ test('per-NPC specialization resolves authentic Asura Online functions, valid sh
     assert.ok(MAPS[rec.mapId], `Invalid academy recommendation mapId: ${rec.mapId}`);
   }
 });
+
+test('Asura Soul Shop catalog resolves every offer item, sprite, and category', () => {
+  assert.equal(SOUL_SHOP_CATEGORIES.length, 7);
+  assert.ok(PREMIUM_SHOP_ITEMS.length >= 35);
+  for (const cat of SOUL_SHOP_CATEGORIES) {
+    const items = PREMIUM_SHOP_ITEMS.filter((o) =>
+      cat.id === 'hot' ? o.category === 'hot' || SOUL_SHOP_HOT_IDS.has(o.id) : o.category === cat.id,
+    );
+    assert.ok(items.length > 0, `Category ${cat.id} should not be empty`);
+  }
+  for (const offer of PREMIUM_SHOP_ITEMS) {
+    assert.ok(offer.price > 0, `Invalid price on ${offer.id}`);
+    assert.ok(offer.qty > 0, `Invalid qty on ${offer.id}`);
+    if (offer.itemId !== '__gems_100__') {
+      const def = getItemDef(offer.itemId);
+      assert.ok(def, `Missing itemDef for Soul Shop offer ${offer.id}: ${offer.itemId}`);
+      const sprite = resolveItemSpriteRect(offer.itemId, def.wikiId);
+      assert.ok(sprite, `Missing sprite rect for Soul Shop offer ${offer.id}: ${offer.itemId}`);
+    }
+  }
+  assert.equal(resolveWikiItemDef('wiki_1108')?.category, 'scroll');
+  assert.equal(resolveWikiItemDef('wiki_1204')?.category, 'scroll');
+  assert.equal(resolveWikiItemDef('wiki_1093')?.category, 'consumable');
+});
+
+test('ServerDatabase ban, unban, and character lookup behave safely', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'asurin-ban-test-'));
+  const dbPath = path.join(tmpDir, 'db.json');
+  try {
+    const db = new ServerDatabase(dbPath);
+    const p1 = createStarterPlayer('plr_1', 'BadPlayer', 'warrior');
+    p1.accountKey = 'acc_bad_123';
+    db.saveCharacter(p1, true);
+
+    const foundByName = db.findCharacterByName('badplayer');
+    assert.equal(foundByName?.accountKey, 'acc_bad_123');
+
+    db.banAccount('acc_bad_123', 'BadPlayer', 'ใช้คำไม่สุภาพ', 'GM_Tester', true);
+    assert.ok(db.isBanned('acc_bad_123', 'AnyName'));
+    assert.ok(db.isBanned('other_acc', 'BadPlayer'));
+    assert.equal(db.isBanned('acc_clean_999', 'GoodPlayer'), null);
+
+    // Fallback 'default' account key must isolate by player name
+    db.banAccount('default', 'TrollUser', 'ก่อกวน', 'GM_Tester', true);
+    assert.ok(db.isBanned('default', 'TrollUser'));
+    assert.equal(db.isBanned('default', 'InnocentUser'), null);
+
+    const reloaded = new ServerDatabase(dbPath);
+    assert.equal(reloaded.listBans().length, 2);
+    const unbanned = reloaded.unbanAccount('BadPlayer', true);
+    assert.equal(unbanned?.playerName, 'BadPlayer');
+    assert.equal(reloaded.isBanned('acc_bad_123', 'BadPlayer'), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 

@@ -15,12 +15,13 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { GACHA_BANNERS, PREMIUM_SHOP_ITEMS } from '../shared/asuraSystemsData';
+import { GACHA_BANNERS } from '../shared/asuraSystemsData';
 import { JOBS, MAPS } from '../shared/gameData';
 import { getItemDef } from '../shared/rules';
 import type {
   ClientSettings,
   GachaRewardResult,
+  GmPlayerOverview,
   GuildInfo,
   PartyInfo,
   PlayerState,
@@ -29,6 +30,7 @@ import type {
   TradeSessionView,
 } from '../shared/types';
 import { AsuraItemIcon } from './AsuraItemIcon';
+import { SoulShopModal } from './SoulShopModal';
 
 export type SocialModalId =
   | 'storage'
@@ -50,6 +52,7 @@ interface SocialAndShopModalsProps {
   npcContext?: SocialNpcContext | null;
   self: PlayerState;
   players: PublicPlayer[];
+  gmPlayers?: GmPlayerOverview[];
   party?: PartyInfo | null;
   guild?: GuildInfo | null;
   storage?: StorageVaultView;
@@ -66,7 +69,8 @@ interface SocialAndShopModalsProps {
     goldAmount?: number;
   }) => void;
   onGachaRoll: (bannerId: 'normal' | 'premium', count: 1 | 5) => void;
-  onBuyPremium: (offerId: string) => void;
+  onOpenGacha?: () => void;
+  onBuyPremium: (offerId: string, quantity?: number, useNow?: boolean) => void;
   onPartyAction: (action: 'create' | 'invite' | 'accept' | 'decline' | 'leave' | 'kick', targetPlayerId?: string) => void;
   onGuildAction: (payload: {
     action: 'create' | 'invite' | 'accept' | 'decline' | 'leave' | 'kick' | 'deposit_gold' | 'set_notice';
@@ -97,6 +101,7 @@ export const SocialAndShopModals: React.FC<SocialAndShopModalsProps> = ({
   npcContext = null,
   self,
   players,
+  gmPlayers = [],
   party,
   guild,
   storage,
@@ -109,6 +114,7 @@ export const SocialAndShopModals: React.FC<SocialAndShopModalsProps> = ({
   onClose,
   onStorageAction,
   onGachaRoll,
+  onOpenGacha,
   onBuyPremium,
   onPartyAction,
   onGuildAction,
@@ -122,6 +128,7 @@ export const SocialAndShopModals: React.FC<SocialAndShopModalsProps> = ({
   const [guildNotice, setGuildNotice] = useState(guild?.notice ?? '');
   const [tradeGold, setTradeGold] = useState('0');
   const [gmInput, setGmInput] = useState('');
+  const [gmUnbanQuery, setGmUnbanQuery] = useState('');
   const [rebindingKey, setRebindingKey] = useState<string | null>(null);
 
   const peers = players.filter((p) => p.id !== self.id);
@@ -129,11 +136,11 @@ export const SocialAndShopModals: React.FC<SocialAndShopModalsProps> = ({
   const titleByModal: Record<SocialModalId, string> = {
     storage: 'คลังเก็บของประจำบัญชี (Storage Vault)',
     gacha: 'ตู้กาชาปองแห่งโชคชะตา (Gacha)',
-    premiumshop: 'ร้านค้าพรีเมียม & เพชรอสุรินทร์',
+    premiumshop: 'ร้านค้าโซลอสุรา (Asura Soul Shop)',
     party: 'ระบบปาร์ตี้ & ผู้เล่นใกล้เคียง (Party)',
     guild: 'สมาคมกิลด์ (Guild Hall)',
     trade: 'หน้าต่างแลกเปลี่ยนระหว่างผู้เล่น (Trade)',
-    settings: 'ตั้งค่าระบบเกม คีย์ลัด & GM Console',
+    settings: self.isGm ? 'ตั้งค่าระบบเกม คีย์ลัด & GM Console' : 'ตั้งค่าระบบเกม & คีย์ลัด',
   };
 
   const handleKeyCapture = (e: React.KeyboardEvent, target: string, slotIdx?: number) => {
@@ -160,14 +167,26 @@ export const SocialAndShopModals: React.FC<SocialAndShopModalsProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={titleByModal[modal]}
-        className="w-full max-w-3xl max-h-[88vh] flex flex-col bg-[#141824] border border-[#a17c42] rounded-lg shadow-2xl overflow-hidden"
+        className={`w-full max-h-[90vh] flex flex-col rounded-lg shadow-2xl overflow-hidden border ${
+          modal === 'premiumshop'
+            ? 'max-w-5xl bg-[#162238] border-[#c49a45]'
+            : modal === 'settings' && self.isGm
+              ? 'max-w-4xl bg-[#141824] border-[#a17c42]'
+              : 'max-w-3xl bg-[#141824] border-[#a17c42]'
+        }`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 sm:px-5 py-3 bg-[#1d2232] border-b border-stone-700 gap-3">
+        <div
+          className={`flex items-center justify-between px-4 sm:px-5 py-3 border-b gap-3 ${
+            modal === 'premiumshop'
+              ? 'bg-[#1d2e4c] border-[#456396]'
+              : 'bg-[#1d2232] border-stone-700'
+          }`}
+        >
           <div className="flex items-center gap-2.5 min-w-0">
             {modal === 'storage' && <Package className="w-5 h-5 text-amber-300 shrink-0" />}
             {modal === 'gacha' && <Sparkles className="w-5 h-5 text-amber-300 shrink-0" />}
-            {modal === 'premiumshop' && <Store className="w-5 h-5 text-sky-300 shrink-0" />}
+            {modal === 'premiumshop' && <Store className="w-5 h-5 text-[#f6d97a] shrink-0" />}
             {modal === 'party' && <Users className="w-5 h-5 text-emerald-300 shrink-0" />}
             {modal === 'guild' && <Shield className="w-5 h-5 text-amber-300 shrink-0" />}
             {modal === 'trade' && <Coins className="w-5 h-5 text-amber-300 shrink-0" />}
@@ -387,53 +406,13 @@ export const SocialAndShopModals: React.FC<SocialAndShopModalsProps> = ({
             );
           })()}
 
-          {/* PREMIUM SHOP */}
+          {/* ASURA SOUL SHOP */}
           {modal === 'premiumshop' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between bg-[#0e111a] border border-stone-700 rounded-md p-3 text-xs">
-                <span className="text-stone-300">แลกเปลี่ยนเพชรอสุรินทร์และไอเทมเสริมพลังระดับสูง</span>
-                <div className="flex items-center gap-3 font-mono-num">
-                  <span className="text-amber-300">{self.gold.toLocaleString()} G</span>
-                  <span className="text-sky-300 font-bold flex items-center gap-1">
-                    <Gem className="w-3.5 h-3.5" />
-                    {(self.cashGems ?? 0).toLocaleString()} เพชร
-                  </span>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {PREMIUM_SHOP_ITEMS.map((offer) => {
-                  const def = offer.itemId.startsWith('__') ? null : getItemDef(offer.itemId);
-                  return (
-                    <div key={offer.id} className="flex items-center justify-between gap-3 p-3 rounded-md bg-[#0e111a] border border-stone-700">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        {def ? (
-                          <AsuraItemIcon itemId={def.id} wikiId={def.wikiId} size={34} alt={offer.title} />
-                        ) : (
-                          <div className="w-8 h-8 rounded bg-sky-950 border border-sky-500/60 flex items-center justify-center shrink-0">
-                            <Gem className="w-4 h-4 text-sky-300" />
-                          </div>
-                        )}
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-amber-200 truncate">{offer.title}</div>
-                          <div className="text-[11px] text-stone-400 truncate">{offer.desc}</div>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onBuyPremium(offer.id)}
-                        className={`px-3 py-1.5 rounded font-bold text-xs shrink-0 cursor-pointer ${
-                          offer.currency === 'gold'
-                            ? 'bg-amber-500 hover:bg-amber-400 text-stone-950'
-                            : 'bg-sky-500 hover:bg-sky-400 text-stone-950'
-                        }`}
-                      >
-                        {offer.price.toLocaleString()} {offer.currency === 'gold' ? 'G' : 'เพชร'}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            <SoulShopModal
+              self={self}
+              onBuyPremium={onBuyPremium}
+              onOpenGacha={onOpenGacha}
+            />
           )}
 
           {/* PARTY */}
@@ -912,7 +891,11 @@ export const SocialAndShopModals: React.FC<SocialAndShopModalsProps> = ({
 
               {/* Save & GM Console */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="p-3 rounded-md bg-[#0e111a] border border-emerald-700/50 flex items-center justify-between gap-2">
+                <div
+                  className={`p-3 rounded-md bg-[#0e111a] border border-emerald-700/50 flex items-center justify-between gap-2 ${
+                    self.isGm ? '' : 'sm:col-span-2'
+                  }`}
+                >
                   <div className="text-xs">
                     <div className="font-bold text-emerald-300">บันทึกข้อมูลตัวละคร</div>
                     <div className="text-[11px] text-stone-400">บันทึกลงฐานข้อมูลเซิร์ฟเวอร์ทันที</div>
@@ -927,48 +910,196 @@ export const SocialAndShopModals: React.FC<SocialAndShopModalsProps> = ({
                   </button>
                 </div>
 
-                <div className="p-3 rounded-md bg-[#0e111a] border border-violet-700/50 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-violet-300 flex items-center gap-1.5">
-                      <Terminal className="w-3.5 h-3.5" />
-                      GM Console ({self.isGm ? 'เปิดอยู่' : 'ผู้ดูแล'})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onGmCommand('gems 500')}
-                      className="text-[10px] px-2 py-0.5 rounded bg-violet-700 hover:bg-violet-600 text-white font-bold cursor-pointer"
-                    >
-                      +500 เพชร
-                    </button>
+                {self.isGm && (
+                  <div className="sm:col-span-2 p-3.5 rounded-md bg-[#0e111a] border border-violet-600/60 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-violet-300 flex items-center gap-1.5">
+                        <Terminal className="w-4 h-4" />
+                        GM Console (ผู้ดูแลระบบ · ออนไลน์ {gmPlayers.length} คน)
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onGmCommand('heal')}
+                          className="text-[10px] px-2 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white font-bold cursor-pointer"
+                        >
+                          ฮีลตัวเอง
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onGmCommand('gems 500')}
+                          className="text-[10px] px-2 py-1 rounded bg-violet-700 hover:bg-violet-600 text-white font-bold cursor-pointer"
+                        >
+                          +500 โซล
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onGmCommand('gold 100000')}
+                          className="text-[10px] px-2 py-1 rounded bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold cursor-pointer"
+                        >
+                          +100k G
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onGmCommand('banlist')}
+                          className="text-[10px] px-2 py-1 rounded bg-rose-800 hover:bg-rose-700 text-white font-bold cursor-pointer"
+                        >
+                          รายชื่อแบน
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onGmCommand('off')}
+                          className="text-[10px] px-2 py-1 rounded bg-stone-700 hover:bg-stone-600 text-stone-200 font-bold cursor-pointer"
+                        >
+                          ปิดโหมด GM
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={gmInput}
+                        onChange={(e) => setGmInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && gmInput.trim()) {
+                            onGmCommand(gmInput.trim());
+                            setGmInput('');
+                          }
+                        }}
+                        placeholder="คำสั่ง: kick <ชื่อ> | ban <ชื่อ> | mute <ชื่อ> 10 | goto <ชื่อ> | summon <ชื่อ> | giveplayer <ชื่อ> stone_upgrade 10"
+                        className="flex-1 min-w-[240px] px-2.5 py-1.5 rounded bg-stone-950 border border-stone-700 text-xs text-stone-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (gmInput.trim()) {
+                            onGmCommand(gmInput.trim());
+                            setGmInput('');
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs cursor-pointer"
+                      >
+                        รันคำสั่ง
+                      </button>
+                      <input
+                        type="text"
+                        value={gmUnbanQuery}
+                        onChange={(e) => setGmUnbanQuery(e.target.value)}
+                        placeholder="ชื่อที่ต้องการปลดแบน..."
+                        className="w-40 px-2.5 py-1.5 rounded bg-stone-950 border border-stone-700 text-xs text-stone-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (gmUnbanQuery.trim()) {
+                            onGmCommand(`unban "${gmUnbanQuery.trim()}"`);
+                            setGmUnbanQuery('');
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded bg-sky-700 hover:bg-sky-600 text-white font-bold text-xs cursor-pointer"
+                      >
+                        ปลดแบน
+                      </button>
+                    </div>
+
+                    {/* Live Cross-Map Online Players Control Table */}
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-bold text-stone-300">
+                        จัดการผู้เล่นออนไลน์ทุกแผนที่ ({gmPlayers.length} คน)
+                      </div>
+                      <div className="max-h-[210px] overflow-y-auto rpg-scroll space-y-1.5 pr-1">
+                        {gmPlayers.map((gp) => {
+                          const isSelf = gp.id === self.id;
+                          const isMuted = Boolean(gp.mutedUntil && gp.mutedUntil > Date.now());
+                          const safeName = gp.name.replace(/"/g, '');
+                          return (
+                            <div
+                              key={gp.id}
+                              className="flex flex-wrap items-center justify-between gap-2 p-2 rounded bg-stone-950/90 border border-stone-800 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 font-bold text-stone-100">
+                                  {gp.isGm && <span className="text-violet-300">[GM]</span>}
+                                  <span className="truncate">{gp.name}</span>
+                                  <span className="font-mono-num text-amber-300">Lv.{gp.level}</span>
+                                  {isMuted && <span className="text-rose-400">[ถูกใบ้]</span>}
+                                </div>
+                                <div className="text-[10px] text-stone-400 font-mono-num">
+                                  {MAPS[gp.mapId]?.name ?? gp.mapId} · {JOBS[gp.classId]?.name ?? gp.classId} · {gp.gold.toLocaleString()} G · {gp.cashGems.toLocaleString()} โซล
+                                </div>
+                              </div>
+                              {!isSelf && (
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => onGmCommand(`goto "${safeName}"`)}
+                                    className="px-2 py-0.5 rounded bg-sky-700 hover:bg-sky-600 text-white font-semibold cursor-pointer"
+                                  >
+                                    วาร์ปหา
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onGmCommand(`summon "${safeName}"`)}
+                                    className="px-2 py-0.5 rounded bg-indigo-700 hover:bg-indigo-600 text-white font-semibold cursor-pointer"
+                                  >
+                                    ดึงมาหา
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onGmCommand(`healplayer "${safeName}"`)}
+                                    className="px-2 py-0.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white font-semibold cursor-pointer"
+                                  >
+                                    ฮีล
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onGmCommand(`givegems "${safeName}" 500`)}
+                                    className="px-2 py-0.5 rounded bg-violet-700 hover:bg-violet-600 text-white font-semibold cursor-pointer"
+                                  >
+                                    +500 โซล
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onGmCommand(`giveplayer "${safeName}" stone_upgrade 10`)}
+                                    className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-stone-950 font-semibold cursor-pointer"
+                                  >
+                                    หิน+×10
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onGmCommand(`${isMuted ? 'unmute' : 'mute'} "${safeName}"`)}
+                                    className="px-2 py-0.5 rounded bg-stone-700 hover:bg-stone-600 text-amber-200 font-semibold cursor-pointer"
+                                  >
+                                    {isMuted ? 'ปลดใบ้' : 'ใบ้ 10น.'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onGmCommand(`kick "${safeName}" ถูกผู้ดูแลระบบเตะ`)}
+                                    className="px-2 py-0.5 rounded bg-orange-700 hover:bg-orange-600 text-white font-semibold cursor-pointer"
+                                  >
+                                    เตะ
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onGmCommand(`ban "${safeName}" ละเมิดกฎเซิร์ฟเวอร์`)}
+                                    className="px-2 py-0.5 rounded bg-red-700 hover:bg-red-600 text-white font-semibold cursor-pointer"
+                                  >
+                                    แบน
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="text-[10px] text-stone-400 leading-relaxed">
+                      คำสั่งทั้งหมด: players | inspect &lt;ชื่อ&gt; | goto &lt;ชื่อ&gt; | summon &lt;ชื่อ&gt; | giveplayer &lt;ชื่อ&gt; &lt;itemId&gt; [qty] | givegold/givegems &lt;ชื่อ&gt; &lt;จำนวน&gt; | healplayer &lt;ชื่อ&gt; | setlv &lt;ชื่อ&gt; &lt;1-99&gt; | mute/unmute &lt;ชื่อ&gt; [นาที] | kick/ban &lt;ชื่อ&gt; [เหตุผล] | unban &lt;ชื่อ&gt; | banlist | announce &lt;ข้อความ&gt;
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={gmInput}
-                      onChange={(e) => setGmInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && gmInput.trim()) {
-                          onGmCommand(gmInput.trim());
-                          setGmInput('');
-                        }
-                      }}
-                      placeholder="level 99 | gold 100000 | heal | give stone_upgrade 20"
-                      className="flex-1 px-2.5 py-1.5 rounded bg-stone-950 border border-stone-700 text-xs text-stone-100"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (gmInput.trim()) {
-                          onGmCommand(gmInput.trim());
-                          setGmInput('');
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs cursor-pointer"
-                    >
-                      รัน
-                    </button>
-                  </div>
-                </div>
+                )}
               </div>
             </div>
           )}

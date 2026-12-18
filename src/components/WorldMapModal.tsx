@@ -614,13 +614,15 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
     if (dragRef.current.active) {
       const dx = e.clientX - dragRef.current.sx;
       const dy = e.clientY - dragRef.current.sy;
-      if (Math.hypot(dx, dy) > 4) {
+      if (!dragRef.current.moved && Math.hypot(dx, dy) > 8) {
         dragRef.current.moved = true;
       }
-      camRef.current.ox = dragRef.current.sox + dx;
-      camRef.current.oy = dragRef.current.soy + dy;
-      setHoveredCell(null);
-      setRenderTick((t) => t + 1);
+      if (dragRef.current.moved) {
+        camRef.current.ox = dragRef.current.sox + dx;
+        camRef.current.oy = dragRef.current.soy + dy;
+        setHoveredCell(null);
+        setRenderTick((t) => t + 1);
+      }
       return;
     }
     const { cell, mx, my } = getCellUnderPointer(e.clientX, e.clientY);
@@ -1204,44 +1206,77 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                   <div className="space-y-1.5">
                     {targetPlayableMap && targetPlayableMap.portals.length > 0 ? (
                       targetPlayableMap.portals.map((pt) => (
-                        <button
+                        <div
                           key={pt.id}
-                          type="button"
-                          onClick={() => {
-                            if (MAPS[pt.targetMap] && dirBySlug.has(pt.targetMap)) {
-                              setSelectedSlug(pt.targetMap);
-                            } else {
-                              onWarpMap(pt.targetMap);
-                              onClose();
-                            }
-                          }}
-                          className="w-full flex items-center justify-between gap-2 p-2 rounded bg-[#0e1119] border border-stone-800 hover:border-cyan-500 text-xs cursor-pointer text-left"
+                          className="w-full flex items-center justify-between gap-2 p-2 rounded bg-[#0e1119] border border-stone-800 hover:border-cyan-500 text-xs"
                         >
-                          <div className="flex items-center gap-2 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (MAPS[pt.targetMap] && dirBySlug.has(pt.targetMap)) {
+                                setSelectedSlug(pt.targetMap);
+                              } else {
+                                onWarpMap(pt.targetMap);
+                                onClose();
+                              }
+                            }}
+                            className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                          >
                             <MapPin className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                             <span className="font-semibold text-cyan-200 truncate">{pt.label}</span>
-                          </div>
-                          <span className="text-[10px] font-mono-num text-stone-400 shrink-0">
-                            {MAPS[pt.targetMap] && !dirBySlug.has(pt.targetMap) ? 'วาร์ป →' : 'เชื่อมตรง →'}
-                          </span>
-                        </button>
+                          </button>
+                          {MAPS[pt.targetMap] && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onWarpMap(pt.targetMap);
+                                onClose();
+                              }}
+                              className="px-2 py-1 rounded bg-cyan-600/25 hover:bg-cyan-500/40 border border-cyan-500/60 text-cyan-200 text-[11px] font-bold shrink-0 cursor-pointer"
+                            >
+                              วาร์ป
+                            </button>
+                          )}
+                        </div>
                       ))
                     ) : detail && detail.portals.length > 0 ? (
                       detail.portals.map((p, i) => (
-                        <button
+                        <div
                           key={`${p.targetSlug}_${i}`}
-                          type="button"
-                          onClick={() => setSelectedSlug(p.targetSlug)}
-                          className="w-full flex items-center justify-between gap-2 p-2 rounded bg-[#0e1119] border border-stone-800 hover:border-cyan-500 text-xs cursor-pointer text-left"
+                          className="w-full flex items-center justify-between gap-2 p-2 rounded bg-[#0e1119] border border-stone-800 hover:border-cyan-500 text-xs"
                         >
-                          <div className="flex items-center gap-2 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedSlug(p.targetSlug)}
+                            className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                          >
                             <MapPin className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                             <span className="font-semibold text-cyan-200 truncate">{p.targetName}</span>
-                          </div>
-                          <span className="text-[10px] font-mono-num text-stone-400 shrink-0">
-                            {p.coord ? `${p.coord} · ` : ''}ไปดู →
-                          </span>
-                        </button>
+                            {p.coord && (
+                              <span className="text-[10px] font-mono-num text-stone-400 shrink-0">{p.coord}</span>
+                            )}
+                          </button>
+                          {MAPS[p.targetSlug] ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onWarpMap(p.targetSlug);
+                                onClose();
+                              }}
+                              className="px-2 py-1 rounded bg-cyan-600/25 hover:bg-cyan-500/40 border border-cyan-500/60 text-cyan-200 text-[11px] font-bold shrink-0 cursor-pointer"
+                            >
+                              วาร์ป
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedSlug(p.targetSlug)}
+                              className="text-[10px] font-mono-num text-stone-400 shrink-0 cursor-pointer"
+                            >
+                              ไปดู →
+                            </button>
+                          )}
+                        </div>
                       ))
                     ) : (
                       <p className="text-xs text-stone-500 py-4 text-center">

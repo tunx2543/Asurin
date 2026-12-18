@@ -7,11 +7,20 @@ export interface StorageVaultData {
   gold: number;
 }
 
+export interface BannedAccountRecord {
+  accountKey: string;
+  playerName: string;
+  reason: string;
+  bannedBy: string;
+  bannedAt: number;
+}
+
 export interface PersistedDatabaseSchema {
   version: number;
   characters: Record<string, PlayerState>;
   storages: Record<string, StorageVaultData>;
   guilds: Record<string, GuildInfo>;
+  bannedAccounts: Record<string, BannedAccountRecord>;
 }
 
 const DEFAULT_DB_DIR = path.resolve(process.cwd(), 'data');
@@ -33,6 +42,7 @@ export class ServerDatabase {
       characters: {},
       storages: {},
       guilds: {},
+      bannedAccounts: {},
     };
     this.loadFromDisk();
   }
@@ -55,6 +65,8 @@ export class ServerDatabase {
           characters: parsed.characters && typeof parsed.characters === 'object' ? parsed.characters : {},
           storages: parsed.storages && typeof parsed.storages === 'object' ? parsed.storages : {},
           guilds: parsed.guilds && typeof parsed.guilds === 'object' ? parsed.guilds : {},
+          bannedAccounts:
+            parsed.bannedAccounts && typeof parsed.bannedAccounts === 'object' ? parsed.bannedAccounts : {},
         };
       }
     } catch {
@@ -107,6 +119,16 @@ export class ServerDatabase {
   public getCharacter(characterId: string): PlayerState | null {
     const found = this.data.characters[characterId];
     return found ? cloneJson(found) : null;
+  }
+
+  public findCharacterByName(playerName: string): PlayerState | null {
+    const query = playerName.trim().toLowerCase();
+    if (!query) return null;
+    const all = Object.values(this.data.characters).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    const exact = all.find((c) => c.name.trim().toLowerCase() === query);
+    if (exact) return cloneJson(exact);
+    const partial = all.find((c) => c.name.trim().toLowerCase().includes(query));
+    return partial ? cloneJson(partial) : null;
   }
 
   public listCharactersByAccount(accountKey: string): SavedCharacterSummary[] {
@@ -188,6 +210,78 @@ export class ServerDatabase {
         this.flush();
       }
     }
+  }
+
+  public banAccount(
+    accountKey: string,
+    playerName: string,
+    reason: string,
+    bannedBy: string,
+    flushNow = true,
+  ): BannedAccountRecord {
+    const cleanAcc = (accountKey || '').trim();
+    const cleanName = (playerName || 'ผู้เล่น').trim();
+    const storageKey =
+      cleanAcc && cleanAcc !== 'default' ? cleanAcc : `name:${cleanName.toLowerCase()}`;
+    const record: BannedAccountRecord = {
+      accountKey: storageKey,
+      playerName: cleanName,
+      reason: (reason || 'ละเมิดกฎเซิร์ฟเวอร์').trim().slice(0, 160),
+      bannedBy: (bannedBy || 'GM').trim().slice(0, 40),
+      bannedAt: Date.now(),
+    };
+    this.data.bannedAccounts[storageKey] = record;
+    this.dirty = true;
+    if (flushNow) {
+      this.flush();
+    }
+    return cloneJson(record);
+  }
+
+  public unbanAccount(query: string, flushNow = true): BannedAccountRecord | null {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return null;
+    for (const [key, rec] of Object.entries(this.data.bannedAccounts)) {
+      if (
+        key.toLowerCase() === needle ||
+        rec.accountKey.toLowerCase() === needle ||
+        rec.playerName.trim().toLowerCase() === needle
+      ) {
+        const removed = cloneJson(rec);
+        delete this.data.bannedAccounts[key];
+        this.dirty = true;
+        if (flushNow) {
+          this.flush();
+        }
+        return removed;
+      }
+    }
+    return null;
+  }
+
+  public isBanned(accountKey?: string, playerName?: string): BannedAccountRecord | null {
+    const cleanAcc = (accountKey || '').trim();
+    const cleanName = (playerName || '').trim().toLowerCase();
+    if (cleanAcc && cleanAcc !== 'default') {
+      const byKey = this.data.bannedAccounts[cleanAcc];
+      if (byKey) return cloneJson(byKey);
+    }
+    if (cleanName) {
+      const byNameKey = this.data.bannedAccounts[`name:${cleanName}`];
+      if (byNameKey) return cloneJson(byNameKey);
+      for (const rec of Object.values(this.data.bannedAccounts)) {
+        if (rec.playerName.trim().toLowerCase() === cleanName) {
+          return cloneJson(rec);
+        }
+      }
+    }
+    return null;
+  }
+
+  public listBans(): BannedAccountRecord[] {
+    return Object.values(this.data.bannedAccounts)
+      .sort((a, b) => b.bannedAt - a.bannedAt)
+      .map((rec) => cloneJson(rec));
   }
 }
 

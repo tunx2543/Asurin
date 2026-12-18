@@ -2,6 +2,7 @@ import { toProxiedMonsterUrl } from '../shared/asuraAssetsCatalog';
 import { CLASSES, MAPS, MONSTERS, NPCS } from '../shared/gameData';
 import {
   createDefaultFashion,
+  getBasicAttackAsuraEffect,
   getGatherItemsForNode,
   getItemDef,
 } from '../shared/rules';
@@ -110,6 +111,81 @@ function getEmoteStripImage(kind: 'emotion' | 'sticker', id: number): HTMLImageE
   return img;
 }
 
+const VFX_STYLE_TO_ASURA_EFFECT: Partial<Record<SkillVfxStyle, string>> = {
+  arrow_shot: 'arrow_lock',
+  bullet_shot: 'bullet_gun',
+  magic_arrow: 'magic_arrow',
+  magic_bolt: 'asura_soul_strike',
+  rock_throw: 'rock',
+  coin_toss: 'coin_hit',
+  slash: 'power_strike',
+  cross_slash: 'comboblade_one_sky_haven_uite',
+  whirlwind: 'round_slash',
+  spear_thrust: 'fighter_a_spear_vacuum',
+  punch_combo: 'asura_triple_punch',
+  dagger_flurry: 'assassin_a_double_dagger',
+  axe_cleave: 'axe_strike',
+  mace_smite: 'paladin_t_light_sword',
+  whip_lash: 'whip_bash',
+  shuriken_storm: 'shuriken_tornado',
+  dash_strike: 'asura_high_impact',
+  arrow_rain: 'arrowshower',
+  fire_pillar: 'wizard_a_fire_pillar',
+  meteor: 'wizard_a_storm_ruthless',
+  ice_frost: 'wizard_a_cold_storm',
+  lightning: 'wizard_a_fire_lightning2',
+  earth_quake: 'asura_earth_scream',
+  holy_beam: 'cleric_m_god_light',
+  holy_cross: 'paladin_grandcross',
+  sun_flare: 'asura_sun_boom',
+  dark_void: 'asura_gates_of_hell',
+  dark_rain: 'warlock_dark_rain',
+  poison_smoke: 'smoke_bomb',
+  spirit_nova: 'asura_spirit',
+  heal_light: 'heal',
+  buff_speed: 'asura_soul_speed',
+  buff_aspd: 'sword_quicken',
+  buff_berserk: 'zest_power',
+  buff_guard: 'paladin_bodysteel',
+  buff_magic_shield: 'wizard_t_magic_shield',
+  buff_precision: 'sharpshooter_t_hight_concentration',
+  buff_stealth: 'hieding',
+  buff_holy: 'paladin_a_lusis_blessing',
+  buff_fountain: 'asura_fountain_magic',
+  buff_rally: 'cast_buff',
+};
+
+function resolveAsuraEffectSpriteName(fx: CombatEffectEvent): string {
+  if (fx.asuraEffectName) return fx.asuraEffectName;
+  if (fx.weaponKind) return getBasicAttackAsuraEffect(fx.weaponKind);
+  if (fx.vfxStyle && VFX_STYLE_TO_ASURA_EFFECT[fx.vfxStyle]) {
+    return VFX_STYLE_TO_ASURA_EFFECT[fx.vfxStyle]!;
+  }
+  switch (fx.kind) {
+    case 'level_up':
+      return 'cleric_m_god_decree';
+    case 'boss_slam':
+      return 'asura_earth_scream';
+    case 'heal':
+      return 'heal';
+    case 'buff':
+      return 'cast_buff';
+    case 'dash':
+      return 'asura_high_impact';
+    case 'firestorm':
+      return 'wizard_a_fire_pillar';
+    case 'arrow_rain':
+      return 'arrowshower';
+    case 'holy_nova':
+      return 'cleric_m_god_light';
+    case 'projectile':
+      return 'magic_arrow';
+    case 'slash':
+    default:
+      return 'power_strike';
+  }
+}
+
 const PARTICLE_POOL_SIZE = 280;
 
 export class WorldRenderer {
@@ -196,43 +272,41 @@ export class WorldRenderer {
   public pushEffects(effects: CombatEffectEvent[], texts: FloatingTextEvent[]) {
     const now = performance.now();
     for (const fx of effects) {
-      if (fx.asuraEffectName) {
-        void getLoadedAsuraEffect(fx.asuraEffectName);
-      }
+      const spriteName = resolveAsuraEffectSpriteName(fx);
+      void getLoadedAsuraEffect(spriteName);
       const style = fx.vfxStyle;
+      const isBasicAttack = Boolean(fx.weaponKind);
       const baseDuration =
         fx.kind === 'level_up'
           ? 1100
-          : style === 'sun_flare' ||
-              style === 'holy_cross' ||
-              style === 'meteor' ||
-              style === 'spirit_nova' ||
-              style === 'holy_beam' ||
-              style === 'fire_pillar'
-            ? 780
-            : style === 'dark_void' ||
-                style === 'dark_rain' ||
-                style === 'ice_frost' ||
-                style === 'lightning' ||
-                style === 'earth_quake' ||
-                style === 'shuriken_storm' ||
-                style === 'whip_lash' ||
-                style === 'poison_smoke'
-              ? 680
-              : style?.startsWith('buff_') || style === 'heal_light' || fx.kind === 'buff' || fx.kind === 'heal'
-                ? 660
-                : fx.kind === 'firestorm' || fx.kind === 'arrow_rain' || fx.kind === 'boss_slam'
-                  ? 650
-                  : style === 'dagger_flurry' || style === 'axe_cleave' || style === 'mace_smite' || style === 'cross_slash'
-                    ? 480
-                    : style === 'bullet_shot' || style === 'arrow_shot' || style === 'rock_throw' || style === 'magic_bolt'
-                      ? 330
-                      : 430;
-      const isLong = fx.asuraEffectName ? Math.max(baseDuration, 620) : baseDuration;
+          : isBasicAttack
+            ? 480
+            : style === 'sun_flare' ||
+                style === 'holy_cross' ||
+                style === 'meteor' ||
+                style === 'spirit_nova' ||
+                style === 'holy_beam' ||
+                style === 'fire_pillar'
+              ? 780
+              : style === 'dark_void' ||
+                  style === 'dark_rain' ||
+                  style === 'ice_frost' ||
+                  style === 'lightning' ||
+                  style === 'earth_quake' ||
+                  style === 'shuriken_storm' ||
+                  style === 'whip_lash' ||
+                  style === 'poison_smoke'
+                ? 700
+                : style?.startsWith('buff_') || style === 'heal_light' || fx.kind === 'buff' || fx.kind === 'heal'
+                  ? 680
+                  : fx.kind === 'firestorm' || fx.kind === 'arrow_rain' || fx.kind === 'boss_slam'
+                    ? 680
+                    : 620;
       this.activeEffects.push({
         ...fx,
+        asuraEffectName: spriteName,
         createdAt: now,
-        durationMs: isLong,
+        durationMs: baseDuration,
       });
 
       if (
@@ -243,7 +317,6 @@ export class WorldRenderer {
         fx.kind === 'firestorm' ||
         fx.kind === 'boss_slam'
       ) {
-        this.spawnBurst(fx.x, fx.y, fx.color, 24, 195);
         this.addShake(fx.kind === 'boss_slam' || style === 'meteor' || style === 'sun_flare' ? 0.5 : 0.34);
       } else if (
         style === 'ice_frost' ||
@@ -255,7 +328,6 @@ export class WorldRenderer {
         style === 'holy_cross' ||
         fx.kind === 'holy_nova'
       ) {
-        this.spawnBurst(fx.x, fx.y, fx.color, 20, 175);
         this.addShake(style === 'holy_cross' ? 0.3 : 0.24);
       } else if (
         style === 'arrow_rain' ||
@@ -269,21 +341,9 @@ export class WorldRenderer {
         style === 'coin_toss' ||
         fx.kind === 'arrow_rain'
       ) {
-        this.spawnBurst(fx.x, fx.y, fx.color, 18, 165);
         this.addShake(style === 'axe_cleave' || style === 'mace_smite' ? 0.26 : 0.18);
-      } else if (style === 'bullet_shot' || style === 'rock_throw' || style === 'magic_arrow' || style === 'magic_bolt') {
-        const burstX = fx.targetX ?? fx.x;
-        const burstY = fx.targetY ?? fx.y;
-        this.spawnBurst(burstX, burstY, fx.color, style === 'rock_throw' ? 12 : 9, 130);
-        if (style === 'bullet_shot') this.addShake(0.1);
-      } else if (style === 'poison_smoke') {
-        this.spawnBurst(fx.x, fx.y, '#4ade80', 16, 110);
-      } else if (fx.kind === 'level_up') {
-        this.spawnBurst(fx.x, fx.y, '#fbbf24', 28, 200);
-      } else if (fx.kind === 'heal' || fx.kind === 'buff' || style?.startsWith('buff_') || style === 'heal_light') {
-        this.spawnBurst(fx.x, fx.y, fx.color, 16, 110);
-      } else {
-        this.spawnBurst(fx.x, fx.y, fx.color, 11, 145);
+      } else if (style === 'bullet_shot') {
+        this.addShake(0.1);
       }
     }
 
@@ -1419,742 +1479,26 @@ export class WorldRenderer {
         this.activeEffects.splice(i, 1);
         continue;
       }
-      const fxX = rawFx.x;
-      const fxY = rawFx.y;
-      const targetX = rawFx.targetX;
-      const targetY = rawFx.targetY;
+
+      const spriteName = resolveAsuraEffectSpriteName(rawFx);
+      const eff = getLoadedAsuraEffect(spriteName);
+      if (!eff || !eff.ready) continue;
 
       const t = elapsed / rawFx.durationMs;
-      const alpha = Math.max(0, 1 - t);
+      const alpha = Math.max(0, Math.min(1, (1 - t) * 1.25));
       const radius = (rawFx.radius ?? 68) * 1.15;
-      const angle = Math.atan2(rawFx.dirY ?? 0.4, rawFx.dirX ?? 1);
-      const style: SkillVfxStyle | undefined =
-        rawFx.vfxStyle ??
-        (rawFx.kind === 'slash'
-          ? 'slash'
-          : rawFx.kind === 'arrow_rain'
-            ? 'arrow_rain'
-            : rawFx.kind === 'firestorm'
-              ? 'fire_pillar'
-              : rawFx.kind === 'holy_nova'
-                ? 'spirit_nova'
-                : rawFx.kind === 'heal'
-                  ? 'heal_light'
-                  : rawFx.kind === 'buff'
-                    ? 'buff_rally'
-                    : rawFx.kind === 'dash'
-                      ? 'dash_strike'
-                      : undefined);
+      const isTargeted =
+        (rawFx.kind === 'projectile' || rawFx.kind === 'dash') &&
+        rawFx.targetX !== undefined &&
+        rawFx.targetY !== undefined;
+      const ox = isTargeted ? rawFx.targetX! : rawFx.x;
+      const oy = isTargeted ? rawFx.targetY! + (rawFx.kind === 'projectile' ? 12 : 8) : rawFx.y + 8;
+      const baseDim = Math.max(128, Math.max(eff.canvas[0] || 128, eff.canvas[1] || 128));
+      const targetSpan = rawFx.weaponKind ? Math.max(108, radius * 1.25) : Math.max(132, radius * 1.48);
+      const scale = Math.max(0.75, Math.min(1.65, targetSpan / baseDim));
 
       ctx.save();
-      ctx.globalAlpha = alpha;
-
-      if (rawFx.kind === 'level_up') {
-        const beamGrad = ctx.createLinearGradient(fxX, fxY + 12, fxX, fxY - 190);
-        beamGrad.addColorStop(0, 'rgba(251, 191, 36, 0.65)');
-        beamGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
-        ctx.fillStyle = beamGrad;
-        ctx.fillRect(fxX - 28 * (1 - t * 0.35), fxY - 190, 56 * (1 - t * 0.35), 202);
-        ctx.strokeStyle = '#fde047';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 8, 28 + t * 56, 13 + t * 24, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (rawFx.kind === 'boss_slam') {
-        const r = radius * (0.3 + t * 0.85);
-        ctx.fillStyle = 'rgba(220, 38, 38, 0.22)';
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY, r, r * 0.52, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = rawFx.color;
-        ctx.lineWidth = 5 * alpha + 1;
-        ctx.stroke();
-      } else if (rawFx.kind === 'projectile' && targetX !== undefined && targetY !== undefined) {
-        const sx = fxX;
-        const sy = fxY;
-        const tx = targetX;
-        const ty = targetY;
-        const pAng = Math.atan2(ty - sy, tx - sx);
-        const headT = Math.min(1, t * 1.38);
-        const tailT = Math.max(0, headT - 0.34);
-        const px = sx + (tx - sx) * headT;
-        const py = sy + (ty - sy) * headT;
-        const bx = sx + (tx - sx) * tailT;
-        const by = sy + (ty - sy) * tailT;
-
-        if (style === 'bullet_shot') {
-          if (t < 0.32) {
-            const mfR = (1 - t / 0.32) * 14 + 4;
-            ctx.fillStyle = '#fef08a';
-            ctx.beginPath();
-            ctx.arc(sx, sy, mfR, 0, Math.PI * 2);
-            ctx.fill();
-          }
-          ctx.strokeStyle = '#fde047';
-          ctx.lineWidth = 3.2;
-          ctx.beginPath();
-          ctx.moveTo(bx, by);
-          ctx.lineTo(px, py);
-          ctx.stroke();
-          ctx.fillStyle = '#ffffff';
-          ctx.beginPath();
-          ctx.arc(px, py, 3.6, 0, Math.PI * 2);
-          ctx.fill();
-          if (headT > 0.72) {
-            const imp = (headT - 0.72) / 0.28;
-            ctx.strokeStyle = rawFx.color;
-            ctx.lineWidth = 2.4 * (1 - imp) + 1;
-            ctx.beginPath();
-            ctx.arc(tx, ty, 6 + imp * 20, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-        } else if (style === 'arrow_shot') {
-          ctx.save();
-          ctx.translate(px, py);
-          ctx.rotate(pAng);
-          ctx.strokeStyle = rawFx.color;
-          ctx.lineWidth = 3.2;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(-24, 0);
-          ctx.lineTo(6, 0);
-          ctx.stroke();
-          ctx.fillStyle = '#ffffff';
-          ctx.beginPath();
-          ctx.moveTo(10, 0);
-          ctx.lineTo(2, -4);
-          ctx.lineTo(2, 4);
-          ctx.closePath();
-          ctx.fill();
-          ctx.strokeStyle = '#e2e8f0';
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.moveTo(-22, 0);
-          ctx.lineTo(-27, -4);
-          ctx.moveTo(-22, 0);
-          ctx.lineTo(-27, 4);
-          ctx.stroke();
-          ctx.restore();
-        } else if (style === 'magic_arrow') {
-          const count = Math.min(4, Math.max(3, rawFx.hitCount ?? 3));
-          for (let k = 0; k < count; k += 1) {
-            const stagger = Math.max(0, Math.min(1, t * 1.45 - k * 0.12));
-            if (stagger <= 0) continue;
-            const perp = (k - (count - 1) / 2) * 12;
-            const arcOffset = Math.sin(stagger * Math.PI) * perp;
-            const ax = sx + (tx - sx) * stagger - Math.sin(pAng) * arcOffset;
-            const ay = sy + (ty - sy) * stagger + Math.cos(pAng) * arcOffset;
-            ctx.save();
-            ctx.translate(ax, ay);
-            ctx.rotate(pAng);
-            ctx.strokeStyle = k % 2 === 0 ? rawFx.color : '#e0e7ff';
-            ctx.lineWidth = 3.2;
-            ctx.beginPath();
-            ctx.moveTo(-20, 0);
-            ctx.lineTo(8, 0);
-            ctx.stroke();
-            ctx.fillStyle = '#ffffff';
-            ctx.beginPath();
-            ctx.moveTo(11, 0);
-            ctx.lineTo(3, -4);
-            ctx.lineTo(3, 4);
-            ctx.closePath();
-            ctx.fill();
-            ctx.restore();
-          }
-        } else if (style === 'rock_throw') {
-          const arcLift = Math.sin(headT * Math.PI) * 34;
-          const rx = px;
-          const ry = py - arcLift;
-          ctx.save();
-          ctx.translate(rx, ry);
-          ctx.rotate(t * Math.PI * 4);
-          ctx.fillStyle = '#94a3b8';
-          ctx.strokeStyle = '#475569';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(-7, -5);
-          ctx.lineTo(2, -8);
-          ctx.lineTo(8, -2);
-          ctx.lineTo(6, 7);
-          ctx.lineTo(-4, 6);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-          ctx.restore();
-          if (headT > 0.78) {
-            const imp = (headT - 0.78) / 0.22;
-            ctx.strokeStyle = '#d6d3d1';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.ellipse(tx, ty + 8, 8 + imp * 18, 4 + imp * 9, 0, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-        } else if (style === 'coin_toss') {
-          const arcLift = Math.sin(headT * Math.PI) * 26;
-          for (let c = 0; c < 3; c += 1) {
-            const ct = Math.max(0, Math.min(1, t * 1.4 - c * 0.1));
-            const cx = sx + (tx - sx) * ct + (c - 1) * 7 * Math.sin(ct * Math.PI);
-            const cy = sy + (ty - sy) * ct - arcLift - c * 4;
-            ctx.fillStyle = '#fde047';
-            ctx.strokeStyle = '#d97706';
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            ctx.ellipse(cx, cy, Math.max(2, Math.abs(Math.cos(t * 14 + c)) * 6), 6, 0, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-          }
-        } else {
-          // magic_bolt & arcane orb projectile
-          ctx.strokeStyle = rawFx.color;
-          ctx.lineWidth = 4.5 * alpha + 1.5;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(bx, by);
-          ctx.lineTo(px, py);
-          ctx.stroke();
-          ctx.fillStyle = rawFx.color;
-          ctx.beginPath();
-          ctx.arc(px, py, 8.5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = '#ffffff';
-          ctx.beginPath();
-          ctx.arc(px, py, 4.2, 0, Math.PI * 2);
-          ctx.fill();
-          if (headT > 0.7) {
-            const imp = (headT - 0.7) / 0.3;
-            ctx.strokeStyle = rawFx.color;
-            ctx.lineWidth = 2.4 * (1 - imp);
-            ctx.beginPath();
-            ctx.arc(tx, ty, 10 + imp * 22, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-        }
-      } else if (style === 'slash') {
-        const r = Math.min(82, radius) * (0.65 + t * 0.45);
-        ctx.strokeStyle = rawFx.color;
-        ctx.lineWidth = 7 * alpha + 1.5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.arc(fxX, fxY - 12, r, angle - 1.15, angle + 1.05);
-        ctx.stroke();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.5 * alpha;
-        ctx.beginPath();
-        ctx.arc(fxX, fxY - 12, r * 0.94, angle - 0.85, angle + 0.8);
-        ctx.stroke();
-      } else if (style === 'axe_cleave') {
-        const r = Math.max(70, Math.min(110, radius)) * (0.62 + t * 0.42);
-        ctx.strokeStyle = rawFx.color;
-        ctx.lineWidth = 11 * alpha + 2;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.arc(fxX, fxY - 10, r, angle - 1.35, angle + 1.35);
-        ctx.stroke();
-        ctx.strokeStyle = '#fef08a';
-        ctx.lineWidth = 3.2 * alpha;
-        ctx.beginPath();
-        ctx.arc(fxX, fxY - 10, r * 0.86, angle - 1.05, angle + 1.05);
-        ctx.stroke();
-        ctx.strokeStyle = '#fca5a5';
-        ctx.lineWidth = 2.2 * alpha;
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 6, r * 0.65 * t, r * 0.32 * t, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (style === 'mace_smite') {
-        const slamT = Math.min(1, t * 1.45);
-        const r = Math.max(58, Math.min(92, radius)) * (0.35 + slamT * 0.72);
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.22)';
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 4, r, r * 0.5, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = rawFx.color;
-        ctx.lineWidth = 5.5 * alpha + 1;
-        ctx.stroke();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 3 * alpha;
-        ctx.beginPath();
-        ctx.moveTo(fxX, fxY - 68 * (1 - slamT * 0.7));
-        ctx.lineTo(fxX, fxY + 4);
-        ctx.stroke();
-      } else if (style === 'dagger_flurry') {
-        const hits = Math.min(6, Math.max(3, rawFx.hitCount ?? 5));
-        for (let k = 0; k < hits; k += 1) {
-          const ht = Math.max(0, Math.min(1, t * 1.5 - k * 0.1));
-          if (ht <= 0) continue;
-          const ox = Math.cos(k * 1.9 + angle) * 20;
-          const oy = Math.sin(k * 1.9 + angle) * 12 - 12;
-          const slashRot = angle + (k % 2 === 0 ? 0.65 : -0.65) + k * 0.35;
-          ctx.save();
-          ctx.translate(fxX + ox, fxY + oy);
-          ctx.rotate(slashRot);
-          ctx.strokeStyle = k % 2 === 0 ? rawFx.color : '#f5d0fe';
-          ctx.lineWidth = 3.8 * (1 - ht * 0.6) + 1;
-          ctx.beginPath();
-          ctx.moveTo(-26, 0);
-          ctx.lineTo(26, 0);
-          ctx.stroke();
-          ctx.restore();
-        }
-      } else if (style === 'whip_lash') {
-        const r = Math.max(76, radius);
-        const loops = 3;
-        for (let l = 0; l < loops; l += 1) {
-          const spin = t * Math.PI * 6 + l * 2.1;
-          ctx.strokeStyle = l === 1 ? '#fef08a' : rawFx.color;
-          ctx.lineWidth = (4 - l * 0.7) * alpha + 1;
-          ctx.beginPath();
-          ctx.ellipse(fxX, fxY - 8 - l * 10, r * (0.55 + l * 0.18), r * 0.28, Math.sin(spin) * 0.25, spin, spin + Math.PI * 1.45);
-          ctx.stroke();
-        }
-      } else if (style === 'shuriken_storm') {
-        const r = Math.max(78, radius);
-        for (let k = 0; k < 8; k += 1) {
-          const ang = (Math.PI * 2 * k) / 8 + t * 2.4;
-          const localT = Math.min(1, Math.max(0, t * 1.45 - (k % 4) * 0.08));
-          const gx = fxX + Math.cos(ang) * r * (0.25 + (k % 3) * 0.26);
-          const gy = fxY + Math.sin(ang) * r * 0.5 * (0.25 + (k % 3) * 0.26) - (1 - localT) * 115;
-          ctx.save();
-          ctx.translate(gx, gy);
-          ctx.rotate(t * 18 + k);
-          ctx.fillStyle = k % 2 === 0 ? rawFx.color : '#e2e8f0';
-          ctx.beginPath();
-          for (let p = 0; p < 4; p += 1) {
-            const a1 = (p * Math.PI) / 2;
-            const a2 = a1 + Math.PI / 4;
-            if (p === 0) ctx.moveTo(Math.cos(a1) * 7, Math.sin(a1) * 7);
-            else ctx.lineTo(Math.cos(a1) * 7, Math.sin(a1) * 7);
-            ctx.lineTo(Math.cos(a2) * 2.2, Math.sin(a2) * 2.2);
-          }
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
-        }
-        ctx.strokeStyle = rawFx.color;
-        ctx.lineWidth = 2.4 * alpha;
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY, r, r * 0.5, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (style === 'cross_slash') {
-        const r = Math.min(98, radius) * (0.6 + t * 0.45);
-        const count = Math.min(3, Math.max(2, rawFx.hitCount ?? 2));
-        for (let k = 0; k < count; k += 1) {
-          const rot = angle + (k - 0.5) * 1.1 + (k === 2 ? 0.55 : 0);
-          ctx.save();
-          ctx.translate(fxX, fxY - 12);
-          ctx.rotate(rot);
-          ctx.strokeStyle = k === 1 ? '#ffffff' : rawFx.color;
-          ctx.lineWidth = (k === 1 ? 3.5 : 6) * alpha + 1;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(-r, -r * 0.25);
-          ctx.quadraticCurveTo(0, r * 0.2, r, -r * 0.2);
-          ctx.stroke();
-          ctx.restore();
-        }
-      } else if (style === 'whirlwind') {
-        const r = Math.max(74, radius) * (0.65 + t * 0.4);
-        const spin = t * Math.PI * 5;
-        for (let ring = 0; ring < 3; ring += 1) {
-          const rr = r * (0.48 + ring * 0.26);
-          ctx.strokeStyle = ring === 1 ? '#ffffff' : rawFx.color;
-          ctx.lineWidth = (4.5 - ring) * alpha + 1;
-          ctx.beginPath();
-          ctx.ellipse(fxX, fxY - 8, rr, rr * 0.52, 0, spin + ring * 2.1, spin + ring * 2.1 + Math.PI * 1.35);
-          ctx.stroke();
-        }
-      } else if (style === 'spear_thrust') {
-        const dirX = Math.cos(angle);
-        const dirY = Math.sin(angle);
-        const len = Math.max(70, Math.min(135, radius * 1.1));
-        ctx.strokeStyle = rawFx.color;
-        ctx.lineWidth = 6 * alpha + 1;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(fxX - dirX * 26, fxY - 12 - dirY * 26);
-        ctx.lineTo(fxX + dirX * len * (0.45 + t * 0.65), fxY - 12 + dirY * len * (0.45 + t * 0.65));
-        ctx.stroke();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.2 * alpha;
-        ctx.beginPath();
-        ctx.moveTo(fxX - dirX * 14, fxY - 12 - dirY * 14);
-        ctx.lineTo(fxX + dirX * len * (0.5 + t * 0.62), fxY - 12 + dirY * len * (0.5 + t * 0.62));
-        ctx.stroke();
-      } else if (style === 'punch_combo') {
-        const hits = Math.min(6, Math.max(2, rawFx.hitCount ?? 3));
-        for (let k = 0; k < hits; k += 1) {
-          const ht = Math.max(0, Math.min(1, t * 1.35 - k * 0.12));
-          if (ht <= 0) continue;
-          const ox = Math.cos(k * 2.2 + 0.4) * 24;
-          const oy = Math.sin(k * 2.2 + 0.4) * 14 - 12;
-          const sr = (15 + ht * 30) * (k === hits - 1 ? 1.25 : 0.9);
-          ctx.strokeStyle = k % 2 === 0 ? rawFx.color : '#fef08a';
-          ctx.lineWidth = 3.5 * (1 - ht) + 1;
-          ctx.beginPath();
-          ctx.arc(fxX + ox, fxY + oy, sr, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-      } else if (style === 'dash_strike' && targetX !== undefined && targetY !== undefined) {
-        ctx.strokeStyle = rawFx.color;
-        ctx.lineWidth = 9 * alpha + 2;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(fxX, fxY - 10);
-        ctx.lineTo(targetX, targetY - 10);
-        ctx.stroke();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 3 * alpha;
-        ctx.beginPath();
-        ctx.ellipse(targetX, targetY - 8, 26 + t * 42, 13 + t * 21, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (style === 'arrow_rain') {
-        const r = Math.max(75, radius);
-        for (let k = 0; k < 8; k += 1) {
-          const ang = (Math.PI * 2 * k) / 8 + 0.3;
-          const distR = r * (0.28 + ((k * 37) % 60) / 100);
-          const gx = fxX + Math.cos(ang) * distR;
-          const gy = fxY + Math.sin(ang) * distR * 0.52;
-          const localT = Math.min(1, Math.max(0, t * 1.4 - (k % 4) * 0.1));
-          const arrowY = gy - (1 - localT) * 150;
-          ctx.strokeStyle = k % 2 === 0 ? rawFx.color : '#ffffff';
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.moveTo(gx - 6, arrowY - 24);
-          ctx.lineTo(gx, arrowY);
-          ctx.stroke();
-        }
-        ctx.strokeStyle = rawFx.color;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY, r, r * 0.5, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (style === 'fire_pillar') {
-        const r = Math.max(78, radius);
-        ctx.fillStyle = 'rgba(249, 115, 22, 0.24)';
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 4, r, r * 0.48, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#fb923c';
-        ctx.lineWidth = 3 * alpha + 1;
-        ctx.stroke();
-        for (let p = 0; p < 3; p += 1) {
-          const px = fxX + (p - 1) * (r * 0.34);
-          const ph = (115 + (p === 1 ? 45 : 0)) * Math.sin(Math.min(1, t * 1.2) * Math.PI * 0.85);
-          const pw = p === 1 ? 30 : 22;
-          const fg = ctx.createLinearGradient(px, fxY + 6, px, fxY - ph);
-          fg.addColorStop(0, 'rgba(239, 68, 68, 0.85)');
-          fg.addColorStop(0.55, 'rgba(251, 146, 60, 0.72)');
-          fg.addColorStop(1, 'rgba(254, 240, 138, 0)');
-          ctx.fillStyle = fg;
-          ctx.beginPath();
-          ctx.ellipse(px, fxY - ph * 0.45, pw * (1 - t * 0.35), Math.max(12, ph * 0.55), 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      } else if (style === 'meteor') {
-        const r = Math.max(88, radius);
-        const dropT = Math.min(1, t * 1.85);
-        const mx = fxX - (1 - dropT) * 95;
-        const my = fxY - (1 - dropT) * 190;
-        if (dropT < 0.98) {
-          ctx.strokeStyle = '#fb923c';
-          ctx.lineWidth = 10;
-          ctx.beginPath();
-          ctx.moveTo(mx - 22, my - 44);
-          ctx.lineTo(mx, my);
-          ctx.stroke();
-          ctx.fillStyle = '#fde047';
-          ctx.beginPath();
-          ctx.arc(mx, my, 14, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        const shock = Math.max(0, (t - 0.35) / 0.65);
-        if (shock > 0) {
-          ctx.fillStyle = 'rgba(239, 68, 68, 0.28)';
-          ctx.beginPath();
-          ctx.ellipse(fxX, fxY + 4, r * shock, r * 0.5 * shock, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = '#fbbf24';
-          ctx.lineWidth = 4.5 * (1 - shock) + 1;
-          ctx.stroke();
-        }
-      } else if (style === 'ice_frost') {
-        const r = Math.max(80, radius);
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 4, r * (0.4 + t * 0.6), r * 0.5 * (0.4 + t * 0.6), 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#bae6fd';
-        ctx.lineWidth = 3.2 * alpha + 1;
-        ctx.stroke();
-        for (let k = 0; k < 6; k += 1) {
-          const ang = (Math.PI * 2 * k) / 6 + t * 1.4;
-          const sx = fxX + Math.cos(ang) * r * 0.55;
-          const sy = fxY + Math.sin(ang) * r * 0.28;
-          const h = (26 + (k % 2) * 14) * Math.sin(Math.min(1, t * 1.5) * Math.PI * 0.75);
-          ctx.fillStyle = k % 2 === 0 ? '#7dd3fc' : '#e0f2fe';
-          ctx.beginPath();
-          ctx.moveTo(sx - 6, sy);
-          ctx.lineTo(sx, sy - h);
-          ctx.lineTo(sx + 6, sy);
-          ctx.closePath();
-          ctx.fill();
-        }
-      } else if (style === 'lightning') {
-        const r = Math.max(72, radius);
-        for (let b = 0; b < 2; b += 1) {
-          const ox = b === 0 ? 0 : 18;
-          ctx.strokeStyle = b === 0 ? '#fef08a' : rawFx.color;
-          ctx.lineWidth = (b === 0 ? 4.5 : 2.8) * alpha + 1;
-          ctx.beginPath();
-          ctx.moveTo(fxX - 14 + ox, fxY - 215);
-          ctx.lineTo(fxX + 12 + ox, fxY - 125);
-          ctx.lineTo(fxX - 10 + ox, fxY - 58);
-          ctx.lineTo(fxX + ox * 0.3, fxY + 2);
-          ctx.stroke();
-        }
-        ctx.strokeStyle = rawFx.color;
-        ctx.lineWidth = 2.6 * alpha;
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 2, r * (0.35 + t * 0.65), r * 0.18 * (0.35 + t * 0.65), 0, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (style === 'earth_quake') {
-        const r = Math.max(82, radius) * (0.4 + t * 0.6);
-        ctx.fillStyle = 'rgba(180, 83, 9, 0.22)';
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 4, r, r * 0.5, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = rawFx.color;
-        ctx.lineWidth = 3.5 * alpha + 1;
-        ctx.stroke();
-        for (let k = 0; k < 6; k += 1) {
-          const ang = (Math.PI * 2 * k) / 6 + 0.2;
-          ctx.strokeStyle = '#fde68a';
-          ctx.lineWidth = 2.4 * alpha;
-          ctx.beginPath();
-          ctx.moveTo(fxX, fxY + 4);
-          ctx.lineTo(fxX + Math.cos(ang) * r * 0.48, fxY + 4 + Math.sin(ang) * r * 0.24);
-          ctx.lineTo(fxX + Math.cos(ang + 0.16) * r * 0.85, fxY + 4 + Math.sin(ang + 0.16) * r * 0.42);
-          ctx.stroke();
-        }
-      } else if (style === 'holy_beam') {
-        const r = Math.max(70, radius);
-        const bg = ctx.createLinearGradient(fxX, fxY + 8, fxX, fxY - 210);
-        bg.addColorStop(0, 'rgba(253, 224, 71, 0.72)');
-        bg.addColorStop(1, 'rgba(254, 249, 195, 0)');
-        ctx.fillStyle = bg;
-        ctx.fillRect(fxX - 24 * (1 - t * 0.35), fxY - 210, 48 * (1 - t * 0.35), 218);
-        ctx.strokeStyle = '#fef08a';
-        ctx.lineWidth = 3.2 * alpha + 1;
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 4, r * (0.32 + t * 0.68), r * 0.18 * (0.32 + t * 0.68), 0, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (style === 'holy_cross') {
-        const r = Math.max(88, radius);
-        // Grand Cross ground sigil
-        ctx.strokeStyle = '#fde047';
-        ctx.lineWidth = 6 * alpha + 1.5;
-        ctx.beginPath();
-        ctx.moveTo(fxX - r * 0.88, fxY);
-        ctx.lineTo(fxX + r * 0.88, fxY);
-        ctx.moveTo(fxX, fxY - r * 0.48);
-        ctx.lineTo(fxX, fxY + r * 0.48);
-        ctx.stroke();
-        // Ascending cathedral cross pillars
-        const cg = ctx.createLinearGradient(fxX, fxY + 12, fxX, fxY - 195);
-        cg.addColorStop(0, 'rgba(250, 204, 21, 0.72)');
-        cg.addColorStop(1, 'rgba(255, 255, 255, 0)');
-        ctx.fillStyle = cg;
-        ctx.fillRect(fxX - 20, fxY - 195, 40, 205);
-        ctx.fillStyle = 'rgba(254, 240, 138, 0.52)';
-        ctx.fillRect(fxX - 66, fxY - 110, 132, 20);
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.4 * alpha;
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 2, r * (0.38 + t * 0.58), r * 0.2 * (0.38 + t * 0.58), 0, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (style === 'sun_flare') {
-        const r = Math.max(92, radius);
-        const sunY = fxY - 96;
-        const sg = ctx.createRadialGradient(fxX, sunY, 6, fxX, sunY, 54);
-        sg.addColorStop(0, '#ffffff');
-        sg.addColorStop(0.45, '#fde047');
-        sg.addColorStop(1, 'rgba(245, 158, 11, 0)');
-        ctx.fillStyle = sg;
-        ctx.beginPath();
-        ctx.arc(fxX, sunY, 54 * (0.7 + t * 0.4), 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#fef08a';
-        ctx.lineWidth = 2.8 * alpha;
-        for (let ray = 0; ray < 8; ray += 1) {
-          const ra = (Math.PI * 2 * ray) / 8 + t * 1.5;
-          ctx.beginPath();
-          ctx.moveTo(fxX + Math.cos(ra) * 18, sunY + Math.sin(ra) * 18);
-          ctx.lineTo(fxX + Math.cos(ra) * 72, sunY + Math.sin(ra) * 72);
-          ctx.stroke();
-        }
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.25)';
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 4, r * (0.4 + t * 0.6), r * 0.24 * (0.4 + t * 0.6), 0, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (style === 'dark_void') {
-        const r = Math.max(82, radius);
-        ctx.fillStyle = 'rgba(88, 28, 135, 0.34)';
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 2, r * 0.85, r * 0.44, 0, 0, Math.PI * 2);
-        ctx.fill();
-        for (let ring = 0; ring < 2; ring += 1) {
-          const rot = t * Math.PI * (ring === 0 ? 4 : -5);
-          ctx.strokeStyle = ring === 0 ? '#c084fc' : '#f43f5e';
-          ctx.lineWidth = 3.2 * alpha + 1;
-          ctx.beginPath();
-          ctx.ellipse(fxX, fxY + 2, r * (0.55 + ring * 0.3), r * 0.28 * (0.55 + ring * 0.3), 0, rot, rot + Math.PI * 1.4);
-          ctx.stroke();
-        }
-      } else if (style === 'dark_rain') {
-        const r = Math.max(84, radius);
-        ctx.fillStyle = 'rgba(59, 7, 100, 0.32)';
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 2, r, r * 0.5, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#a855f7';
-        ctx.lineWidth = 2.4 * alpha;
-        ctx.stroke();
-        for (let k = 0; k < 10; k += 1) {
-          const ang = (Math.PI * 2 * k) / 10 + 0.15;
-          const gx = fxX + Math.cos(ang) * r * (0.24 + (k % 3) * 0.24);
-          const gy = fxY + Math.sin(ang) * r * 0.48 * (0.24 + (k % 3) * 0.24);
-          const localT = Math.min(1, Math.max(0, t * 1.45 - (k % 5) * 0.08));
-          const dy = gy - (1 - localT) * 165;
-          ctx.strokeStyle = k % 2 === 0 ? '#c084fc' : '#e879f9';
-          ctx.lineWidth = 3;
-          ctx.beginPath();
-          ctx.moveTo(gx, dy - 26);
-          ctx.lineTo(gx, dy);
-          ctx.stroke();
-        }
-      } else if (style === 'poison_smoke') {
-        const r = Math.max(76, radius);
-        for (let k = 0; k < 5; k += 1) {
-          const ang = (Math.PI * 2 * k) / 5 + t * 1.4;
-          const cx = fxX + Math.cos(ang) * r * 0.38 * (0.4 + t * 0.6);
-          const cy = fxY - t * 26 + Math.sin(ang) * r * 0.18;
-          ctx.fillStyle = 'rgba(34, 197, 94, 0.3)';
-          ctx.beginPath();
-          ctx.arc(cx, cy, 22 + t * 18, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.strokeStyle = '#4ade80';
-        ctx.lineWidth = 2.5 * alpha;
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 4, r * (0.4 + t * 0.6), r * 0.22 * (0.4 + t * 0.6), 0, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (style === 'spirit_nova') {
-        const r = Math.max(84, radius);
-        ctx.strokeStyle = rawFx.color;
-        ctx.lineWidth = 4 * alpha + 1;
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 2, r * (0.3 + t * 0.72), r * 0.17 * (0.3 + t * 0.72), 0, 0, Math.PI * 2);
-        ctx.stroke();
-        for (let k = 0; k < 6; k += 1) {
-          const ang = (Math.PI * 2 * k) / 6 + t * Math.PI * 2.5;
-          const ox = fxX + Math.cos(ang) * r * 0.56 * (0.35 + t * 0.65);
-          const oy = fxY - 12 + Math.sin(ang) * r * 0.28 * (0.35 + t * 0.65);
-          ctx.fillStyle = k % 2 === 0 ? '#ffffff' : rawFx.color;
-          ctx.beginPath();
-          ctx.arc(ox, oy, 4.5 * alpha + 1.5, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      } else if (style === 'heal_light') {
-        const r = Math.max(76, radius);
-        ctx.fillStyle = 'rgba(74, 222, 128, 0.2)';
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY + 6, r * (0.38 + t * 0.55), r * 0.2 * (0.38 + t * 0.55), 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#4ade80';
-        ctx.lineWidth = 2.8 * alpha;
-        ctx.stroke();
-        for (let k = 0; k < 6; k += 1) {
-          const ang = (Math.PI * 2 * k) / 6 + t * 2;
-          const mx = fxX + Math.cos(ang) * 32;
-          const my = fxY - 10 - t * 65 - (k % 3) * 14;
-          ctx.strokeStyle = '#bbf7d0';
-          ctx.lineWidth = 2.4;
-          ctx.beginPath();
-          ctx.moveTo(mx - 4, my);
-          ctx.lineTo(mx + 4, my);
-          ctx.moveTo(mx, my - 4);
-          ctx.lineTo(mx, my + 4);
-          ctx.stroke();
-        }
-      } else if (style?.startsWith('buff_')) {
-        const r = Math.max(66, radius * 0.72);
-        if (style === 'buff_guard' || style === 'buff_magic_shield') {
-          ctx.strokeStyle = rawFx.color;
-          ctx.lineWidth = 3.2 * alpha + 1;
-          ctx.beginPath();
-          for (let s = 0; s < 6; s += 1) {
-            const sa = (Math.PI * 2 * s) / 6 + t * 0.6;
-            const hx = fxX + Math.cos(sa) * r * 0.56;
-            const hy = fxY - 22 + Math.sin(sa) * r * 0.42;
-            if (s === 0) ctx.moveTo(hx, hy);
-            else ctx.lineTo(hx, hy);
-          }
-          ctx.closePath();
-          ctx.stroke();
-        } else if (style === 'buff_precision') {
-          ctx.strokeStyle = rawFx.color;
-          ctx.lineWidth = 2.6 * alpha;
-          ctx.beginPath();
-          ctx.arc(fxX, fxY - 22, r * 0.48 * (1.2 - t * 0.4), 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.moveTo(fxX - r * 0.62, fxY - 22);
-          ctx.lineTo(fxX + r * 0.62, fxY - 22);
-          ctx.moveTo(fxX, fxY - 22 - r * 0.62);
-          ctx.lineTo(fxX, fxY - 22 + r * 0.62);
-          ctx.stroke();
-        } else if (style === 'buff_stealth') {
-          for (let s = 0; s < 4; s += 1) {
-            const sa = (Math.PI * 2 * s) / 4 + t * 2;
-            ctx.fillStyle = 'rgba(126, 34, 206, 0.34)';
-            ctx.beginPath();
-            ctx.arc(fxX + Math.cos(sa) * (12 + t * 26), fxY - 14 - t * 18, 16 + t * 14, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        } else {
-          // buff_speed, buff_aspd, buff_berserk, buff_rally, buff_holy, buff_fountain
-          for (let ring = 0; ring < 2; ring += 1) {
-            const rr = r * (0.45 + ring * 0.25 + t * 0.32);
-            ctx.strokeStyle = ring === 0 ? rawFx.color : '#fef08a';
-            ctx.lineWidth = (3.4 - ring) * alpha + 1;
-            ctx.beginPath();
-            ctx.ellipse(fxX, fxY + 4 - ring * 20 - t * 28, rr, rr * 0.45, 0, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-        }
-      } else {
-        const r = radius * (0.4 + t * 0.65);
-        ctx.strokeStyle = rawFx.color;
-        ctx.lineWidth = 3.5 * alpha + 1;
-        ctx.beginPath();
-        ctx.ellipse(fxX, fxY, r, r * 0.5, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
-      // Authentic upstream Asura Online effect.json spritesheet overlay (when present)
-      if (rawFx.asuraEffectName) {
-        const eff = getLoadedAsuraEffect(rawFx.asuraEffectName);
-        if (eff && eff.ready) {
-          const isProj = rawFx.kind === 'projectile' && targetX !== undefined && targetY !== undefined;
-          const ox = isProj ? targetX : fxX;
-          const oy = isProj ? targetY + 12 : fxY + 8;
-          const baseDim = Math.max(128, Math.max(eff.canvas[0] || 128, eff.canvas[1] || 128));
-          const targetSpan = Math.max(120, radius * 1.45);
-          const scale = Math.max(0.75, Math.min(1.5, targetSpan / baseDim));
-          drawAsuraEffectOneShot(ctx, eff, elapsed, rawFx.durationMs, ox, oy, scale, Math.min(1, alpha * 1.25));
-        }
-      }
-
+      drawAsuraEffectOneShot(ctx, eff, elapsed, rawFx.durationMs, ox, oy, scale, alpha);
       ctx.restore();
     }
   }

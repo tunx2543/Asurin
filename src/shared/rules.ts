@@ -111,6 +111,55 @@ export function getBasicAttackVfxStyle(weaponKind: WeaponVisualKind, classId?: J
   }
 }
 
+export function getBasicAttackAsuraEffect(weaponKind: WeaponVisualKind, classId?: JobId): string {
+  const isAsuraRace =
+    classId === 'apprentice' ||
+    classId === 'warrior' ||
+    classId === 'magician' ||
+    classId === 'warlord' ||
+    classId === 'champion' ||
+    classId === 'oracle' ||
+    classId === 'necrolyte' ||
+    classId === 'shaman';
+  switch (weaponKind) {
+    case 'gun':
+      return classId === 'centurion' ? 'centurion_continuous_shot' : 'bullet_gun';
+    case 'bow':
+      return 'arrow_lock';
+    case 'dagger':
+      return 'assassin_a_double_dagger';
+    case 'knuckle':
+      return 'asura_impact';
+    case 'axe':
+      return 'axe_strike';
+    case 'greatsword':
+      return 'round_slash';
+    case 'spear':
+      return 'fighter_a_spear_vacuum';
+    case 'whip':
+      return 'whip_bash';
+    case 'mace':
+      return 'paladin_t_light_sword';
+    case 'staff':
+    case 'orb':
+      return isAsuraRace ? 'asura_soul_strike' : 'magic_arrow';
+    case 'sword':
+    default:
+      if (
+        classId === 'wizard' ||
+        classId === 'caster' ||
+        classId === 'warlock' ||
+        classId === 'magician' ||
+        classId === 'oracle' ||
+        classId === 'necrolyte'
+      ) {
+        return isAsuraRace ? 'asura_soul_strike' : 'magic_arrow';
+      }
+      if (isAsuraRace) return 'asura_weapon_attack';
+      return 'power_strike';
+  }
+}
+
 export function getElementAccentColor(element?: WeaponElement | string | null, fallback = '#f8fafc'): string {
   switch ((element || '').trim()) {
     case 'ธาตุไฟ':

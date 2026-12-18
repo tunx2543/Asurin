@@ -660,6 +660,7 @@ export interface PlayerState {
   rebirthBonusPoints?: number;
   extractedFusionOptions?: GearBonusOption[];
   activeEmote?: { kind: 'emotion' | 'sticker'; id: number; expiresAt: number } | null;
+  mutedUntil?: number;
 }
 
 export interface PublicPlayer {
@@ -810,6 +811,21 @@ export interface BossStatusEntry {
   mvpDrops?: string[];
 }
 
+export interface GmPlayerOverview {
+  id: string;
+  name: string;
+  accountKey?: string;
+  level: number;
+  classId: JobId;
+  mapId: MapId;
+  hp: number;
+  maxHp: number;
+  gold: number;
+  cashGems: number;
+  mutedUntil?: number;
+  isGm?: boolean;
+}
+
 export interface WorldSnapshot {
   mapId: MapId;
   serverTime: number;
@@ -824,6 +840,7 @@ export interface WorldSnapshot {
   guild?: GuildInfo | null;
   storage?: StorageVaultView;
   trade?: TradeSessionView | null;
+  gmPlayers?: GmPlayerOverview[];
 }
 
 export type ClientMessage =
@@ -912,7 +929,7 @@ export type ClientMessage =
       goldAmount?: number;
     }
   | { type: 'gacha_roll'; bannerId: 'normal' | 'premium'; count?: 1 | 5 }
-  | { type: 'buy_premium'; offerId: string }
+  | { type: 'buy_premium'; offerId: string; quantity?: number; useNow?: boolean }
   | {
       type: 'party_action';
       action: 'create' | 'invite' | 'accept' | 'decline' | 'leave' | 'kick';
@@ -951,5 +968,6 @@ export type ServerMessage =
   | { type: 'party_invite'; partyId: string; inviterId: string; inviterName: string }
   | { type: 'guild_invite'; guildId: string; guildName: string; inviterName: string }
   | { type: 'trade_invite'; fromPlayerId: string; fromPlayerName: string }
-  | { type: 'saved_ack'; characterId: string; savedAt: number };
+  | { type: 'saved_ack'; characterId: string; savedAt: number }
+  | { type: 'kicked'; reason: string };
 

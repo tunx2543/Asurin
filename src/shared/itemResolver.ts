@@ -198,6 +198,36 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
       sellPrice: isBox ? 250 : Math.round(12 + lv * 1.5),
       color: categoryColor(wikiCat, itemType),
     };
+  } else if (
+    wikiId === 1108 ||
+    wikiId === 1204 ||
+    name.includes('คาถาพาไปหาเพื่อน') ||
+    name.includes('คาถาเคลื่อนย้าย')
+  ) {
+    def = {
+      id: itemId,
+      wikiId,
+      name,
+      category: 'scroll',
+      description:
+        wikiId === 1108 || name.includes('หาเพื่อน')
+          ? 'กดใช้เพื่อวาร์ปไปหาหัวหน้า/สมาชิกปาร์ตี้ที่ออนไลน์ (หรือเมืองหลวงหากไม่มีปาร์ตี้)'
+          : 'กดใช้เพื่อเคลื่อนย้ายสู่จุดยุทธศาสตร์หรือกลับปราสาทเซาท์เทิร์นฟอร์ททันที',
+      buyPrice: 180,
+      sellPrice: 45,
+      color: '#38bdf8',
+    };
+  } else if (wikiId === 1093 || name.includes('น้ำยาลืมทักษะ')) {
+    def = {
+      id: itemId,
+      wikiId,
+      name,
+      category: 'consumable',
+      description: 'กดใช้เพื่อรีเซ็ตแต้มสกิลที่อัปไว้ทั้งหมดกลับคืนเป็นแต้มทักษะอิสระทันที',
+      buyPrice: 1200,
+      sellPrice: 300,
+      color: '#a855f7',
+    };
   } else {
     def = {
       id: itemId,

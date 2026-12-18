@@ -28,6 +28,7 @@ import type {
   FashionLoadout,
   GachaRewardResult,
   GemSlotType,
+  GmPlayerOverview,
   GuildInfo,
   HotbarEntry,
   JobId,
@@ -55,6 +56,7 @@ import { WorldMapModal } from './WorldMapModal';
 interface GameModalsProps {
   self: PlayerState;
   players?: PublicPlayer[];
+  gmPlayers?: GmPlayerOverview[];
   bossStatuses?: BossStatusEntry[];
   party?: PartyInfo | null;
   guild?: GuildInfo | null;
@@ -131,7 +133,7 @@ interface GameModalsProps {
     goldAmount?: number;
   }) => void;
   onGachaRoll: (bannerId: 'normal' | 'premium', count: 1 | 5) => void;
-  onBuyPremium: (offerId: string) => void;
+  onBuyPremium: (offerId: string, quantity?: number, useNow?: boolean) => void;
   onPartyAction: (action: 'create' | 'invite' | 'accept' | 'decline' | 'leave' | 'kick', targetPlayerId?: string) => void;
   onGuildAction: (payload: {
     action: 'create' | 'invite' | 'accept' | 'decline' | 'leave' | 'kick' | 'deposit_gold' | 'set_notice';
@@ -165,6 +167,7 @@ const STAT_LABELS: Array<{ key: StatKey; label: string; desc: string }> = [
 export const GameModals: React.FC<GameModalsProps> = ({
   self,
   players = [],
+  gmPlayers = [],
   bossStatuses = [],
   party,
   guild,
@@ -524,6 +527,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
         }
         self={self}
         players={players}
+        gmPlayers={gmPlayers}
         party={party}
         guild={guild}
         storage={storage}
@@ -536,6 +540,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
         onClose={onCloseModal}
         onStorageAction={onStorageAction}
         onGachaRoll={onGachaRoll}
+        onOpenGacha={() => onOpenModal('gacha')}
         onBuyPremium={onBuyPremium}
         onPartyAction={onPartyAction}
         onGuildAction={onGuildAction}
@@ -1488,8 +1493,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   >
                     <Store className="w-5 h-5 text-cyan-400 shrink-0" />
                     <div>
-                      <div className="text-xs font-bold text-cyan-200">ร้านไอเทมพรีเมียม & Gems</div>
-                      <div className="text-[11px] text-stone-400">แลกอัญมณีและซื้อบัฟ/ใบช่วยตีบวก</div>
+                      <div className="text-xs font-bold text-cyan-200">ร้านค้าโซล (Asura Soul Shop)</div>
+                      <div className="text-[11px] text-stone-400">ใช้โซลอสุราซื้อไอเทม VIP แฟชั่น คู่หู และตัวช่วยตีบวก</div>
                     </div>
                   </button>
                   <button

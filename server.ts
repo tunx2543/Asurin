@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -35,7 +36,13 @@ import {
   synthesizePopupEffect,
 } from './src/server/dpackLoader';
 import { ensureServerMapCollision } from './src/server/mapCollisionLoader';
-import { getFashionItem } from './src/shared/fashionData';
+import {
+  FASHION_COSTUMES,
+  FASHION_HELMETS,
+  FASHION_MOUNTS,
+  FASHION_WINGS,
+  getFashionItem,
+} from './src/shared/fashionData';
 import { CLASSES, JOBS, MAP_ORDER, MAPS, MONSTERS, NPCS, QUESTS } from './src/shared/gameData';
 import { getRandomRebirthGearIds, getRandomWikiEquipIdsInRange } from './src/shared/itemResolver';
 import { isPointWalkableOnGrid, snapToWalkableGrid } from './src/shared/mapCollision';
@@ -63,6 +70,7 @@ import {
   ensurePetSkillsForLevel,
   executeCharacterRebirth,
   expRequiredForLevel,
+  getBasicAttackAsuraEffect,
   getBasicAttackVfxStyle,
   getBuffProfileLabel,
   getDebiumAmberCount,
@@ -95,6 +103,7 @@ import type {
   GachaRewardResult,
   GatheringNodeEntity,
   GemSlotType,
+  GmPlayerOverview,
   GuildInfo,
   InventoryItem,
   LootDrop,
@@ -119,6 +128,7 @@ interface ClientSession {
   lastSwingAt: number;
   lastAttackVfx?: SkillVfxStyle;
   lastPetSkillAt: number;
+  lastWarpAt?: number;
   cachedStorage?: StorageVaultView;
 }
 
@@ -312,6 +322,30 @@ function findSessionByPlayerId(playerId: string): ClientSession | undefined {
     if (s.player && s.player.id === playerId) return s;
   }
   return undefined;
+}
+
+function buildGmPlayersOverview(): GmPlayerOverview[] {
+  const list: GmPlayerOverview[] = [];
+  for (const s of sessions.values()) {
+    if (!s.player) continue;
+    const p = s.player;
+    list.push({
+      id: p.id,
+      name: p.name,
+      accountKey: p.accountKey,
+      level: p.level,
+      classId: p.classId,
+      mapId: p.mapId,
+      hp: Math.round(p.hp),
+      maxHp: Math.round(p.maxHp),
+      gold: Math.floor(p.gold),
+      cashGems: Math.floor(p.cashGems ?? 0),
+      mutedUntil: p.mutedUntil,
+      isGm: Boolean(p.isGm),
+    });
+  }
+  list.sort((a, b) => Number(Boolean(b.isGm)) - Number(Boolean(a.isGm)) || b.level - a.level || a.name.localeCompare(b.name));
+  return list;
 }
 
 function getStorageViewForSession(session: ClientSession): StorageVaultView {
@@ -700,6 +734,7 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     } else if (lvlRes.leveledUp) {
       addEffect(mob.mapId, {
         kind: 'level_up',
+        asuraEffectName: 'cleric_m_god_decree',
         x: receiver.x,
         y: receiver.y,
         radius: 75,
@@ -789,6 +824,7 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     persistPlayer(killer, false);
     addEffect(mob.mapId, {
       kind: 'level_up',
+      asuraEffectName: 'cleric_m_god_decree',
       x: killer.x,
       y: killer.y,
       radius: 75,
@@ -926,7 +962,35 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
   }
 }
 
-function hydrateSavedPlayer(saved: Partial<PlayerState>, newId: string): PlayerState | null {
+const DEFAULT_GM_UNLOCK_SALT = 'asurin_gm_v1_9f4c2b8a';
+const DEFAULT_GM_UNLOCK_HASH_HEX =
+  '22156dd5c3a392244db54f8558227cf79aad4ca74a22f53c6fa22487ca67be2f';
+
+function verifyGmUnlockCommand(rawChatText: string): boolean {
+  const trimmed = rawChatText.trim();
+  if (!trimmed.startsWith('/')) return false;
+  const candidate = trimmed.replace(/^\/+/, '');
+  if (!candidate) return false;
+
+  const envOverride = process.env.GM_UNLOCK_COMMAND?.trim().replace(/^\/+/, '');
+  if (envOverride) {
+    const candidateBuf = Buffer.from(candidate, 'utf8');
+    const expectedBuf = Buffer.from(envOverride, 'utf8');
+    if (candidateBuf.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(candidateBuf, expectedBuf);
+  }
+
+  const derived = crypto.scryptSync(candidate, DEFAULT_GM_UNLOCK_SALT, 32);
+  const expected = Buffer.from(DEFAULT_GM_UNLOCK_HASH_HEX, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function hydrateSavedPlayer(
+  saved: Partial<PlayerState>,
+  newId: string,
+  trustServerGm = false,
+): PlayerState | null {
   if (!saved || typeof saved.name !== 'string' || !saved.classId) {
     return null;
   }
@@ -1105,7 +1169,10 @@ function hydrateSavedPlayer(saved: Partial<PlayerState>, newId: string): PlayerS
     base.guildId = null;
     base.guildName = null;
   }
-  if (saved.isGm) base.isGm = true;
+  if (trustServerGm && saved.isGm) base.isGm = true;
+  if (trustServerGm && typeof saved.mutedUntil === 'number' && saved.mutedUntil > Date.now()) {
+    base.mutedUntil = Math.floor(saved.mutedUntil);
+  }
   refreshPlayerVitals(base);
   base.hp = typeof saved.hp === 'number' && saved.hp > 0 ? Math.min(base.maxHp, saved.hp) : base.maxHp;
   base.mp = typeof saved.mp === 'number' && saved.mp >= 0 ? Math.min(base.maxMp, saved.mp) : base.maxMp;
@@ -1120,9 +1187,22 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
   if (msg.type === 'join') {
     const id = nextUid('plr');
     const accountKey = (msg.accountKey || 'default').trim().slice(0, 64) || 'default';
+    const banRecord = serverDb.isBanned(accountKey, msg.name);
+    if (banRecord) {
+      const reasonText = `บัญชีของคุณถูกแบนจากเซิร์ฟเวอร์: ${banRecord.reason} (โดย ${banRecord.bannedBy})`;
+      sendTo(ws, { type: 'kicked', reason: reasonText });
+      setTimeout(() => {
+        try {
+          if (ws.readyState === WebSocket.OPEN) ws.close(4003, 'Account banned');
+        } catch {
+          // ignore
+        }
+      }, 80);
+      return;
+    }
     const dbSaved = msg.characterId ? serverDb.getCharacter(msg.characterId) : null;
     const rawSaved = dbSaved ?? msg.savedPlayer;
-    const hydrated = rawSaved ? hydrateSavedPlayer(rawSaved, id) : null;
+    const hydrated = rawSaved ? hydrateSavedPlayer(rawSaved, id, Boolean(dbSaved)) : null;
     const defaultJob = msg.race === 'asura' ? 'apprentice' : 'cadet';
     const player = hydrated ?? createStarterPlayer(id, msg.name, msg.classId ?? defaultJob, msg.fashion);
     player.accountKey = accountKey;
@@ -1176,6 +1256,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         guild: buildGuildInfo(player),
         storage: getStorageViewForSession(session),
         trade: buildTradeView(player.id),
+        gmPlayers: player.isGm ? buildGmPlayersOverview() : undefined,
       },
     });
     broadcastChat({
@@ -1214,14 +1295,18 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
   switch (msg.type) {
     case 'move': {
+      if (session.lastWarpAt && now - session.lastWarpAt < 280) {
+        return;
+      }
       activateServerMapCollision(player.mapId);
       const resolved = resolveMapPosition(player.mapId, msg.x, msg.y, 18, player.x, player.y);
       // Anti-teleport sanity check
       const dist = Math.hypot(resolved.x - player.x, resolved.y - player.y);
-      if (dist < 180) {
-        player.x = resolved.x;
-        player.y = resolved.y;
+      if (dist >= 180) {
+        return;
       }
+      player.x = resolved.x;
+      player.y = resolved.y;
       player.dirX = msg.dirX;
       player.dirY = msg.dirY;
       player.isMoving = msg.isMoving;
@@ -1250,6 +1335,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
       const wepKind = getWeaponVisualKind(player.equipped.weapon?.itemId, player.classId);
       const atkVfx: SkillVfxStyle = getBasicAttackVfxStyle(wepKind, player.classId);
+      const atkAsuraEffect = getBasicAttackAsuraEffect(wepKind, player.classId);
       const atkColor = getElementAccentColor(player.activeElement, cls.accentColor);
       const isRangedVisual =
         cls.isMagicBasic ||
@@ -1282,6 +1368,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         addEffect(player.mapId, {
           kind: isRangedVisual ? 'projectile' : 'slash',
           vfxStyle: atkVfx,
+          asuraEffectName: atkAsuraEffect,
           weaponKind: wepKind,
           dirX: msg.dirX,
           dirY: msg.dirY,
@@ -1302,6 +1389,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         addEffect(player.mapId, {
           kind: 'projectile',
           vfxStyle: atkVfx,
+          asuraEffectName: atkAsuraEffect,
           weaponKind: wepKind,
           dirX: target.x - player.x,
           dirY: target.y - player.y,
@@ -1315,6 +1403,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         addEffect(player.mapId, {
           kind: 'slash',
           vfxStyle: atkVfx,
+          asuraEffectName: atkAsuraEffect,
           weaponKind: wepKind,
           dirX: target.x - player.x,
           dirY: target.y - player.y,
@@ -1860,7 +1949,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const expGain = prog.level <= node.tierLevel ? 28 + node.tierLevel * 14 : 14 + node.tierLevel * 5;
       const profRes = applyProfessionExp(prog, expGain, profDef?.maxLevel ?? 5);
 
-      addEffect(player.mapId, { kind: 'buff', x: node.x, y: node.y, radius: 52, color: '#34d399' });
+      addEffect(player.mapId, { kind: 'buff', asuraEffectName: 'cast_buff', x: node.x, y: node.y, radius: 52, color: '#34d399' });
       addFloatingText(player.mapId, {
         x: node.x,
         y: node.y - 24,
@@ -1929,7 +2018,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const expGain = (35 + recipe.reqLevel * 18) * count;
       const profRes = applyProfessionExp(prog, expGain, profDef?.maxLevel ?? 16);
       const outName = getItemDef(outputId)?.name ?? outputId;
-      addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 68, color: '#fbbf24' });
+      addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 68, color: '#fbbf24' });
       sendTo(ws, {
         type: 'notice',
         text: `ผลิต ${outName} ×${count} สำเร็จ!${profRes.leveledUp ? ` (${profDef?.name} Lv.${profRes.newLevel}!)` : ''}`,
@@ -1957,9 +2046,12 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       if (def.warpMapId && MAPS[def.warpMapId]) {
         const dest = MAPS[def.warpMapId];
         player.mapId = def.warpMapId;
+        activateServerMapCollision(def.warpMapId);
         const pos = resolveMapPosition(def.warpMapId, dest.spawnX, dest.spawnY, 18);
         player.x = pos.x;
         player.y = pos.y;
+        player.isMoving = false;
+        session.lastWarpAt = now;
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
         sendTo(ws, { type: 'notice', text: `ใช้วาร์ปไปยัง ${dest.name} แล้ว`, tone: 'success' });
@@ -1969,8 +2061,12 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       if (def.category === 'scroll' && def.id === 'scroll_town') {
         const town = MAPS.town;
         player.mapId = 'town';
-        player.x = town.spawnX;
-        player.y = town.spawnY;
+        activateServerMapCollision('town');
+        const pos = resolveMapPosition('town', town.spawnX, town.spawnY, 18);
+        player.x = pos.x;
+        player.y = pos.y;
+        player.isMoving = false;
+        session.lastWarpAt = now;
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
         sendTo(ws, { type: 'notice', text: 'ใช้วาร์ปกลับปราสาทเซาท์เทิร์นฟอร์ทแล้ว', tone: 'success' });
@@ -1995,7 +2091,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
         refreshPlayerVitals(player);
-        addEffect(player.mapId, { kind: 'buff', x: player.x, y: player.y, radius: 75, color: '#f472b6' });
+        addEffect(player.mapId, { kind: 'buff', asuraEffectName: 'cast_buff', x: player.x, y: player.y, radius: 75, color: '#f472b6' });
         sendTo(ws, { type: 'notice', text: `อัญเชิญคู่หู ${pet.name} (${pet.line}) แล้ว!`, tone: 'success' });
         return;
       }
@@ -2020,6 +2116,218 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         return;
       }
 
+      if (invItem.itemId === 'wiki_1093' || def.name.includes('น้ำยาลืมทักษะ')) {
+        let refunded = 0;
+        for (const lv of Object.values(player.skillLevels ?? {})) {
+          if (typeof lv === 'number' && lv > 1) {
+            refunded += Math.floor(lv) - 1;
+          }
+        }
+        player.skillLevels = {};
+        player.skillPoints = (player.skillPoints ?? 0) + refunded;
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        persistPlayer(player, true);
+        addEffect(player.mapId, { kind: 'buff', asuraEffectName: 'cast_buff', x: player.x, y: player.y, radius: 75, color: '#c084fc' });
+        sendTo(ws, {
+          type: 'notice',
+          text: `ใช้น้ำยาลืมทักษะสำเร็จ! คืนแต้มสกิลทั้งหมด ${refunded} แต้ม (มีแต้มอิสระ ${player.skillPoints} แต้ม)`,
+          tone: 'success',
+        });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_1108' || def.name.includes('คาถาพาไปหาเพื่อน')) {
+        const party = player.partyId ? parties.get(player.partyId) : undefined;
+        let friendSess: ClientSession | undefined;
+        if (party) {
+          const orderedIds = [party.leaderId, ...party.memberIds].filter((id) => id !== player.id);
+          for (const memberId of orderedIds) {
+            const candidate = findSessionByPlayerId(memberId);
+            if (candidate?.player) {
+              friendSess = candidate;
+              break;
+            }
+          }
+        }
+        if (!friendSess?.player) {
+          sendTo(ws, {
+            type: 'notice',
+            text: 'ต้องมีเพื่อนในปาร์ตี้ที่ออนไลน์อยู่จึงจะใช้คาถาพาไปหาเพื่อนได้',
+            tone: 'warning',
+          });
+          return;
+        }
+        const destMap = MAPS[friendSess.player.mapId];
+        if (!destMap) return;
+        player.mapId = friendSess.player.mapId;
+        activateServerMapCollision(player.mapId);
+        const pos = resolveMapPosition(player.mapId, friendSess.player.x + 28, friendSess.player.y + 18, 18);
+        player.x = pos.x;
+        player.y = pos.y;
+        player.isMoving = false;
+        session.lastWarpAt = now;
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        addEffect(player.mapId, { kind: 'dash', asuraEffectName: 'cast_buff', x: player.x, y: player.y, radius: 75, color: '#38bdf8' });
+        sendTo(ws, {
+          type: 'notice',
+          text: `ใช้คาถาพาไปหาเพื่อน วาร์ปไปหา ${friendSess.player.name} ที่ ${destMap.name} แล้ว!`,
+          tone: 'success',
+        });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_1204' || def.name.includes('คาถาเคลื่อนย้าย')) {
+        const destId: MapId = player.respawnMapId && MAPS[player.respawnMapId] ? player.respawnMapId : 'town';
+        const dest = MAPS[destId] ?? MAPS.town;
+        player.mapId = dest.id;
+        activateServerMapCollision(dest.id);
+        const pos = resolveMapPosition(dest.id, dest.spawnX, dest.spawnY, 18);
+        player.x = pos.x;
+        player.y = pos.y;
+        player.isMoving = false;
+        session.lastWarpAt = now;
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        sendTo(ws, { type: 'notice', text: `ใช้คาถาเคลื่อนย้ายไปยัง ${dest.name} แล้ว`, tone: 'success' });
+        return;
+      }
+
+      const fixedBundles: Record<string, Array<{ itemId: string; qty: number; label: string }>> = {
+        wiki_2378: [
+          { itemId: 'amber_insurance', qty: 15, label: 'อำพันประกัน x15' },
+          { itemId: 'stone_upgrade', qty: 3, label: 'หินดีเบียม x3' },
+        ],
+        wiki_2115: [{ itemId: 'amber_insurance', qty: 60, label: 'อำพันประกัน x60' }],
+        wiki_2363: [{ itemId: 'stone_upgrade', qty: 30, label: 'หินดีเบียม x30' }],
+        wiki_2202: [{ itemId: 'stone_upgrade', qty: 30, label: 'หินดีเบียม x30' }],
+        wiki_2060: [{ itemId: 'stone_upgrade', qty: 10, label: 'หินดีเบียม x10' }],
+        wiki_2116: [{ itemId: 'wiki_2456', qty: 300, label: 'อีเทอร์ลึกลับ x300' }],
+        wiki_2908: [
+          { itemId: 'wiki_10943', qty: 2, label: 'ผงตะโก้เกรด S x2' },
+          { itemId: 'wiki_10942', qty: 3, label: 'ผงตะโก้เกรด A x3' },
+        ],
+        wiki_2777: [
+          { itemId: 'wiki_10942', qty: 2, label: 'ผงตะโก้เกรด A x2' },
+          { itemId: 'pot_hp_med', qty: 5, label: 'โพชันฟื้นพลัง x5' },
+        ],
+      };
+
+      if (fixedBundles[invItem.itemId]) {
+        const bundle = fixedBundles[invItem.itemId];
+        for (const entry of bundle) {
+          if (!addItemToInventory(player, entry.itemId, entry.qty, 0)) {
+            sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
+            return;
+          }
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        persistPlayer(player, true);
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 80, color: '#fbbf24' });
+        sendTo(ws, {
+          type: 'notice',
+          text: `เปิด ${def.name} ได้รับ: ${bundle.map((b) => b.label).join(', ')}!`,
+          tone: 'success',
+        });
+        return;
+      }
+
+      const vipConfigs: Record<string, { durationMs: number; debium: number; amber: number; hpPot: number; label: string }> = {
+        wiki_2008: { durationMs: 10 * 60_000, debium: 1, amber: 0, hpPot: 3, label: 'VIP 1 วัน' },
+        wiki_2009: { durationMs: 20 * 60_000, debium: 2, amber: 1, hpPot: 5, label: 'VIP 7 วัน' },
+        wiki_2058: { durationMs: 30 * 60_000, debium: 5, amber: 3, hpPot: 10, label: 'VIP 30 วัน' },
+      };
+
+      if (vipConfigs[invItem.itemId]) {
+        const vip = vipConfigs[invItem.itemId];
+        if (!addItemToInventory(player, 'stone_upgrade', vip.debium, 0)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง VIP', tone: 'warning' });
+          return;
+        }
+        if (vip.amber > 0) addItemToInventory(player, 'amber_insurance', vip.amber, 0);
+        if (vip.hpPot > 0) addItemToInventory(player, 'pot_hp_med', vip.hpPot, 0);
+        player.buffUntil = Math.max(player.buffUntil, now + vip.durationMs);
+        player.activeBuffProfile = 'holy_ward';
+        refreshPlayerVitals(player);
+        player.hp = player.maxHp;
+        player.mp = player.maxMp;
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        persistPlayer(player, true);
+        addEffect(player.mapId, { kind: 'buff', vfxStyle: 'buff_rally', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 90, color: '#fbbf24' });
+        sendTo(ws, {
+          type: 'notice',
+          text: `เปิดใช้ ${vip.label} สำเร็จ! รับบัฟคุ้มครอง VIP + ดีเบียม x${vip.debium}${vip.amber ? ` + อำพัน x${vip.amber}` : ''} และฟื้นพลังเต็ม 100%!`,
+          tone: 'success',
+        });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_1264' || invItem.itemId === 'wiki_2511' || invItem.itemId === 'wiki_2278' || invItem.itemId === 'wiki_2455') {
+        let pickedCat: 'costume' | 'wing' | 'helmet' | 'mount' = 'costume';
+        let pool: Array<{ id: string | number; name: string }> = FASHION_COSTUMES;
+        if (invItem.itemId === 'wiki_2511') {
+          pickedCat = 'wing';
+          pool = FASHION_WINGS;
+        } else if (invItem.itemId === 'wiki_2278') {
+          pickedCat = 'helmet';
+          pool = FASHION_HELMETS;
+        } else if (invItem.itemId === 'wiki_2455') {
+          pickedCat = 'mount';
+          pool = FASHION_MOUNTS;
+        } else {
+          const useHelmet = Math.random() < 0.25 && FASHION_HELMETS.length > 0;
+          pickedCat = useHelmet ? 'helmet' : 'costume';
+          pool = useHelmet ? FASHION_HELMETS : FASHION_COSTUMES;
+        }
+        const numericPool = pool.filter((x) => Number.isFinite(Number(x.id)));
+        const sourcePool = numericPool.length > 0 ? numericPool : pool;
+        const chosen = sourcePool[Math.floor(Math.random() * sourcePool.length)];
+        if (!chosen) return;
+        const chosenNumId = Number(chosen.id);
+        const fKey = `${pickedCat}:${chosen.id}`;
+        if (!player.ownedFashionKeys.includes(fKey)) {
+          player.ownedFashionKeys.push(fKey);
+        }
+        if (pickedCat === 'costume') player.fashion.costumeId = chosenNumId;
+        else if (pickedCat === 'wing') player.fashion.wingId = chosenNumId;
+        else if (pickedCat === 'helmet') player.fashion.helmetId = chosenNumId;
+        else if (pickedCat === 'mount') {
+          player.fashion.mountId = chosenNumId;
+          player.mountRank = Math.max(1, player.mountRank ?? 0);
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        refreshPlayerVitals(player);
+        persistPlayer(player, true);
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 85, color: '#f472b6' });
+        sendTo(ws, {
+          type: 'notice',
+          text: `เปิด ${def.name} ปลดล็อก & สวมใส่ "${chosen.name}" ทันที!`,
+          tone: 'success',
+        });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_2100' || invItem.itemId === 'wiki_2510') {
+        const isGoldRare = invItem.itemId === 'wiki_2510';
+        const picks = getRandomWikiEquipIdsInRange(isGoldRare ? 60 : 35, isGoldRare ? 99 : 48, 1);
+        const rewardId = picks[0] ?? 'wiki_2362';
+        const bonusPlus = isGoldRare ? 3 + Math.floor(Math.random() * 3) : 1;
+        if (!addItemToInventory(player, rewardId, 1, bonusPlus)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
+          return;
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        const rewardName = getItemDef(rewardId)?.name ?? rewardId;
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 75, color: '#fbbf24' });
+        sendTo(ws, { type: 'notice', text: `เปิด ${def.name} ได้รับ: ${rewardName} +${bonusPlus}!`, tone: 'success' });
+        return;
+      }
+
       if (def.isMysteryBox) {
         const picks =
           def.id === 'rebirth_set_box'
@@ -2036,35 +2344,76 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
         const rewardName = getItemDef(rewardId)?.name ?? rewardId;
-        addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 75, color: '#fbbf24' });
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 75, color: '#fbbf24' });
         sendTo(ws, { type: 'notice', text: `เปิด ${def.name} ได้รับ: ${rewardName}!`, tone: 'success' });
         return;
       }
 
       if (def.category === 'consumable') {
-        if (def.hpRestore) {
-          player.hp = Math.min(player.maxHp, player.hp + def.hpRestore);
+        const expBonusByItem: Record<string, number> = {
+          wiki_1114: 1800,
+          wiki_1128: 4500,
+          wiki_1219: 1500,
+          wiki_1220: 3200,
+        };
+        const isFullRestore = invItem.itemId === 'wiki_1004' || invItem.itemId === 'wiki_1109' || invItem.itemId === 'wiki_1003';
+        const soulBuffDurationMs =
+          invItem.itemId === 'wiki_1128' || invItem.itemId === 'wiki_2463'
+            ? 10 * 60_000
+            : invItem.itemId === 'wiki_1332'
+              ? 8 * 60_000
+              : invItem.itemId === 'wiki_1114' ||
+                  invItem.itemId === 'wiki_1220' ||
+                  invItem.itemId === 'wiki_1060' ||
+                  invItem.itemId === 'wiki_2054' ||
+                  invItem.itemId === 'wiki_2055' ||
+                  invItem.itemId === 'wiki_1004'
+                ? 4 * 60_000
+                : def.buffDurationMs;
+
+        if (isFullRestore) {
+          player.hp = player.maxHp;
+          player.mp = player.maxMp;
+          addFloatingText(player.mapId, { x: player.x, y: player.y - 34, text: 'FULL RECOVER!', tone: 'heal' });
+        } else {
+          if (def.hpRestore) {
+            player.hp = Math.min(player.maxHp, player.hp + def.hpRestore);
+            addFloatingText(player.mapId, {
+              x: player.x,
+              y: player.y - 34,
+              text: `+${def.hpRestore} HP`,
+              tone: 'heal',
+            });
+          }
+          if (def.mpRestore) {
+            player.mp = Math.min(player.maxMp, player.mp + def.mpRestore);
+            addFloatingText(player.mapId, {
+              x: player.x,
+              y: player.y - 34,
+              text: `+${def.mpRestore} MP`,
+              tone: 'magic',
+            });
+          }
+        }
+        const bonusExp = expBonusByItem[invItem.itemId];
+        if (bonusExp) {
+          const lvResult = applyExpAndLevelUp(player, bonusExp);
           addFloatingText(player.mapId, {
             x: player.x,
-            y: player.y - 34,
-            text: `+${def.hpRestore} HP`,
-            tone: 'heal',
+            y: player.y - 50,
+            text: `+${bonusExp.toLocaleString()} EXP`,
+            tone: 'exp',
           });
+          if (lvResult.leveledUp) {
+            addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 90, color: '#fbbf24' });
+            sendTo(ws, { type: 'notice', text: `เลเวลอัป! เป็น Lv.${player.level} แล้ว`, tone: 'success' });
+          }
         }
-        if (def.mpRestore) {
-          player.mp = Math.min(player.maxMp, player.mp + def.mpRestore);
-          addFloatingText(player.mapId, {
-            x: player.x,
-            y: player.y - 34,
-            text: `+${def.mpRestore} MP`,
-            tone: 'magic',
-          });
-        }
-        if (def.buffDurationMs) {
-          player.buffUntil = Math.max(player.buffUntil, now + def.buffDurationMs);
+        if (soulBuffDurationMs) {
+          player.buffUntil = Math.max(player.buffUntil, now + soulBuffDurationMs);
           if (!player.activeBuffProfile) player.activeBuffProfile = 'rally';
           refreshPlayerVitals(player);
-          addEffect(player.mapId, { kind: 'buff', vfxStyle: 'buff_rally', x: player.x, y: player.y, radius: 68, color: '#fbbf24' });
+          addEffect(player.mapId, { kind: 'buff', vfxStyle: 'buff_rally', asuraEffectName: 'zest_power', x: player.x, y: player.y, radius: 68, color: '#fbbf24' });
         }
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
@@ -2855,7 +3204,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       consumeInventoryItem(player, 'wiki_10943', nextTier.powderS);
       player.mountRank = nextTier.toRank;
       refreshPlayerVitals(player);
-      addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 85, color: '#ec4899' });
+      addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 85, color: '#ec4899' });
       sendTo(ws, {
         type: 'notice',
         text: `พัฒนาร่างสัตว์ขี่เป็น ${nextTier.label}! (+${nextTier.speedBonus} ความเร็ว, +${nextTier.statBonusPct}% พลัง)`,
@@ -2893,7 +3242,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         isRental: false,
       };
       refreshPlayerVitals(player);
-      addEffect(player.mapId, { kind: 'buff', x: player.x, y: player.y, radius: 72, color: '#f472b6' });
+      addEffect(player.mapId, { kind: 'buff', asuraEffectName: 'cast_buff', x: player.x, y: player.y, radius: 72, color: '#f472b6' });
       sendTo(ws, { type: 'notice', text: `รับเลี้ยงและเรียกคู่หู ${pet.name} สำเร็จ!`, tone: 'success' });
       break;
     }
@@ -2928,7 +3277,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       };
       const rolled = ensurePetSkillsForLevel(player.activePet);
       refreshPlayerVitals(player);
-      addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 80, color: '#f472b6' });
+      addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 80, color: '#f472b6' });
       const skillNames = rolled.map((sid) => getPetSkillDef(sid)?.name ?? `#${sid}`).join(', ');
       sendTo(ws, {
         type: 'notice',
@@ -3032,7 +3381,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         ensurePetSkillsForLevel(player.activePet);
       }
       refreshPlayerVitals(player);
-      addEffect(player.mapId, { kind: 'buff', x: player.x, y: player.y, radius: 70, color: '#c084fc' });
+      addEffect(player.mapId, { kind: 'buff', asuraEffectName: 'cast_buff', x: player.x, y: player.y, radius: 70, color: '#c084fc' });
       const rolledNames = player.activePet.skills
         .slice(0, unlocked)
         .map((sid) => getPetSkillDef(sid)?.name ?? `#${sid}`)
@@ -3095,6 +3444,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       addItemToInventory(player, 'rebirth_set_box', 1, 0);
       addEffect(player.mapId, {
         kind: 'level_up',
+        asuraEffectName: 'cleric_m_god_decree',
         x: player.x,
         y: player.y,
         radius: 120,
@@ -3143,6 +3493,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       if (lvlRes.leveledUp) {
         addEffect(player.mapId, {
           kind: 'level_up',
+          asuraEffectName: 'cleric_m_god_decree',
           x: player.x,
           y: player.y,
           radius: 75,
@@ -3171,6 +3522,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       addEffect(player.mapId, {
         kind: 'heal',
         vfxStyle: 'heal_light',
+        asuraEffectName: 'heal',
         x: player.x,
         y: player.y,
         radius: 75,
@@ -3200,6 +3552,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         addEffect(player.mapId, {
           kind: 'buff',
           vfxStyle: 'buff_holy',
+          asuraEffectName: 'paladin_a_lusis_blessing',
           x: player.x,
           y: player.y,
           radius: 80,
@@ -3219,6 +3572,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         addEffect(player.mapId, {
           kind: 'heal',
           vfxStyle: 'heal_light',
+          asuraEffectName: 'heal',
           x: player.x,
           y: player.y,
           radius: 75,
@@ -3268,6 +3622,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         addEffect(player.mapId, {
           kind: 'buff',
           vfxStyle: 'buff_magic_shield',
+          asuraEffectName: 'wizard_t_magic_shield',
           x: player.x,
           y: player.y,
           radius: 75,
@@ -3286,10 +3641,16 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const currentMap = MAPS[player.mapId];
       const portal = currentMap.portals.find((p) => p.id === msg.portalId);
       if (!portal) return;
-      if (Math.hypot(player.x - portal.x, player.y - portal.y) > portal.radius + 70) return;
+      if (Math.hypot(player.x - portal.x, player.y - portal.y) > portal.radius + 145) {
+        sendTo(ws, { type: 'notice', text: 'กรุณาเดินเข้าไปใกล้จุดวาร์ปอีกนิดแล้วลองใหม่', tone: 'warning' });
+        return;
+      }
 
       const destMap = MAPS[portal.targetMap];
-      if (!destMap) return;
+      if (!destMap) {
+        sendTo(ws, { type: 'notice', text: 'ไม่พบแผนที่ปลายทางของจุดวาร์ปนี้', tone: 'warning' });
+        return;
+      }
       player.mapId = portal.targetMap;
       activateServerMapCollision(portal.targetMap);
       let pos = resolveMapPosition(portal.targetMap, portal.targetX, portal.targetY, 18);
@@ -3313,19 +3674,24 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       player.x = pos.x;
       player.y = pos.y;
       player.isMoving = false;
+      session.lastWarpAt = now;
       sendTo(ws, { type: 'notice', text: `เดินทางเข้าสู่ ${destMap.name}`, tone: 'info' });
       break;
     }
 
     case 'warp_map': {
       const targetMapDef = MAPS[msg.mapId];
-      if (!targetMapDef) return;
+      if (!targetMapDef) {
+        sendTo(ws, { type: 'notice', text: 'ไม่พบแผนที่ปลายทางที่เลือก', tone: 'warning' });
+        return;
+      }
       player.mapId = msg.mapId;
       activateServerMapCollision(msg.mapId);
       const pos = resolveMapPosition(msg.mapId, targetMapDef.spawnX, targetMapDef.spawnY, 18);
       player.x = pos.x;
       player.y = pos.y;
       player.isMoving = false;
+      session.lastWarpAt = now;
       sendTo(ws, { type: 'notice', text: `วาร์ปเข้าสู่ ${targetMapDef.name} แล้ว`, tone: 'success' });
       break;
     }
@@ -3361,7 +3727,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       refreshPlayerVitals(player);
       player.hp = player.maxHp;
       player.mp = player.maxMp;
-      addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 85, color: nextJob.accentColor });
+      addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 85, color: nextJob.accentColor });
       sendTo(ws, {
         type: 'notice',
         text: `เปลี่ยนอาชีพเป็น ${nextJob.name} (${nextJob.tier}) สำเร็จ!`,
@@ -3388,7 +3754,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       refreshPlayerVitals(player);
       player.hp = player.maxHp;
       player.mp = player.maxMp;
-      addEffect(player.mapId, { kind: 'buff', x: player.x, y: player.y, radius: 90, color: '#fde047' });
+      addEffect(player.mapId, { kind: 'buff', asuraEffectName: 'asura_spirit', x: player.x, y: player.y, radius: 90, color: '#fde047' });
       sendTo(ws, {
         type: 'notice',
         text: `ดึง ${job.spiritName} สำเร็จ! โบนัสดวงจิตถาวรเพิ่มขึ้นแล้ว`,
@@ -3411,7 +3777,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       refreshPlayerVitals(player);
       player.hp = player.maxHp;
       player.mp = player.maxMp;
-      addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 90, color: '#a855f7' });
+      addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 90, color: '#a855f7' });
       sendTo(ws, {
         type: 'notice',
         text: 'เปิดพลังทดสอบ Lv.45 พร้อมทอง 50,000 G ดีเบียมสีแดง และอำพันลึกลับสำหรับลองทุกสายอาชีพและล่าบอสแล้ว!',
@@ -3675,7 +4041,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         });
       }
 
-      addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 95, color: '#f59e0b' });
+      addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 95, color: '#f59e0b' });
       persistPlayer(player, true);
       sendTo(ws, { type: 'gacha_result', bannerId: msg.bannerId, results });
       const best = results.find((r) => r.rarity === 'legend') ?? results[0];
@@ -3694,33 +4060,59 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     case 'buy_premium': {
       const offer = PREMIUM_SHOP_ITEMS.find((o) => o.id === msg.offerId);
       if (!offer) return;
+      const buyQty = Math.max(1, Math.min(20, Math.floor(Number(msg.quantity) || 1)));
+      const totalPrice = offer.price * buyQty;
       if (offer.currency === 'gold') {
-        if (player.gold < offer.price) {
-          sendTo(ws, { type: 'notice', text: `เงินบิลล่าไม่พอ (ต้องการ ${offer.price.toLocaleString()} G)`, tone: 'warning' });
+        if (player.gold < totalPrice) {
+          sendTo(ws, { type: 'notice', text: `เงินบิลล่าไม่พอ (ต้องการ ${totalPrice.toLocaleString()} G)`, tone: 'warning' });
           return;
         }
-        player.gold -= offer.price;
+        player.gold -= totalPrice;
       } else {
-        if ((player.cashGems ?? 0) < offer.price) {
-          sendTo(ws, { type: 'notice', text: `เพชรอสุรินทร์ไม่พอ (ต้องการ ${offer.price} เพชร)`, tone: 'warning' });
+        if ((player.cashGems ?? 0) < totalPrice) {
+          sendTo(ws, { type: 'notice', text: `โซลอสุราไม่พอ (ต้องการ ${totalPrice.toLocaleString()} โซล)`, tone: 'warning' });
           return;
         }
-        player.cashGems = (player.cashGems ?? 0) - offer.price;
+        player.cashGems = (player.cashGems ?? 0) - totalPrice;
       }
 
+      const itemDef = offer.itemId !== '__gems_100__' ? getItemDef(offer.itemId) : undefined;
       if (offer.itemId === '__gems_100__') {
-        player.cashGems = (player.cashGems ?? 0) + offer.qty;
+        player.cashGems = (player.cashGems ?? 0) + offer.qty * buyQty;
+      } else if (msg.useNow && itemDef?.fashionCategory && itemDef.fashionId !== undefined) {
+        const fKey = `${itemDef.fashionCategory}:${itemDef.fashionId}`;
+        if (!player.ownedFashionKeys.includes(fKey)) {
+          player.ownedFashionKeys.push(fKey);
+        }
+        const catDef = getFashionItem(itemDef.fashionCategory, itemDef.fashionId);
+        if (catDef) {
+          if (itemDef.fashionCategory === 'costume') player.fashion.costumeId = Number(catDef.id);
+          else if (itemDef.fashionCategory === 'helmet') player.fashion.helmetId = Number(catDef.id);
+          else if (itemDef.fashionCategory === 'mask') player.fashion.maskId = Number(catDef.id);
+          else if (itemDef.fashionCategory === 'wing') player.fashion.wingId = Number(catDef.id);
+          else if (itemDef.fashionCategory === 'mount') {
+            player.fashion.mountId = Number(catDef.id);
+            player.mountRank = Math.max(1, player.mountRank ?? 0);
+          }
+        }
+        if (buyQty > 1) {
+          addItemToInventory(player, offer.itemId, offer.qty * (buyQty - 1), 0);
+        }
+        refreshPlayerVitals(player);
       } else {
-        if (!addItemToInventory(player, offer.itemId, offer.qty, 0)) {
-          // refund if inventory full
-          if (offer.currency === 'gold') player.gold += offer.price;
-          else player.cashGems = (player.cashGems ?? 0) + offer.price;
+        if (!addItemToInventory(player, offer.itemId, offer.qty * buyQty, 0)) {
+          if (offer.currency === 'gold') player.gold += totalPrice;
+          else player.cashGems = (player.cashGems ?? 0) + totalPrice;
           sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนซื้อ', tone: 'warning' });
           return;
         }
       }
       persistPlayer(player, true);
-      sendTo(ws, { type: 'notice', text: `ซื้อ "${offer.title}" สำเร็จ!`, tone: 'success' });
+      sendTo(ws, {
+        type: 'notice',
+        text: `ซื้อ "${offer.title}"${buyQty > 1 ? ` ×${buyQty}` : ''}${msg.useNow && itemDef?.fashionCategory ? ' และสวมใส่ทันที' : ''} สำเร็จ!`,
+        tone: 'success',
+      });
       break;
     }
 
@@ -4095,8 +4487,27 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     case 'chat': {
       const clean = msg.text.trim().slice(0, 140);
       if (!clean) return;
-      if (clean.startsWith('/gm ')) {
-        handleGmCommand(ws, player, clean.slice(4), now);
+      if (verifyGmUnlockCommand(clean)) {
+        player.isGm = true;
+        persistPlayer(player, true);
+        sendTo(ws, {
+          type: 'notice',
+          text: 'เปิดสิทธิ์ผู้ดูแลระบบ [GM] เรียบร้อยแล้ว! (พิมพ์ /gm off เพื่อปิดโหมด GM)',
+          tone: 'success',
+        });
+        return;
+      }
+      if (clean === '/gm' || clean.startsWith('/gm ')) {
+        handleGmCommand(ws, player, clean.slice(3), now);
+        return;
+      }
+      if (player.mutedUntil && player.mutedUntil > now) {
+        const remMin = Math.max(1, Math.ceil((player.mutedUntil - now) / 60_000));
+        sendTo(ws, {
+          type: 'notice',
+          text: `คุณถูกปิดแชทโดย GM (เหลือเวลาอีกประมาณ ${remMin} นาที)`,
+          tone: 'warning',
+        });
         return;
       }
       const chatMsg: ChatMessage = {
@@ -4128,19 +4539,385 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
   }
 }
 
-function handleGmCommand(ws: WebSocket, player: PlayerState, rawCommand: string, now: number) {
-  const parts = rawCommand.trim().split(/\s+/);
-  const cmd = (parts[0] || '').toLowerCase();
-  if (!cmd) return;
+function parseGmArgs(raw: string): string[] {
+  const tokens: string[] = [];
+  const regex = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(raw.trim())) !== null) {
+    tokens.push(match[1] ?? match[2] ?? match[3] ?? '');
+  }
+  return tokens;
+}
 
-  if (cmd === 'on') {
-    player.isGm = true;
-    persistPlayer(player, false);
-    sendTo(ws, { type: 'notice', text: 'เปิดสิทธิ์ผู้ดูแลระบบ [GM] เรียบร้อยแล้ว!', tone: 'success' });
+function findOnlineSession(query: string): ClientSession | undefined {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return undefined;
+  let partial: ClientSession | undefined;
+  for (const s of sessions.values()) {
+    if (!s.player) continue;
+    const pName = s.player.name.trim().toLowerCase();
+    if (s.player.id.toLowerCase() === needle || pName === needle) {
+      return s;
+    }
+    if (!partial && pName.includes(needle)) {
+      partial = s;
+    }
+  }
+  return partial;
+}
+
+function disconnectSessionAsKicked(targetSess: ClientSession, reason: string, closeCode = 4001) {
+  if (!targetSess.player) return;
+  cancelTradeForPlayer(targetSess.player.id, `${targetSess.player.name} ถูกตัดการเชื่อมต่อ`);
+  removePlayerFromParty(targetSess.player);
+  persistPlayer(targetSess.player, true);
+  sendTo(targetSess.ws, { type: 'kicked', reason });
+  targetSess.player = null;
+  setTimeout(() => {
+    try {
+      if (targetSess.ws.readyState === WebSocket.OPEN) {
+        targetSess.ws.close(closeCode, reason.slice(0, 100));
+      }
+    } catch {
+      // ignore close error
+    }
+  }, 80);
+}
+
+const GM_HELP_TEXT =
+  'คำสั่ง GM: players | inspect <ชื่อ> | goto <ชื่อ> | summon <ชื่อ> | giveplayer <ชื่อ> <itemId> [qty] | givegold <ชื่อ> <จำนวน> | givegems <ชื่อ> <จำนวน> | healplayer <ชื่อ> | setlv <ชื่อ> <1-99> | mute <ชื่อ> [นาที] | unmute <ชื่อ> | kick <ชื่อ> [เหตุผล] | ban <ชื่อ> [เหตุผล] | unban <ชื่อ/Account> | banlist | level <n> | gold <n> | gems <n> | heal | give <itemId> [qty] | spawn <mobId> [n] | warp <mapId> | announce <ข้อความ> | off';
+
+function handleGmCommand(ws: WebSocket, player: PlayerState, rawCommand: string, now: number) {
+  if (!player.isGm) {
+    sendTo(ws, { type: 'notice', text: 'ไม่มีสิทธิ์ใช้งานคำสั่ง GM', tone: 'warning' });
     return;
   }
-  if (!player.isGm && cmd !== 'help') {
-    player.isGm = true;
+  const parts = parseGmArgs(rawCommand);
+  const cmd = (parts[0] || '').toLowerCase();
+  if (!cmd || cmd === 'help') {
+    sendTo(ws, { type: 'notice', text: GM_HELP_TEXT, tone: 'info' });
+    return;
+  }
+
+  if (cmd === 'off') {
+    player.isGm = false;
+    persistPlayer(player, true);
+    sendTo(ws, { type: 'notice', text: 'ปิดโหมด GM แล้ว', tone: 'info' });
+    return;
+  }
+
+  if (cmd === 'players' || cmd === 'list') {
+    const online = buildGmPlayersOverview();
+    const summary = online
+      .slice(0, 18)
+      .map((p) => `${p.isGm ? '[GM]' : ''}${p.name} (Lv.${p.level} · ${MAPS[p.mapId]?.name ?? p.mapId})`)
+      .join(', ');
+    sendTo(ws, {
+      type: 'notice',
+      text: `[GM] ผู้เล่นออนไลน์ทั้งหมด ${online.length} คน: ${summary}${online.length > 18 ? ' ...' : ''}`,
+      tone: 'info',
+    });
+    return;
+  }
+
+  if (cmd === 'inspect') {
+    const targetQuery = parts[1] || '';
+    if (!targetQuery) {
+      sendTo(ws, { type: 'notice', text: 'วิธีใช้: inspect <ชื่อผู้เล่น>', tone: 'warning' });
+      return;
+    }
+    const targetSess = findOnlineSession(targetQuery);
+    const target = targetSess?.player ?? serverDb.findCharacterByName(targetQuery);
+    if (!target) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบผู้เล่น "${targetQuery}"`, tone: 'warning' });
+      return;
+    }
+    const statusLabel = targetSess?.player ? 'ออนไลน์' : 'ออฟไลน์';
+    const muteLabel = target.mutedUntil && target.mutedUntil > now ? ' · [ถูกใบ้]' : '';
+    sendTo(ws, {
+      type: 'notice',
+      text: `[GM Inspect] ${target.name} (${statusLabel}${muteLabel}) · Lv.${target.level} ${CLASSES[target.classId]?.name ?? target.classId} · แมพ ${MAPS[target.mapId]?.name ?? target.mapId} · ทอง ${target.gold.toLocaleString()} G · โซล ${(target.cashGems ?? 0).toLocaleString()} · Acc:${target.accountKey ?? 'default'}`,
+      tone: 'info',
+    });
+    return;
+  }
+
+  if (cmd === 'goto') {
+    const targetSess = findOnlineSession(parts[1] || '');
+    if (!targetSess?.player) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบผู้เล่นออนไลน์ "${parts[1] || ''}"`, tone: 'warning' });
+      return;
+    }
+    const tp = targetSess.player;
+    player.mapId = tp.mapId;
+    activateServerMapCollision(tp.mapId);
+    const pos = resolveMapPosition(tp.mapId, tp.x + 28, tp.y + 18, 18);
+    player.x = pos.x;
+    player.y = pos.y;
+    player.isMoving = false;
+    persistPlayer(player, false);
+    sendTo(ws, {
+      type: 'notice',
+      text: `[GM] วาร์ปไปหา ${tp.name} ที่ ${MAPS[tp.mapId]?.name ?? tp.mapId} สำเร็จ`,
+      tone: 'success',
+    });
+    return;
+  }
+
+  if (cmd === 'summon' || cmd === 'bring') {
+    const targetSess = findOnlineSession(parts[1] || '');
+    if (!targetSess?.player) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบผู้เล่นออนไลน์ "${parts[1] || ''}"`, tone: 'warning' });
+      return;
+    }
+    const tp = targetSess.player;
+    if (tp.id === player.id) return;
+    tp.mapId = player.mapId;
+    activateServerMapCollision(player.mapId);
+    const pos = resolveMapPosition(player.mapId, player.x + 28, player.y + 18, 18);
+    tp.x = pos.x;
+    tp.y = pos.y;
+    tp.isMoving = false;
+    targetSess.lastWarpAt = now;
+    persistPlayer(tp, false);
+    sendTo(targetSess.ws, {
+      type: 'notice',
+      text: `[GM] คุณถูกเชิญตัวมาหา [GM] ${player.name} ที่ ${MAPS[player.mapId]?.name ?? player.mapId}`,
+      tone: 'info',
+    });
+    sendTo(ws, { type: 'notice', text: `[GM] ดึงตัว ${tp.name} มาที่ตำแหน่งของคุณแล้ว`, tone: 'success' });
+    return;
+  }
+
+  if (cmd === 'giveplayer' || cmd === 'senditem') {
+    const targetQuery = parts[1] || '';
+    const itemId = parts[2] || 'stone_upgrade';
+    const qty = Math.max(1, Math.min(99, Math.floor(Number(parts[3]) || 1)));
+    const targetSess = findOnlineSession(targetQuery);
+    if (!targetSess?.player) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบผู้เล่นออนไลน์ "${targetQuery}"`, tone: 'warning' });
+      return;
+    }
+    if (!addItemToInventory(targetSess.player, itemId, qty, 0)) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบไอเทม ${itemId} หรือกระเป๋าของ ${targetSess.player.name} เต็ม`, tone: 'warning' });
+      return;
+    }
+    const def = getItemDef(itemId);
+    persistPlayer(targetSess.player, true);
+    sendTo(targetSess.ws, {
+      type: 'notice',
+      text: `[GM] คุณได้รับไอเทม ${def?.name ?? itemId} ×${qty} จาก GM`,
+      tone: 'success',
+    });
+    sendTo(ws, {
+      type: 'notice',
+      text: `[GM] มอบไอเทม ${def?.name ?? itemId} ×${qty} ให้ ${targetSess.player.name} สำเร็จ`,
+      tone: 'success',
+    });
+    return;
+  }
+
+  if (cmd === 'givegold') {
+    const targetQuery = parts[1] || '';
+    const amt = Math.max(1, Math.min(100_000_000, Math.floor(Number(parts[2]) || 10000)));
+    const targetSess = findOnlineSession(targetQuery);
+    if (!targetSess?.player) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบผู้เล่นออนไลน์ "${targetQuery}"`, tone: 'warning' });
+      return;
+    }
+    targetSess.player.gold += amt;
+    persistPlayer(targetSess.player, true);
+    sendTo(targetSess.ws, { type: 'notice', text: `[GM] คุณได้รับเงิน +${amt.toLocaleString()} G จาก GM`, tone: 'success' });
+    sendTo(ws, { type: 'notice', text: `[GM] มอบเงิน +${amt.toLocaleString()} G ให้ ${targetSess.player.name} แล้ว`, tone: 'success' });
+    return;
+  }
+
+  if (cmd === 'givegems') {
+    const targetQuery = parts[1] || '';
+    const amt = Math.max(1, Math.min(1_000_000, Math.floor(Number(parts[2]) || 500)));
+    const targetSess = findOnlineSession(targetQuery);
+    if (!targetSess?.player) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบผู้เล่นออนไลน์ "${targetQuery}"`, tone: 'warning' });
+      return;
+    }
+    targetSess.player.cashGems = (targetSess.player.cashGems ?? 0) + amt;
+    persistPlayer(targetSess.player, true);
+    sendTo(targetSess.ws, { type: 'notice', text: `[GM] คุณได้รับโซลอสุรา +${amt.toLocaleString()} โซล จาก GM`, tone: 'success' });
+    sendTo(ws, { type: 'notice', text: `[GM] มอบโซลอสุรา +${amt.toLocaleString()} โซล ให้ ${targetSess.player.name} แล้ว`, tone: 'success' });
+    return;
+  }
+
+  if (cmd === 'healplayer') {
+    const targetSess = findOnlineSession(parts[1] || '');
+    if (!targetSess?.player) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบผู้เล่นออนไลน์ "${parts[1] || ''}"`, tone: 'warning' });
+      return;
+    }
+    const tp = targetSess.player;
+    refreshPlayerVitals(tp);
+    tp.hp = tp.maxHp;
+    tp.mp = tp.maxMp;
+    addEffect(tp.mapId, { kind: 'heal', asuraEffectName: 'heal', x: tp.x, y: tp.y, radius: 85, color: '#60a5fa' });
+    sendTo(targetSess.ws, { type: 'notice', text: '[GM] GM ฟื้นฟู HP/MP ให้คุณเต็ม 100%!', tone: 'success' });
+    sendTo(ws, { type: 'notice', text: `[GM] ฟื้นฟู HP/MP ให้ ${tp.name} แล้ว`, tone: 'success' });
+    return;
+  }
+
+  if (cmd === 'setlv') {
+    const targetQuery = parts[1] || '';
+    const lv = Math.max(1, Math.min(99, Math.floor(Number(parts[2]) || 99)));
+    const targetSess = findOnlineSession(targetQuery);
+    if (!targetSess?.player) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบผู้เล่นออนไลน์ "${targetQuery}"`, tone: 'warning' });
+      return;
+    }
+    const tp = targetSess.player;
+    const diff = Math.max(0, lv - tp.level);
+    tp.level = lv;
+    tp.exp = 0;
+    tp.expToNext = expRequiredForLevel(lv);
+    tp.statPoints += diff * 5;
+    tp.skillPoints = (tp.skillPoints ?? 0) + diff;
+    refreshPlayerVitals(tp);
+    tp.hp = tp.maxHp;
+    tp.mp = tp.maxMp;
+    persistPlayer(tp, true);
+    addEffect(tp.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: tp.x, y: tp.y, radius: 95, color: '#fbbf24' });
+    sendTo(targetSess.ws, { type: 'notice', text: `[GM] GM ปรับเลเวลของคุณเป็น Lv.${lv} แล้ว`, tone: 'success' });
+    sendTo(ws, { type: 'notice', text: `[GM] ปรับเลเวล ${tp.name} เป็น Lv.${lv} แล้ว`, tone: 'success' });
+    return;
+  }
+
+  if (cmd === 'mute') {
+    const targetQuery = parts[1] || '';
+    const mins = Math.max(1, Math.min(1440, Math.floor(Number(parts[2]) || 10)));
+    const targetSess = findOnlineSession(targetQuery);
+    if (!targetSess?.player) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบผู้เล่นออนไลน์ "${targetQuery}"`, tone: 'warning' });
+      return;
+    }
+    if (targetSess.player.id === player.id) {
+      sendTo(ws, { type: 'notice', text: '[GM] ไม่สามารถปิดแชทตัวเองได้', tone: 'warning' });
+      return;
+    }
+    targetSess.player.mutedUntil = now + mins * 60_000;
+    persistPlayer(targetSess.player, true);
+    sendTo(targetSess.ws, {
+      type: 'notice',
+      text: `[GM] คุณถูกปิดแชทเป็นเวลา ${mins} นาที โดย [GM] ${player.name}`,
+      tone: 'warning',
+    });
+    sendTo(ws, {
+      type: 'notice',
+      text: `[GM] ปิดแชท ${targetSess.player.name} นาน ${mins} นาทีแล้ว`,
+      tone: 'success',
+    });
+    return;
+  }
+
+  if (cmd === 'unmute') {
+    const targetSess = findOnlineSession(parts[1] || '');
+    if (!targetSess?.player) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบผู้เล่นออนไลน์ "${parts[1] || ''}"`, tone: 'warning' });
+      return;
+    }
+    targetSess.player.mutedUntil = 0;
+    persistPlayer(targetSess.player, true);
+    sendTo(targetSess.ws, { type: 'notice', text: '[GM] GM ปลดการปิดแชทให้คุณแล้ว', tone: 'success' });
+    sendTo(ws, { type: 'notice', text: `[GM] ปลดแชทให้ ${targetSess.player.name} แล้ว`, tone: 'success' });
+    return;
+  }
+
+  if (cmd === 'kick') {
+    const targetQuery = parts[1] || '';
+    const reason = parts.slice(2).join(' ') || 'ถูก GM เตะออกจากเซิร์ฟเวอร์';
+    const targetSess = findOnlineSession(targetQuery);
+    if (!targetSess?.player) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบผู้เล่นออนไลน์ "${targetQuery}"`, tone: 'warning' });
+      return;
+    }
+    if (targetSess.player.id === player.id) {
+      sendTo(ws, { type: 'notice', text: '[GM] ไม่สามารถเตะตัวเองได้', tone: 'warning' });
+      return;
+    }
+    const targetName = targetSess.player.name;
+    disconnectSessionAsKicked(targetSess, reason, 4001);
+    broadcastChat({
+      id: nextUid('chat'),
+      channel: 'system',
+      sender: 'ระบบ',
+      text: `[GM] ${targetName} ถูกตัดการเชื่อมต่อ (${reason})`,
+      timestamp: now,
+    });
+    sendTo(ws, { type: 'notice', text: `[GM] เตะ ${targetName} ออกจากเซิร์ฟเวอร์แล้ว`, tone: 'success' });
+    return;
+  }
+
+  if (cmd === 'ban') {
+    const targetQuery = parts[1] || '';
+    const reason = parts.slice(2).join(' ') || 'ละเมิดกฎเซิร์ฟเวอร์';
+    if (!targetQuery) {
+      sendTo(ws, { type: 'notice', text: 'วิธีใช้: ban <ชื่อผู้เล่น> [เหตุผล]', tone: 'warning' });
+      return;
+    }
+    const targetSess = findOnlineSession(targetQuery);
+    const targetRecord = targetSess?.player ?? serverDb.findCharacterByName(targetQuery);
+    if (!targetRecord) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบตัวละคร "${targetQuery}"`, tone: 'warning' });
+      return;
+    }
+    if (targetRecord.id === player.id || (targetRecord.accountKey && targetRecord.accountKey === player.accountKey && targetRecord.isGm)) {
+      sendTo(ws, { type: 'notice', text: '[GM] ไม่สามารถแบนตัวเองได้', tone: 'warning' });
+      return;
+    }
+    const banRec = serverDb.banAccount(targetRecord.accountKey || 'default', targetRecord.name, reason, player.name, true);
+    for (const s of sessions.values()) {
+      if (!s.player) continue;
+      const matchesAcc =
+        banRec.accountKey && !banRec.accountKey.startsWith('name:') && s.player.accountKey === banRec.accountKey;
+      const matchesName = s.player.name.trim().toLowerCase() === banRec.playerName.trim().toLowerCase();
+      if (matchesAcc || matchesName) {
+        disconnectSessionAsKicked(s, `บัญชีของคุณถูกแบน: ${banRec.reason}`, 4003);
+      }
+    }
+    broadcastChat({
+      id: nextUid('chat'),
+      channel: 'system',
+      sender: 'ระบบ',
+      text: `[GM] ${banRec.playerName} ถูกแบนจากเซิร์ฟเวอร์ (${banRec.reason})`,
+      timestamp: now,
+    });
+    sendTo(ws, { type: 'notice', text: `[GM] แบน ${banRec.playerName} (${banRec.accountKey}) ถาวรแล้ว`, tone: 'success' });
+    return;
+  }
+
+  if (cmd === 'unban') {
+    const query = parts.slice(1).join(' ').trim();
+    if (!query) {
+      sendTo(ws, { type: 'notice', text: 'วิธีใช้: unban <ชื่อผู้เล่น หรือ accountKey>', tone: 'warning' });
+      return;
+    }
+    const removed = serverDb.unbanAccount(query, true);
+    if (!removed) {
+      sendTo(ws, { type: 'notice', text: `[GM] ไม่พบรายชื่อที่ถูกแบนตรงกับ "${query}"`, tone: 'warning' });
+      return;
+    }
+    sendTo(ws, { type: 'notice', text: `[GM] ปลดแบน ${removed.playerName} (${removed.accountKey}) เรียบร้อยแล้ว`, tone: 'success' });
+    return;
+  }
+
+  if (cmd === 'banlist') {
+    const bans = serverDb.listBans();
+    if (bans.length === 0) {
+      sendTo(ws, { type: 'notice', text: '[GM] ขณะนี้ไม่มีบัญชีที่ถูกแบน', tone: 'info' });
+      return;
+    }
+    const summary = bans
+      .slice(0, 12)
+      .map((b) => `${b.playerName} (${b.reason})`)
+      .join(' | ');
+    sendTo(ws, { type: 'notice', text: `[GM รายชื่อแบน ${bans.length} บัญชี]: ${summary}`, tone: 'info' });
+    return;
   }
 
   if (cmd === 'level' || cmd === 'lv') {
@@ -4154,7 +4931,7 @@ function handleGmCommand(ws: WebSocket, player: PlayerState, rawCommand: string,
     refreshPlayerVitals(player);
     player.hp = player.maxHp;
     player.mp = player.maxMp;
-    addEffect(player.mapId, { kind: 'level_up', x: player.x, y: player.y, radius: 95, color: '#fbbf24' });
+    addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 95, color: '#fbbf24' });
     sendTo(ws, { type: 'notice', text: `[GM] ปรับเลเวลเป็น Lv.${lv} แล้ว`, tone: 'success' });
   } else if (cmd === 'gold') {
     const amt = Math.max(0, Math.floor(Number(parts[1]) || 100000));
@@ -4163,12 +4940,12 @@ function handleGmCommand(ws: WebSocket, player: PlayerState, rawCommand: string,
   } else if (cmd === 'gems') {
     const amt = Math.max(0, Math.floor(Number(parts[1]) || 500));
     player.cashGems = (player.cashGems ?? 0) + amt;
-    sendTo(ws, { type: 'notice', text: `[GM] เพิ่มเพชรอสุรินทร์ +${amt} เพชร`, tone: 'success' });
+    sendTo(ws, { type: 'notice', text: `[GM] เพิ่มโซลอสุรา +${amt.toLocaleString()} โซล`, tone: 'success' });
   } else if (cmd === 'heal') {
     refreshPlayerVitals(player);
     player.hp = player.maxHp;
     player.mp = player.maxMp;
-    addEffect(player.mapId, { kind: 'heal', x: player.x, y: player.y, radius: 85, color: '#60a5fa' });
+    addEffect(player.mapId, { kind: 'heal', asuraEffectName: 'heal', x: player.x, y: player.y, radius: 85, color: '#60a5fa' });
     sendTo(ws, { type: 'notice', text: '[GM] ฟื้นฟู HP/MP เต็ม 100%', tone: 'success' });
   } else if (cmd === 'give') {
     const itemId = parts[1] || 'stone_upgrade';
@@ -4237,11 +5014,7 @@ function handleGmCommand(ws: WebSocket, player: PlayerState, rawCommand: string,
       });
     }
   } else {
-    sendTo(ws, {
-      type: 'notice',
-      text: 'คำสั่ง GM: level <n>, gold <n>, gems <n>, heal, give <itemId> [qty], spawn <mobId> [n], warp <mapId>, announce <msg>',
-      tone: 'info',
-    });
+    sendTo(ws, { type: 'notice', text: GM_HELP_TEXT, tone: 'info' });
   }
   persistPlayer(player, false);
 }
@@ -4432,7 +5205,7 @@ setInterval(() => {
             );
             mob.x = resPos.x;
             mob.y = resPos.y;
-            addEffect(mapId, { kind: 'dash', x: mob.x, y: mob.y, targetX: resPos.x, targetY: resPos.y, color: '#ef4444' });
+            addEffect(mapId, { kind: 'dash', asuraEffectName: 'asura_high_impact', x: mob.x, y: mob.y, targetX: resPos.x, targetY: resPos.y, color: '#ef4444' });
 
             for (const ps of mapPlayers) {
               if (!ps.player || ps.player.hp <= 0) continue;
@@ -4441,7 +5214,7 @@ setInterval(() => {
               }
             }
           } else if (mob.windupKind === 'aoe') {
-            addEffect(mapId, { kind: 'boss_slam', x: mob.windupX, y: mob.windupY, radius: 165, color: '#ef4444' });
+            addEffect(mapId, { kind: 'boss_slam', asuraEffectName: 'asura_earth_scream', x: mob.windupX, y: mob.windupY, radius: 165, color: '#ef4444' });
             for (const ps of mapPlayers) {
               if (!ps.player || ps.player.hp <= 0) continue;
               if (Math.hypot(ps.player.x - mob.windupX, ps.player.y - mob.windupY) <= 165) {
@@ -4451,6 +5224,7 @@ setInterval(() => {
           } else if (mob.windupKind === 'orb') {
             addEffect(mapId, {
               kind: 'projectile',
+              asuraEffectName: 'warlock_fang',
               x: mob.x,
               y: mob.y - 10,
               targetX: target.x,
@@ -4605,7 +5379,7 @@ setInterval(() => {
           targetMob.lastHitAt = now;
           targetMob.targetPlayerId = p.id;
           p.hp = Math.min(p.maxHp, p.hp + drain);
-          addEffect(mapId, { kind: 'heal', x: p.x, y: p.y, radius: 52, color: '#f43f5e' });
+          addEffect(mapId, { kind: 'heal', asuraEffectName: 'asura_drain_hp_mp', x: p.x, y: p.y, radius: 52, color: '#f43f5e' });
           addFloatingText(mapId, { x: p.x, y: p.y - 34, text: `+${drain} HP (ดูดเลือด)`, tone: 'heal' });
           addFloatingText(mapId, { x: targetMob.x, y: targetMob.y - 26, text: `-${drain}`, tone: 'normal' });
           if (targetMob.hp <= 0) handleMonsterDeath(targetMob, p, now);
@@ -4616,14 +5390,14 @@ setInterval(() => {
           targetMob.lastHitAt = now;
           targetMob.targetPlayerId = p.id;
           p.mp = Math.min(p.maxMp, p.mp + mpDrain);
-          addEffect(mapId, { kind: 'buff', x: p.x, y: p.y, radius: 50, color: '#38bdf8' });
+          addEffect(mapId, { kind: 'buff', asuraEffectName: 'asura_power_regen', x: p.x, y: p.y, radius: 50, color: '#38bdf8' });
           addFloatingText(mapId, { x: p.x, y: p.y - 34, text: `+${mpDrain} MP`, tone: 'heal' });
           addFloatingText(mapId, { x: targetMob.x, y: targetMob.y - 26, text: `-${dmg}`, tone: 'magic' });
           if (targetMob.hp <= 0) handleMonsterDeath(targetMob, p, now);
         } else if (skillId === 9301) {
           const aoeRadius = 155 + Math.floor(effLv / 20) * 30;
           const mult = 1.0 + effLv * 0.02;
-          addEffect(mapId, { kind: 'holy_nova', x: targetMob.x, y: targetMob.y, radius: aoeRadius, color: '#f472b6' });
+          addEffect(mapId, { kind: 'holy_nova', asuraEffectName: 'cleric_m_god_light', x: targetMob.x, y: targetMob.y, radius: aoeRadius, color: '#f472b6' });
           let hitCount = 0;
           for (const mob of mobs) {
             if (!mob.alive || hitCount >= 4) continue;
@@ -4678,6 +5452,7 @@ setInterval(() => {
           });
           addEffect(mapId, {
             kind: isMagic ? 'projectile' : 'slash',
+            asuraEffectName: isMagic ? 'magic_arrow' : 'power_strike',
             x: targetMob.x,
             y: targetMob.y,
             radius: 42,
@@ -4706,6 +5481,9 @@ setInterval(() => {
       const fx = pendingEffects[mapId].splice(0, pendingEffects[mapId].length);
       const tx = pendingTexts[mapId].splice(0, pendingTexts[mapId].length);
 
+      const hasGmOnMap = mapPlayers.some((s) => s.player?.isGm);
+      const gmPlayersList = hasGmOnMap ? buildGmPlayersOverview() : undefined;
+
       for (const s of mapPlayers) {
         sendTo(s.ws, {
           type: 'state',
@@ -4723,6 +5501,7 @@ setInterval(() => {
             guild: buildGuildInfo(s.player!),
             storage: getStorageViewForSession(s),
             trade: buildTradeView(s.player!.id),
+            gmPlayers: s.player?.isGm ? gmPlayersList : undefined,
           },
         });
         if (fx.length > 0 || tx.length > 0) {
@@ -4832,13 +5611,17 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid character payload' });
       return;
     }
-    const hydrated = hydrateSavedPlayer(body, body.id || nextUid('plr'));
+    const existingServerChar = body.characterId ? serverDb.getCharacter(String(body.characterId)) : null;
+    const hydrated = hydrateSavedPlayer(body, body.id || nextUid('plr'), false);
     if (!hydrated) {
       res.status(400).json({ error: 'Failed to hydrate character' });
       return;
     }
     hydrated.accountKey = (body.accountKey || 'default').trim().slice(0, 64) || 'default';
     hydrated.characterId = body.characterId || nextUid('chr');
+    hydrated.isGm = Boolean(
+      existingServerChar?.isGm && (existingServerChar.accountKey || 'default') === hydrated.accountKey,
+    );
     const saved = serverDb.saveCharacter(hydrated, true);
     res.json({ ok: true, characterId: saved.characterId, updatedAt: saved.updatedAt });
   });
