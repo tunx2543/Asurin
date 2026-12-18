@@ -39,9 +39,13 @@ import {
   canAdvanceJob,
   canDrawSpirit,
   createDefaultHotbar,
+  createDefaultHotbarPage2,
   ELEMENT_OPTIONS,
+  findJobSkillById,
   getBuffProfileLabel,
+  getEffectiveSkillLevel,
   getItemDef,
+  getJobActiveSkills,
   getSkillEffectiveStats,
   TILE_LOGICAL,
 } from '../shared/rules';
@@ -114,7 +118,9 @@ interface GameHUDProps {
   onToggleAutoHunt?: () => void;
   onSelectElement?: (element: WeaponElement) => void;
   onPause: () => void;
-  onTriggerHotbarSlot: (slotIndex: number) => void;
+  hotbarPage?: 1 | 2;
+  onToggleHotbarPage?: () => void;
+  onTriggerHotbarSlot: (slotIndex: number, page?: 1 | 2) => void;
   onBasicAttack: () => void;
   onInteractOrPickup: () => void;
   onSendChat: (channel: 'world' | 'map' | 'party' | 'guild', text: string) => void;
@@ -155,6 +161,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onToggleAutoHunt,
   onSelectElement,
   onPause,
+  hotbarPage = 1,
+  onToggleHotbarPage,
   onTriggerHotbarSlot,
   onBasicAttack,
   onInteractOrPickup,
@@ -204,12 +212,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
   useEffect(() => {
     const now = Date.now();
-    const hasCd = cls.skills.some((s) => (self.skillCooldowns[s.id] ?? 0) > now);
+    const allSkills = getJobActiveSkills(self.classId);
+    const hasCd = allSkills.some((s) => (self.skillCooldowns[s.id] ?? 0) > now);
     const hasBuff = self.buffUntil > now;
-    if (!hasCd && !hasBuff) return;
-    const interval = setInterval(() => setNowTick(Date.now()), 150);
+    const hasCasting = Boolean(self.casting && self.casting.completesAt > now);
+    if (!hasCd && !hasBuff && !hasCasting) return;
+    const interval = setInterval(() => setNowTick(Date.now()), hasCasting ? 60 : 150);
     return () => clearInterval(interval);
-  }, [cls.skills, self.buffUntil, self.skillCooldowns]);
+  }, [self.buffUntil, self.casting, self.classId, self.skillCooldowns]);
 
   useEffect(() => {
     if (chatExpanded && chatLogRef.current) {
@@ -258,9 +268,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   };
 
   const hotbar =
-    Array.isArray(self.hotbarBindings) && self.hotbarBindings.length === 8
-      ? self.hotbarBindings
-      : createDefaultHotbar(self.classId);
+    hotbarPage === 2
+      ? Array.isArray(self.hotbarBindingsPage2) && self.hotbarBindingsPage2.length === 8
+        ? self.hotbarBindingsPage2
+        : createDefaultHotbarPage2(self.classId)
+      : Array.isArray(self.hotbarBindings) && self.hotbarBindings.length === 8
+        ? self.hotbarBindings
+        : createDefaultHotbar(self.classId);
+
+  const isC3Active = Boolean(self.c3UnlockedJobs?.includes(self.classId));
+  const activeDyeRow = self.c3DyeByJob?.[self.classId] ?? 0;
+  const casting = self.casting && self.casting.completesAt > nowTick ? self.casting : null;
+  const castProgress = casting
+    ? Math.max(
+        0,
+        Math.min(1, (nowTick - casting.startedAt) / Math.max(1, casting.completesAt - casting.startedAt)),
+      )
+    : 0;
 
   const mmW = isShortLandscape ? 94 : 122;
   const mmH = isShortLandscape
@@ -336,6 +360,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 rebirthCount={self.rebirthCount ?? 0}
                 buffActive={self.buffUntil > nowTick}
                 buffProfile={self.activeBuffProfile ?? null}
+                c3Awakened={isC3Active}
+                c3DyeRow={activeDyeRow}
                 width={40}
                 height={40}
                 scale={0.72}
@@ -364,6 +390,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   <span className="font-bold text-amber-100 truncate">{self.name}</span>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
+                  {isC3Active && (
+                    <span className="px-1 rounded bg-amber-500 text-stone-950 text-[8px] font-bold">C3</span>
+                  )}
                   <span className="text-[9px] text-amber-300/90 font-semibold truncate max-w-[62px]">
                     {cls.name}
                   </span>
@@ -1073,6 +1102,24 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         )}
 
+        {/* Live Cast Bar (Desktop & Touch) */}
+        {casting && (
+          <div className="pointer-events-none fixed bottom-20 left-1/2 -translate-x-1/2 z-30 w-[230px] sm:w-[270px] bg-[#0d111a]/92 border border-sky-400/80 rounded-md px-2.5 py-1.5 shadow-xl">
+            <div className="flex items-center justify-between text-[10.5px] font-bold text-sky-200 mb-1">
+              <span className="truncate">ร่าย: {casting.skillName}</span>
+              <span className="font-mono-num text-amber-300 shrink-0">
+                {Math.max(0.1, (casting.completesAt - nowTick) / 1000).toFixed(1)}s
+              </span>
+            </div>
+            <div className="h-2 bg-stone-950 rounded-sm overflow-hidden border border-stone-700">
+              <div
+                className="h-full bg-gradient-to-r from-sky-500 via-cyan-400 to-amber-300 transition-[width] duration-75"
+                style={{ width: `${Math.round(castProgress * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         {/* Desktop Compact Translucent Hotbar (hidden when touch controls active) */}
         {!isTouchLayout && (
           <div className="pointer-events-auto mx-auto flex flex-col items-center gap-1">
@@ -1123,9 +1170,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </button>
 
               {hotbar.map((entry, idx) => {
-                const keyLabel = (settings.keybinds.slots[idx] ?? `Digit${idx + 1}`)
+                const rawKey = (settings.keybinds.slots[idx] ?? `Digit${idx + 1}`)
                   .replace('Digit', '')
                   .replace('Key', '');
+                const keyLabel = hotbarPage === 2 ? `A${rawKey}` : rawKey;
                 const slotBox = isShortLandscape ? 'w-9 h-9' : 'w-10 h-10';
 
                 if (!entry) {
@@ -1143,10 +1191,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 }
 
                 if (entry.kind === 'skill') {
-                  const sk = cls.skills.find((s) => s.id === entry.refId);
+                  const sk = findJobSkillById(self.classId, entry.refId);
                   if (!sk) return null;
-                  const skLv = self.skillLevels?.[sk.id] ?? 1;
-                  const eff = getSkillEffectiveStats(sk, skLv);
+                  const skLv = getEffectiveSkillLevel(self.classId, sk.id, self.skillLevels);
+                  const isLocked = skLv <= 0 || (Boolean(sk.isC3) && !isC3Active);
+                  const eff = getSkillEffectiveStats(sk, Math.max(1, skLv));
                   const cdRem = Math.max(0, (self.skillCooldowns[sk.id] ?? 0) - nowTick);
                   const notEnoughMp = self.mp < eff.mpCost;
                   return (
@@ -1155,11 +1204,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       type="button"
                       tabIndex={-1}
                       title={`${sk.name} Lv.${skLv} (MP ${eff.mpCost})`}
-                      onClick={() => onTriggerHotbarSlot(idx)}
+                      onClick={() => onTriggerHotbarSlot(idx, hotbarPage)}
                       className={`relative ${slotBox} rounded-md border flex flex-col items-center justify-center overflow-hidden cursor-pointer ${
-                        notEnoughMp
-                          ? 'bg-stone-900/65 border-stone-700 opacity-65'
-                          : 'bg-stone-900/85 hover:bg-stone-800 border-amber-700/75'
+                        isLocked || notEnoughMp
+                          ? 'bg-stone-900/65 border-stone-700 opacity-60'
+                          : sk.isC3
+                            ? 'bg-violet-950/75 hover:bg-violet-900 border-violet-400/80'
+                            : 'bg-stone-900/85 hover:bg-stone-800 border-amber-700/75'
                       }`}
                     >
                       <AsuraSkillIcon skillId={sk.id} size={18} alt={sk.name} />
@@ -1194,7 +1245,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     type="button"
                     tabIndex={-1}
                     title={def?.name ?? entry.refId}
-                    onClick={() => onTriggerHotbarSlot(idx)}
+                    onClick={() => onTriggerHotbarSlot(idx, hotbarPage)}
                     className={`relative ${slotBox} rounded-md bg-stone-900/85 hover:bg-stone-800 border border-sky-700/65 flex flex-col items-center justify-center gap-0.5 cursor-pointer`}
                   >
                     <AsuraItemIcon itemId={entry.refId} wikiId={def?.wikiId} size={18} alt={def?.name ?? entry.refId} />
@@ -1205,6 +1256,25 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   </button>
                 );
               })}
+
+              {onToggleHotbarPage && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  title="สลับแถบสกิลหน้า 1/2 [Tab] (หรือใช้ Alt+1..8 สำหรับหน้า 2)"
+                  onClick={onToggleHotbarPage}
+                  className={`relative ${
+                    isShortLandscape ? 'w-9 h-9' : 'w-10 h-10'
+                  } rounded-md border flex flex-col items-center justify-center cursor-pointer ${
+                    hotbarPage === 2
+                      ? 'bg-amber-500/90 border-amber-200 text-stone-950'
+                      : 'bg-stone-900/85 hover:bg-stone-800 border-amber-700/60 text-amber-200'
+                  }`}
+                >
+                  <span className="text-[9px] font-bold leading-tight font-mono-num">P.{hotbarPage}/2</span>
+                  <span className="text-[7px] opacity-80 leading-none">[Tab]</span>
+                </button>
+              )}
             </div>
           </div>
         )}

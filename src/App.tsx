@@ -14,11 +14,16 @@ import { isPointWalkableOnGrid, snapToWalkableGrid } from './shared/mapCollision
 import {
   calculateDerivedStats,
   createDefaultHotbar,
+  createDefaultHotbarPage2,
+  findJobSkillById,
   getBasicAttackAsuraEffect,
+  getEffectiveSkillLevel,
+  getJobActiveSkills,
   getWeaponVisualKind,
   resolveMapPosition,
 } from './shared/rules';
 import type {
+  BaseStats,
   ChatMessage,
   ClientMessage,
   ClientSettings,
@@ -164,6 +169,7 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [autoHunt, setAutoHunt] = useState(false);
   const [cleanHud, setCleanHud] = useState(false);
+  const [hotbarPage, setHotbarPage] = useState<1 | 2>(1);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => {
     if (typeof document === 'undefined') return false;
     const doc = document as Document & { webkitFullscreenElement?: Element | null };
@@ -195,6 +201,7 @@ export default function App() {
   const activeModalRef = useRef<HudModalId | null>(null);
   const activeNpcRef = useRef<NpcDef | null>(null);
   const autoHuntRef = useRef(false);
+  const hotbarPageRef = useRef<1 | 2>(1);
   const lastMoveSentRef = useRef(0);
   const lastPortalCheckRef = useRef(0);
   const lastHudSyncRef = useRef(0);
@@ -272,6 +279,10 @@ export default function App() {
   useEffect(() => {
     autoHuntRef.current = autoHunt;
   }, [autoHunt]);
+
+  useEffect(() => {
+    hotbarPageRef.current = hotbarPage;
+  }, [hotbarPage]);
 
   const fetchServerCharacters = useCallback(async () => {
     setLoadingServerChars(true);
@@ -396,6 +407,7 @@ export default function App() {
       classId: JobId;
       race?: RaceId;
       fashion?: Partial<FashionLoadout>;
+      starterStatAlloc?: Partial<BaseStats>;
       trialLv45?: boolean;
       saved?: Partial<PlayerState>;
       characterId?: string;
@@ -417,6 +429,7 @@ export default function App() {
             classId: cfg.classId,
             race: cfg.race,
             fashion: cfg.fashion,
+            starterStatAlloc: cfg.starterStatAlloc,
             trialLv45: cfg.trialLv45,
             savedPlayer: cfg.saved,
             accountKey,
@@ -472,6 +485,12 @@ export default function App() {
               JSON.stringify(prevSnap.self.activePet?.skills ?? []) !== JSON.stringify(snap.self.activePet?.skills ?? []) ||
               JSON.stringify(prevSnap.self.skillLevels ?? {}) !== JSON.stringify(snap.self.skillLevels ?? {}) ||
               JSON.stringify(prevSnap.self.hotbarBindings ?? []) !== JSON.stringify(snap.self.hotbarBindings ?? []) ||
+              JSON.stringify(prevSnap.self.hotbarBindingsPage2 ?? []) !== JSON.stringify(snap.self.hotbarBindingsPage2 ?? []) ||
+              JSON.stringify(prevSnap.self.c3UnlockedJobs ?? []) !== JSON.stringify(snap.self.c3UnlockedJobs ?? []) ||
+              JSON.stringify(prevSnap.self.c3DyeByJob ?? {}) !== JSON.stringify(snap.self.c3DyeByJob ?? {}) ||
+              Boolean(prevSnap.self.casting) !== Boolean(snap.self.casting) ||
+              prevSnap.self.casting?.skillId !== snap.self.casting?.skillId ||
+              prevSnap.self.invulnUntil !== snap.self.invulnUntil ||
               Boolean(prevSnap.trade) !== Boolean(snap.trade) ||
               (snap.trade && JSON.stringify(prevSnap.trade) !== JSON.stringify(snap.trade)) ||
               (snap.party && JSON.stringify(prevSnap.party) !== JSON.stringify(snap.party)) ||
@@ -492,7 +511,7 @@ export default function App() {
             ) {
               const wepKind = getWeaponVisualKind(snap.self.equipped.weapon?.itemId, snap.self.classId);
               preloadAsuraEffects([
-                ...(CLASSES[snap.self.classId]?.skills ?? []).map((s) => s.asuraEffectName),
+                ...getJobActiveSkills(snap.self.classId).map((s) => s.asuraEffectName),
                 getBasicAttackAsuraEffect(wepKind, snap.self.classId),
                 'power_strike',
                 'heal',
@@ -636,6 +655,7 @@ export default function App() {
       race: RaceId = 'human',
       fashion?: Partial<FashionLoadout>,
       trialLv45 = false,
+      starterStatAlloc?: Partial<BaseStats>,
     ) => {
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
@@ -646,7 +666,7 @@ export default function App() {
       setActiveNpc(null);
       setSelectedPeerUid(null);
       setGameState('playing');
-      connectAndJoin({ name, classId, race, fashion, trialLv45 });
+      connectAndJoin({ name, classId, race, fashion, starterStatAlloc, trialLv45 });
     },
     [connectAndJoin],
   );
@@ -745,6 +765,8 @@ export default function App() {
       snap.self.fashion,
       snap.self.activePet,
       snap.self.mountRank ?? 0,
+      snap.self.skillLevels,
+      snap.self.c3UnlockedJobs,
     );
     const now = Date.now();
     if (now - lastLocalBasicAttackAtRef.current < Math.max(250, derived.attackCooldownMs - 15)) {
@@ -768,11 +790,24 @@ export default function App() {
     (skillId: string) => {
       const snap = snapshotRef.current;
       if (!snap || gameStateRef.current !== 'playing') return;
-      const cls = CLASSES[snap.self.classId] ?? CLASSES.cadet;
-      const skill = cls.skills.find((s) => s.id === skillId);
+      const skill = findJobSkillById(snap.self.classId, skillId);
       if (!skill) return;
 
       const now = Date.now();
+      if (snap.self.casting && snap.self.casting.completesAt > now) {
+        return;
+      }
+
+      const skLv = getEffectiveSkillLevel(snap.self.classId, skill.id, snap.self.skillLevels);
+      if (skill.isC3 && !snap.self.c3UnlockedJobs?.includes(snap.self.classId)) {
+        showNotice('ต้องปลุกพลังคลาส 3 (Lv.70) ก่อนจึงจะใช้สกิลนี้ได้', 'warning');
+        return;
+      }
+      if (skLv <= 0) {
+        showNotice('ยังไม่ได้เรียนสกิลนี้ (อัปเลเวลสกิลในหน้าต่างสถานะ [C] ก่อน)', 'warning');
+        return;
+      }
+
       if ((snap.self.skillCooldowns[skill.id] ?? 0) <= now && snap.self.mp >= skill.mpCost) {
         if (skill.kind === 'damage' || skill.kind === 'dash') {
           lastLocalSwingAtRef.current = now;
@@ -809,15 +844,15 @@ export default function App() {
         targetMonsterUid: selectedMonsterRef.current ?? undefined,
       });
     },
-    [sendMsg],
+    [sendMsg, showNotice],
   );
 
   const triggerSkill = useCallback(
     (slotIndex: number) => {
       const snap = snapshotRef.current;
       if (!snap || gameStateRef.current !== 'playing') return;
-      const cls = CLASSES[snap.self.classId] ?? CLASSES.cadet;
-      const skill = cls.skills[slotIndex];
+      const skills = getJobActiveSkills(snap.self.classId);
+      const skill = skills[slotIndex];
       if (!skill) return;
       triggerSkillById(skill.id);
     },
@@ -872,13 +907,18 @@ export default function App() {
   );
 
   const triggerHotbarSlot = useCallback(
-    (slotIndex: number) => {
+    (slotIndex: number, explicitPage?: 1 | 2) => {
       const snap = snapshotRef.current;
       if (!snap || gameStateRef.current !== 'playing') return;
+      const page = explicitPage ?? hotbarPageRef.current;
       const hotbar: Array<HotbarEntry | null> =
-        snap.self.hotbarBindings && snap.self.hotbarBindings.length === 8
-          ? snap.self.hotbarBindings
-          : createDefaultHotbar(snap.self.classId);
+        page === 2
+          ? snap.self.hotbarBindingsPage2 && snap.self.hotbarBindingsPage2.length === 8
+            ? snap.self.hotbarBindingsPage2
+            : createDefaultHotbarPage2(snap.self.classId)
+          : snap.self.hotbarBindings && snap.self.hotbarBindings.length === 8
+            ? snap.self.hotbarBindings
+            : createDefaultHotbar(snap.self.classId);
       const entry = hotbar[slotIndex];
       if (!entry) return;
       if (entry.kind === 'skill') {
@@ -1098,6 +1138,14 @@ export default function App() {
         return;
       }
 
+      if (code === 'Tab') {
+        e.preventDefault();
+        if (!e.repeat) {
+          setHotbarPage((prev) => (prev === 1 ? 2 : 1));
+        }
+        return;
+      }
+
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
         keysPressedRef.current.add(code);
         moveTargetRef.current = null;
@@ -1112,7 +1160,8 @@ export default function App() {
       } else {
         const slotIdx = kb.slots.findIndex((s) => s === code);
         if (slotIdx >= 0 && !e.repeat) {
-          triggerHotbarSlot(slotIdx);
+          if (e.altKey) e.preventDefault();
+          triggerHotbarSlot(slotIdx, e.altKey ? 2 : undefined);
         }
       }
     };
@@ -1217,6 +1266,8 @@ export default function App() {
         snap.self.fashion,
         snap.self.activePet,
         snap.self.mountRank ?? 0,
+        snap.self.skillLevels,
+        snap.self.c3UnlockedJobs,
       );
       const minGapMs = Math.max(280, Math.round(derived.attackCooldownMs * 0.92));
       if (now - lastAtkAt < minGapMs) return;
@@ -1315,6 +1366,8 @@ export default function App() {
           snap.self.fashion,
           snap.self.activePet,
           snap.self.mountRank ?? 0,
+          snap.self.skillLevels,
+          snap.self.c3UnlockedJobs,
         );
 
         let sx = 0;
@@ -1789,6 +1842,8 @@ export default function App() {
               joystickVecRef.current = { sx: 0, sy: 0 };
               setGameState('paused');
             }}
+            hotbarPage={hotbarPage}
+            onToggleHotbarPage={() => setHotbarPage((prev) => (prev === 1 ? 2 : 1))}
             onTriggerHotbarSlot={triggerHotbarSlot}
             onBasicAttack={triggerBasicAttack}
             onInteractOrPickup={handleInteractOrPickup}
@@ -1885,9 +1940,9 @@ export default function App() {
               soundEngine.playLevelUp();
               sendMsg({ type: 'upgrade_skill', skillId });
             }}
-            onSetHotbar={(slotIndex: number, entry: HotbarEntry | null) => {
+            onSetHotbar={(slotIndex: number, entry: HotbarEntry | null, page: 1 | 2 = 1) => {
               soundEngine.playPickup();
-              sendMsg({ type: 'set_hotbar', slotIndex, entry });
+              sendMsg({ type: 'set_hotbar', slotIndex, page, entry });
             }}
             onSetTitle={(title: string) => {
               soundEngine.playPickup();
@@ -1999,6 +2054,18 @@ export default function App() {
             onTrialBoost={() => {
               soundEngine.playLevelUp();
               sendMsg({ type: 'trial_boost' });
+            }}
+            onAwakenC3={(jobId: JobId) => {
+              soundEngine.playLevelUp();
+              sendMsg({ type: 'awaken_c3', jobId });
+            }}
+            onSetC3Dye={(jobId: JobId, dyeRow: number) => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'set_c3_dye', jobId, dyeRow });
+            }}
+            onTrialBoostC3={() => {
+              soundEngine.playLevelUp();
+              sendMsg({ type: 'trial_boost_c3' });
             }}
             onEquipFashion={(patch: Partial<FashionLoadout>) => {
               soundEngine.playPickup();

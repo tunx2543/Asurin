@@ -1703,6 +1703,80 @@ const BUILT_WORLD = buildAllConnectedMaps(CORE_MAPS, MONSTERS, WIKI_MONSTER_ID_T
 export const MAPS: Record<MapId, MapDef> = BUILT_WORLD.maps;
 export const WORLD_BRIDGE_LINKS = BUILT_WORLD.bridgeLinks;
 
+MAPS.trial_tower = {
+  id: 'trial_tower',
+  name: 'หอคอยอสุรา (Trial Tower)',
+  subtitle: 'หอคอยท้าทาย 30 ชั้น · พิชิตเวฟและบอสภายในเวลาที่กำหนด',
+  width: 1400,
+  height: 1000,
+  isSafeZone: false,
+  recommendedLevel: 'Lv. 10 - 99+',
+  groundColor: '#151226',
+  groundAccent: '#231c3f',
+  spawnX: 700,
+  spawnY: 760,
+  roads: [
+    { x: 240, y: 220, w: 920, h: 560, kind: 'carpet' },
+    { x: 640, y: 120, w: 120, h: 760, kind: 'stone' },
+  ],
+  obstacles: [
+    { x: 280, y: 240, w: 70, h: 70, kind: 'pillar', label: 'เสาอสุรา' },
+    { x: 1050, y: 240, w: 70, h: 70, kind: 'pillar', label: 'เสาอสุรา' },
+    { x: 280, y: 690, w: 70, h: 70, kind: 'pillar', label: 'เสาอสุรา' },
+    { x: 1050, y: 690, w: 70, h: 70, kind: 'pillar', label: 'เสาอสุรา' },
+  ],
+  portals: [
+    {
+      id: 'p_tower_to_town',
+      x: 700,
+      y: 900,
+      radius: 54,
+      targetMap: 'town',
+      targetX: 1320,
+      targetY: 2320,
+      label: 'ออกจากหอคอยกลับเมือง',
+    },
+  ],
+  monsterSpawns: [],
+};
+
+MAPS.guild_siege = {
+  id: 'guild_siege',
+  name: 'สมรภูมิชิงปราสาทกิลด์ (Guild Siege)',
+  subtitle: 'ทำลายผลึกศิลาปราสาทเพื่อยึดครองและรับบัฟกิลด์ทั้งเซิร์ฟเวอร์',
+  width: 1500,
+  height: 1100,
+  isSafeZone: false,
+  recommendedLevel: 'กิลด์วอร์ PvP',
+  groundColor: '#1e1318',
+  groundAccent: '#2f1a22',
+  spawnX: 750,
+  spawnY: 900,
+  roads: [
+    { x: 680, y: 160, w: 140, h: 800, kind: 'carpet' },
+    { x: 260, y: 480, w: 980, h: 140, kind: 'stone' },
+  ],
+  obstacles: [
+    { x: 340, y: 240, w: 90, h: 90, kind: 'wall', label: 'ป้อมตะวันตก' },
+    { x: 1070, y: 240, w: 90, h: 90, kind: 'wall', label: 'ป้อมตะวันออก' },
+    { x: 340, y: 740, w: 90, h: 90, kind: 'pillar', label: 'แนวรับซ้าย' },
+    { x: 1070, y: 740, w: 90, h: 90, kind: 'pillar', label: 'แนวรับขวา' },
+  ],
+  portals: [
+    {
+      id: 'p_siege_to_town',
+      x: 750,
+      y: 1000,
+      radius: 56,
+      targetMap: 'town',
+      targetX: 1320,
+      targetY: 2320,
+      label: 'ออกจากสมรภูมิกลับเมือง',
+    },
+  ],
+  monsterSpawns: [],
+};
+
 // Place CORE_NPCS onto authentic Southern Fort Center landmarks & jaturakon_temple_field05 ritual podium
 const placedByMap = new Map<string, Array<{ x: number; y: number }>>();
 const getPlacedList = (mapId: string) => {

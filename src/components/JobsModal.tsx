@@ -1,10 +1,19 @@
 import React, { useState } from 'react';
-import { Check, Crown, Flame, Lock, Sparkles, Swords, X } from 'lucide-react';
+import { Check, Crown, Flame, Lock, ShieldCheck, Sparkles, Swords, X } from 'lucide-react';
 import { toProxiedEmblemUrl, toProxiedStatusUrl } from '../shared/asuraAssetsCatalog';
+import { C3_AWAKEN_COST_GOLD, C3_JOB_CONFIGS, C3_MIN_LEVEL } from '../shared/class3AndSkillsData';
 import { JOBS, JOB_ORDER } from '../shared/gameData';
-import { calculateSpiritBonuses, canAdvanceJob, canDrawSpirit } from '../shared/rules';
-import type { JobId, PlayerState, RaceId } from '../shared/types';
+import {
+  calculateSpiritBonuses,
+  canAdvanceJob,
+  canAwakenC3,
+  canDrawSpirit,
+  getJobActiveSkills,
+  getJobPassiveSkills,
+} from '../shared/rules';
+import type { JobId, PassiveSkillDef, PlayerState, RaceId } from '../shared/types';
 import { AsuraSkillIcon } from './AsuraItemIcon';
+import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
 
 export interface JobsNpcContext {
   name: string;
@@ -21,6 +30,30 @@ interface JobsModalProps {
   onAdvanceJob: (targetJobId: JobId) => void;
   onDrawSpirit: (jobId: JobId) => void;
   onTrialBoost: () => void;
+  onAwakenC3?: (jobId: JobId) => void;
+  onSetC3Dye?: (jobId: JobId, dyeRow: number) => void;
+  onTrialBoostC3?: () => void;
+}
+
+function formatPassiveSummary(p: PassiveSkillDef): string {
+  const b = p.perLevelBonus;
+  const parts: string[] = [];
+  if (b.atkPct) parts.push(`ATK +${b.atkPct}%/Lv`);
+  if (b.matkPct) parts.push(`MATK +${b.matkPct}%/Lv`);
+  if (b.defFlat) parts.push(`DEF +${b.defFlat}/Lv`);
+  if (b.mdefFlat) parts.push(`MDEF +${b.mdefFlat}/Lv`);
+  if (b.maxHpFlat) parts.push(`MaxHP +${b.maxHpFlat}/Lv`);
+  if (b.maxMpFlat) parts.push(`MaxMP +${b.maxMpFlat}/Lv`);
+  if (b.hitFlat) parts.push(`HIT +${b.hitFlat}/Lv`);
+  if (b.fleeFlat) parts.push(`FLEE +${b.fleeFlat}/Lv`);
+  if (b.critPct) parts.push(`CRIT +${b.critPct}%/Lv`);
+  if (b.critDmgPct) parts.push(`CDMG +${b.critDmgPct}%/Lv`);
+  if (b.aspdPct) parts.push(`ASPD +${b.aspdPct}%/Lv`);
+  if (b.castSpeedPct) parts.push(`ลดร่าย +${b.castSpeedPct}%/Lv`);
+  if (b.moveSpeedPct) parts.push(`ความเร็วเดิน +${b.moveSpeedPct}%/Lv`);
+  if (b.hpRegenFlat) parts.push(`ฟื้น HP +${b.hpRegenFlat}/Lv`);
+  if (b.mpRegenFlat) parts.push(`ฟื้น MP +${b.mpRegenFlat}/Lv`);
+  return parts.join(' · ');
 }
 
 export const JobsModal: React.FC<JobsModalProps> = ({
@@ -30,6 +63,9 @@ export const JobsModal: React.FC<JobsModalProps> = ({
   onAdvanceJob,
   onDrawSpirit,
   onTrialBoost,
+  onAwakenC3,
+  onSetC3Dye,
+  onTrialBoostC3,
 }) => {
   const initialRace: RaceId = npcContext?.recommendedRace ?? self.race;
   const initialJob: JobId =
@@ -38,6 +74,7 @@ export const JobsModal: React.FC<JobsModalProps> = ({
       : self.classId;
   const [raceTab, setRaceTab] = useState<RaceId>(initialRace);
   const [selectedJobId, setSelectedJobId] = useState<JobId>(initialJob);
+  const [previewDyeByJob, setPreviewDyeByJob] = useState<Partial<Record<JobId, number>>>({});
 
   const raceJobs = JOB_ORDER.map((id) => JOBS[id]).filter((j) => j.race === raceTab);
   const t0Jobs = raceJobs.filter((j) => j.tier === 'T0');
@@ -52,11 +89,19 @@ export const JobsModal: React.FC<JobsModalProps> = ({
   const isCurrent = self.classId === selectedJob.id;
   const totalSpiritBonus = calculateSpiritBonuses(self.collectedSpirits, self.race);
 
+  const c3Cfg = C3_JOB_CONFIGS[selectedJob.id];
+  const isC3Unlocked = Boolean(self.c3UnlockedJobs?.includes(selectedJob.id));
+  const c3Check = canAwakenC3(self, selectedJob.id);
+  const selectedDyeRow = previewDyeByJob[selectedJob.id] ?? self.c3DyeByJob?.[selectedJob.id] ?? 0;
+  const activeJobSkills = getJobActiveSkills(selectedJob.id);
+  const passiveJobSkills = getJobPassiveSkills(selectedJob.id);
+
   const renderJobNode = (job: (typeof JOBS)[JobId]) => {
     const active = selectedJobId === job.id;
     const current = self.classId === job.id;
     const unlocked = self.unlockedJobs.includes(job.id);
     const spirited = self.collectedSpirits.includes(job.id);
+    const c3Done = Boolean(self.c3UnlockedJobs?.includes(job.id));
     const eligible = canAdvanceJob(self, job.id).ok;
 
     return (
@@ -80,7 +125,7 @@ export const JobsModal: React.FC<JobsModalProps> = ({
             className="text-[10px] font-mono-num font-bold px-1 rounded"
             style={{ backgroundColor: `${job.accentColor}25`, color: job.accentColor }}
           >
-            {job.tier}
+            {c3Done ? 'C3' : job.tier}
           </span>
         </div>
         <div className="flex items-center justify-between text-[10px] text-stone-400 mt-0.5">
@@ -130,6 +175,16 @@ export const JobsModal: React.FC<JobsModalProps> = ({
                 title="เพิ่มระดับเป็น Lv.45 ทันทีเพื่อลองเปลี่ยนอาชีพขั้น T1 และ T2"
               >
                 ทดลองสายอาชีพ Lv.45
+              </button>
+            )}
+            {self.level < C3_MIN_LEVEL && onTrialBoostC3 && (
+              <button
+                type="button"
+                onClick={onTrialBoostC3}
+                className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs cursor-pointer transition-colors"
+                title="เพิ่มระดับเป็น Lv.70 + 40,000 G ทันทีเพื่อทดลองปลุกพลังคลาส 3 และสีย้อมชุด C3"
+              >
+                ทดลอง C3 (Lv.70)
               </button>
             )}
             <button
@@ -263,15 +318,17 @@ export const JobsModal: React.FC<JobsModalProps> = ({
                     </div>
                   </div>
                 </div>
-                <div className="hidden sm:flex w-24 h-32 rounded-lg border border-amber-500/40 bg-gradient-to-b from-[#161b29] to-[#0a0d14] items-center justify-center overflow-hidden shrink-0 p-1">
-                  <img
-                    key={selectedJob.id}
-                    src={`/api/asura-pack/npc-job/${selectedJob.id}.png`}
-                    alt={`ภาพตัวละครอาชีพ ${selectedJob.name}`}
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                    }}
-                    className="max-w-full max-h-full object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]"
+                <div className="hidden sm:flex w-28 h-32 rounded-lg border border-amber-500/40 bg-gradient-to-b from-[#161b29] to-[#0a0d14] items-center justify-center overflow-hidden shrink-0">
+                  <CharacterPreviewCanvas
+                    race={selectedJob.race}
+                    classId={selectedJob.id}
+                    fashion={{ ...self.fashion, costumeId: null }}
+                    c3Awakened={isC3Unlocked}
+                    c3DyeRow={selectedDyeRow}
+                    weaponItemId={selectedJob.starterWeaponId}
+                    width={112}
+                    height={128}
+                    scale={1.8}
                   />
                 </div>
               </div>
@@ -335,14 +392,84 @@ export const JobsModal: React.FC<JobsModalProps> = ({
               </div>
             </div>
 
+            {/* Class 3 Awakening & Costume Dye Panel (for T2 jobs) */}
+            {c3Cfg && (
+              <div className="bg-gradient-to-br from-[#1b1628] to-[#0e1119] border border-amber-500/55 rounded-lg p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                      <Crown className="w-3.5 h-3.5 text-amber-400" />
+                      {c3Cfg.c3Title}
+                    </h4>
+                    <p className="text-[11px] text-stone-300 mt-0.5">{c3Cfg.c3Summary}</p>
+                  </div>
+                  {isC3Unlocked ? (
+                    <span className="px-2.5 py-1 rounded bg-emerald-950/80 border border-emerald-500/70 text-emerald-300 text-[11px] font-bold">
+                      ปลุกพลังคลาส 3 แล้ว
+                    </span>
+                  ) : (
+                    onAwakenC3 && (
+                      <button
+                        type="button"
+                        disabled={!c3Check.ok}
+                        onClick={() => onAwakenC3(selectedJob.id)}
+                        className="px-3.5 py-1.5 rounded bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 disabled:from-stone-800 disabled:to-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                      >
+                        {c3Check.ok
+                          ? `ปลุกพลัง คลาส 3 (${C3_AWAKEN_COST_GOLD.toLocaleString()} G)`
+                          : c3Check.reason}
+                      </button>
+                    )
+                  )}
+                </div>
+
+                <div className="text-[11px] font-mono-num text-amber-200/90 bg-black/30 rounded px-2.5 py-1.5 border border-amber-700/35">
+                  โบนัส คลาส 3: MaxHP/MP +12% · ATK/MATK +10% · DEF/MDEF +6% · CRIT +4% · ปลดล็อก 3 สกิลคลาส 3 + พาสซีฟลับ
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <span className="text-[11px] font-bold text-stone-300">สีย้อมชุด C3:</span>
+                  {c3Cfg.dyeOptions.map((opt) => {
+                    const active = selectedDyeRow === opt.row;
+                    return (
+                      <button
+                        key={opt.row}
+                        type="button"
+                        onClick={() => {
+                          setPreviewDyeByJob((prev) => ({ ...prev, [selectedJob.id]: opt.row }));
+                          if (isC3Unlocked && onSetC3Dye) {
+                            onSetC3Dye(selectedJob.id, opt.row);
+                          }
+                        }}
+                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                          active
+                            ? 'border-amber-300 bg-amber-500/20 text-amber-100'
+                            : 'border-stone-700 bg-[#141824] text-stone-300 hover:border-stone-500'
+                        }`}
+                      >
+                        <span
+                          className="w-3 h-3 rounded-sm border border-white/40 shrink-0"
+                          style={{ backgroundColor: opt.swatch }}
+                        />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                  {!isC3Unlocked && (
+                    <span className="text-[10px] text-stone-400">(กดดูตัวอย่างสีได้ · ปลุกพลัง C3 เพื่อใช้จริง)</span>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Active Hotbar Skills */}
             <div className="bg-[#0e1119] border border-stone-800 rounded-lg p-3.5 space-y-2">
               <h4 className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
                 <Swords className="w-3.5 h-3.5" />
-                สกิลประจำอาชีพที่ใช้ต่อสู้จริง (คีย์ลัด 1-{selectedJob.skills.length})
+                สกิลใช้งานประจำอาชีพ ({activeJobSkills.length} สกิล)
               </h4>
               <div className="space-y-1.5">
-                {selectedJob.skills.map((sk, idx) => {
+                {activeJobSkills.map((sk, idx) => {
                   const kindLabel =
                     sk.kind === 'buff'
                       ? 'บัฟ'
@@ -357,9 +484,11 @@ export const JobsModal: React.FC<JobsModalProps> = ({
                     <div
                       key={sk.id}
                       className={`p-2 rounded border text-xs flex items-start gap-2.5 ${
-                        sk.isSpiritSkill
-                          ? 'bg-amber-950/30 border-amber-600/60'
-                          : 'bg-[#141824] border-stone-800'
+                        sk.isC3
+                          ? 'bg-violet-950/35 border-violet-500/60'
+                          : sk.isSpiritSkill
+                            ? 'bg-amber-950/30 border-amber-600/60'
+                            : 'bg-[#141824] border-stone-800'
                       }`}
                     >
                       <AsuraSkillIcon
@@ -371,11 +500,14 @@ export const JobsModal: React.FC<JobsModalProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-bold text-stone-100 truncate">
-                            [{idx + 1}] {sk.name}{' '}
+                            {idx < 5 ? `[${idx + 1}] ` : ''}
+                            {sk.name}{' '}
+                            {sk.isC3 && <span className="text-violet-300">(คลาส 3)</span>}
                             {sk.isSpiritSkill && <span className="text-amber-300">(ทักษะแห่งจิต)</span>}
                           </span>
                           <span className="font-mono-num text-[11px] text-sky-300 shrink-0">
                             {kindLabel}
+                            {sk.castTimeMs ? ` · ร่าย ${(sk.castTimeMs / 1000).toFixed(1)}วิ` : ''}
                             {sk.element && sk.element !== 'ปกติ' ? ` · ${sk.element}` : ''}
                             {sk.hitCount && sk.hitCount > 1 ? ` · ${sk.hitCount}ฮิต` : ''} · {sk.mpCost} MP ·{' '}
                             {(sk.cooldownMs / 1000).toFixed(1)}วิ
@@ -388,6 +520,35 @@ export const JobsModal: React.FC<JobsModalProps> = ({
                 })}
               </div>
             </div>
+
+            {/* Passive Skill Tree Overview */}
+            {passiveJobSkills.length > 0 && (
+              <div className="bg-[#0e1119] border border-stone-800 rounded-lg p-3.5 space-y-2">
+                <h4 className="text-xs font-bold text-emerald-200 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                  สกิลติดตัวประจำสายอาชีพ ({passiveJobSkills.length} พาสซีฟ)
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {passiveJobSkills.map((p) => (
+                    <div
+                      key={p.id}
+                      className={`p-2 rounded border text-[11px] ${
+                        p.isC3 ? 'bg-violet-950/25 border-violet-600/50' : 'bg-[#141824] border-stone-800'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 font-bold text-emerald-200">
+                        <span className="truncate">
+                          {p.name} {p.isC3 && <span className="text-violet-300">(C3)</span>}
+                        </span>
+                        <span className="font-mono-num text-[10px] text-stone-400 shrink-0">Max Lv.{p.maxLevel}</span>
+                      </div>
+                      <div className="text-[10px] text-sky-300 mt-0.5 font-mono-num">{formatPassiveSummary(p)}</div>
+                      <div className="text-[10px] text-stone-400 mt-0.5">{p.description}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Full Wiki Skill Encyclopedia for this Job */}
             <div className="bg-[#0e1119] border border-stone-800 rounded-lg p-3.5 space-y-2">

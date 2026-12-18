@@ -9,16 +9,24 @@ import {
   GIFT_WRAP_FEE_GOLD,
   resolveNpcProfile,
 } from '../shared/npcCatalog';
+import { C3_JOB_CONFIGS } from '../shared/class3AndSkillsData';
 import {
   ELEMENT_OPTIONS,
   calculateDerivedStats,
   calculateSpiritBonuses,
   canEquipItemForJob,
+  canUpgradeSkill,
   createDefaultHotbar,
+  createDefaultHotbarPage2,
+  findJobSkillById,
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
+  getEffectiveCastTimeMs,
+  getEffectiveSkillLevel,
   getItemDef,
+  getJobActiveSkills,
+  getJobPassiveSkills,
   getSkillEffectiveStats,
   getUpgradeSuccessRate,
 } from '../shared/rules';
@@ -76,7 +84,7 @@ interface GameModalsProps {
   onSaveCharacter: () => void;
   onAllocateStat: (stat: StatKey) => void;
   onUpgradeSkill: (skillId: string) => void;
-  onSetHotbar: (slotIndex: number, entry: HotbarEntry | null) => void;
+  onSetHotbar: (slotIndex: number, entry: HotbarEntry | null, page?: 1 | 2) => void;
   onSetTitle: (title: string) => void;
   onUseItem: (uid: string) => void;
   onEquipItem: (uid: string) => void;
@@ -128,6 +136,9 @@ interface GameModalsProps {
   onAdvanceJob: (targetJobId: JobId) => void;
   onDrawSpirit: (jobId: JobId) => void;
   onTrialBoost: () => void;
+  onAwakenC3?: (jobId: JobId) => void;
+  onSetC3Dye?: (jobId: JobId, dyeRow: number) => void;
+  onTrialBoostC3?: () => void;
   onEquipFashion: (patch: Partial<FashionLoadout>) => void;
   onBuyFashion: (category: FashionCategory, itemId: number | string, equipNow?: boolean) => void;
   onStorageAction: (payload: {
@@ -218,6 +229,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onAdvanceJob,
   onDrawSpirit,
   onTrialBoost,
+  onAwakenC3,
+  onSetC3Dye,
+  onTrialBoostC3,
   onEquipFashion,
   onBuyFashion,
   onStorageAction,
@@ -234,6 +248,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const [useAmber, setUseAmber] = useState(false);
   const [worldMapSlug, setWorldMapSlug] = useState<string | null>(null);
   const [statusTab, setStatusTab] = useState<'stats' | 'skills'>('stats');
+  const [hotbarEditPage, setHotbarEditPage] = useState<1 | 2>(1);
   const [assignSkillId, setAssignSkillId] = useState<string | null>(null);
   const [giftTargetUid, setGiftTargetUid] = useState<string>('');
   const [giftMessage, setGiftMessage] = useState<string>('');
@@ -249,6 +264,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
     self.fashion,
     self.activePet,
     self.mountRank ?? 0,
+    self.skillLevels,
+    self.c3UnlockedJobs,
   );
   const spiritTotals = calculateSpiritBonuses(self.collectedSpirits, self.race);
   const activeNpcSpec = activeNpc ? resolveNpcProfile(activeNpc) : null;
@@ -384,6 +401,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
         onAdvanceJob={onAdvanceJob}
         onDrawSpirit={onDrawSpirit}
         onTrialBoost={onTrialBoost}
+        onAwakenC3={onAwakenC3}
+        onSetC3Dye={onSetC3Dye}
+        onTrialBoostC3={onTrialBoostC3}
       />
     );
   }
@@ -1780,6 +1800,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     <div>FLEE: <strong className="text-stone-100">{derived.flee}</strong></div>
                     <div>CRIT: <strong className="text-amber-300">{Math.round(derived.critChance * 100)}%</strong></div>
                     <div>CRIT DMG: <strong className="text-rose-300">{Math.round(derived.critMultiplier * 100)}%</strong></div>
+                    {(derived.castSpeedPct ?? 0) > 0 && (
+                      <div className="col-span-2 sm:col-span-4 text-sky-300">
+                        ลดเวลาร่ายเวท: <strong>-{Math.min(50, Math.round(derived.castSpeedPct ?? 0))}%</strong>
+                      </div>
+                    )}
                   </div>
 
                   {/* Player Title Selector */}
@@ -1825,135 +1850,292 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   </div>
                 </>
               ) : (
-                <div className="space-y-3">
-                  <div className="bg-[#0e1119] border border-stone-800 rounded-md p-3 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-sky-300">ช่องลัด 1–8 บนหน้าจอ</span>
-                      <span className="text-[11px] text-stone-400">
-                        {assignSkillId
-                          ? 'คลิกช่อง 1–8 เพื่อติดตั้งสกิลที่เลือก'
-                          : 'คลิก "ติดช่องลัด" ที่สกิลหรือไอเทมด้านล่าง'}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-8 gap-1.5">
-                      {Array.from({ length: 8 }).map((_, idx) => {
-                        const hotbar =
-                          self.hotbarBindings && self.hotbarBindings.length === 8
-                            ? self.hotbarBindings
-                            : createDefaultHotbar(self.classId);
-                        const entry = hotbar[idx];
-                        const sk = entry?.kind === 'skill' ? cls.skills.find((s) => s.id === entry.refId) : null;
-                        const itemDef = entry?.kind === 'item' ? getItemDef(entry.refId) : null;
-                        return (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => {
-                              if (assignSkillId) {
-                                onSetHotbar(idx, { kind: 'skill', refId: assignSkillId });
-                                setAssignSkillId(null);
-                              } else if (entry) {
-                                onSetHotbar(idx, null);
-                              }
-                            }}
-                            title={
-                              assignSkillId
-                                ? `ติดตั้งลงช่อง [${idx + 1}]`
-                                : entry
-                                  ? `คลิกเพื่อล้างช่อง [${idx + 1}]`
-                                  : `ช่อง [${idx + 1}] ว่าง`
-                            }
-                            className={`h-11 rounded border flex flex-col items-center justify-center relative cursor-pointer ${
-                              assignSkillId
-                                ? 'border-amber-400 bg-amber-500/15'
-                                : 'border-stone-700 bg-[#141824]'
-                            }`}
-                          >
-                            <span className="absolute top-0.5 left-1 text-[9px] font-mono-num text-stone-400">
-                              {idx + 1}
-                            </span>
-                            {sk ? (
-                              <AsuraSkillIcon skillId={sk.id} size={22} alt={sk.name} />
-                            ) : itemDef ? (
-                              <AsuraItemIcon itemId={itemDef.id} wikiId={itemDef.wikiId} size={22} alt={itemDef.name} />
-                            ) : (
-                              <span className="text-[10px] text-stone-600">-</span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
-                      <span className="text-stone-400">ติดตั้งไอเทมด่วน:</span>
-                      {[
-                        { slot: 5, refId: 'pot_hp_small', label: 'ยาแดง [6]' },
-                        { slot: 6, refId: 'pot_mp_small', label: 'ยาฟ้า [7]' },
-                        { slot: 7, refId: 'scroll_town', label: 'หินวาร์ป [8]' },
-                      ].map((preset) => (
-                        <button
-                          key={preset.refId}
-                          type="button"
-                          onClick={() => onSetHotbar(preset.slot, { kind: 'item', refId: preset.refId })}
-                          className="px-2 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer"
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                (() => {
+                  const allActive = getJobActiveSkills(self.classId);
+                  const regularActive = allActive.filter((s) => !s.isC3);
+                  const c3Active = allActive.filter((s) => s.isC3);
+                  const passives = getJobPassiveSkills(self.classId);
+                  const c3UnlockedForJob = Boolean(self.c3UnlockedJobs?.includes(self.classId));
+                  const hasC3Cfg = Boolean(C3_JOB_CONFIGS[self.classId]);
+                  const activeHotbar =
+                    hotbarEditPage === 2
+                      ? self.hotbarBindingsPage2 && self.hotbarBindingsPage2.length === 8
+                        ? self.hotbarBindingsPage2
+                        : createDefaultHotbarPage2(self.classId)
+                      : self.hotbarBindings && self.hotbarBindings.length === 8
+                        ? self.hotbarBindings
+                        : createDefaultHotbar(self.classId);
 
-                  <div className="space-y-2">
-                    {cls.skills.map((sk) => {
-                      const lv = self.skillLevels?.[sk.id] ?? 1;
-                      const eff = getSkillEffectiveStats(sk, lv);
-                      const isAssigning = assignSkillId === sk.id;
-                      return (
-                        <div
-                          key={sk.id}
-                          className="p-2.5 rounded bg-[#0e1119] border border-stone-800 flex items-center justify-between gap-2.5"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="w-9 h-9 rounded bg-[#141824] border border-stone-700 flex items-center justify-center shrink-0">
-                              <AsuraSkillIcon skillId={sk.id} size={28} alt={sk.name} />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5 flex-wrap">
-                                <span>{sk.name}</span>
-                                <span className="px-1.5 py-0.2 rounded bg-sky-950 text-sky-300 border border-sky-700/60 font-mono-num text-[10px]">
-                                  Lv.{lv}/10
-                                </span>
-                              </div>
-                              <div className="text-[11px] text-stone-400 truncate">
-                                แรง x{eff.multiplier} · MP {eff.mpCost} · CD {(eff.cooldownMs / 1000).toFixed(1)}s · {sk.description}
-                              </div>
-                            </div>
+                  const renderActiveSkillRow = (sk: (typeof allActive)[number]) => {
+                    const lv = getEffectiveSkillLevel(self.classId, sk.id, self.skillLevels);
+                    const eff = getSkillEffectiveStats(sk, Math.max(1, lv));
+                    const effCast = getEffectiveCastTimeMs(
+                      sk.castTimeMs,
+                      self.baseStats.dex,
+                      derived.castSpeedPct ?? 0,
+                    );
+                    const upg = canUpgradeSkill(self, sk.id);
+                    const isAssigning = assignSkillId === sk.id;
+                    const reqName = sk.prereqSkillId
+                      ? findJobSkillById(self.classId, sk.prereqSkillId)?.name ??
+                        passives.find((p) => p.id === sk.prereqSkillId)?.name ??
+                        sk.prereqSkillId
+                      : null;
+                    return (
+                      <div
+                        key={sk.id}
+                        className={`p-2.5 rounded border flex items-center justify-between gap-2.5 ${
+                          sk.isC3
+                            ? 'bg-violet-950/25 border-violet-700/60'
+                            : 'bg-[#0e1119] border-stone-800'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-9 h-9 rounded bg-[#141824] border border-stone-700 flex items-center justify-center shrink-0">
+                            <AsuraSkillIcon skillId={sk.id} size={28} alt={sk.name} />
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setAssignSkillId(isAssigning ? null : sk.id)}
-                              className={`px-2 py-1.5 rounded text-[11px] font-bold cursor-pointer ${
-                                isAssigning
-                                  ? 'bg-amber-500 text-stone-950'
-                                  : 'bg-stone-800 hover:bg-stone-700 text-stone-200'
-                              }`}
-                            >
-                              {isAssigning ? 'เลือกช่อง...' : 'ติดช่องลัด'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={(self.skillPoints ?? 0) <= 0 || lv >= 10}
-                              onClick={() => onUpgradeSkill(sk.id)}
-                              className="px-2.5 py-1.5 rounded bg-sky-500 hover:bg-sky-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-[11px] cursor-pointer"
-                            >
-                              {lv >= 10 ? 'MAX' : '+อัปสกิล'}
-                            </button>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5 flex-wrap">
+                              <span>{sk.name}</span>
+                              {sk.isC3 && (
+                                <span className="px-1 py-0.2 rounded bg-violet-900/80 text-violet-200 border border-violet-500/60 text-[9.5px]">
+                                  C3
+                                </span>
+                              )}
+                              <span
+                                className={`px-1.5 py-0.2 rounded border font-mono-num text-[10px] ${
+                                  lv > 0
+                                    ? 'bg-sky-950 text-sky-300 border-sky-700/60'
+                                    : 'bg-stone-900 text-stone-400 border-stone-700'
+                                }`}
+                              >
+                                Lv.{lv}/10
+                              </span>
+                              {reqName && (
+                                <span className="text-[10px] text-amber-300/85">
+                                  (ต้องมี {reqName} Lv.{sk.prereqLevel ?? 1})
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-stone-400 truncate">
+                              แรง x{eff.multiplier} · {effCast > 0 ? `ร่าย ${(effCast / 1000).toFixed(1)}s` : 'ฉับพลัน'} · MP {eff.mpCost} · CD {(eff.cooldownMs / 1000).toFixed(1)}s · {sk.description}
+                            </div>
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={lv <= 0}
+                            onClick={() => setAssignSkillId(isAssigning ? null : sk.id)}
+                            className={`px-2 py-1.5 rounded text-[11px] font-bold cursor-pointer disabled:bg-stone-900 disabled:text-stone-600 ${
+                              isAssigning
+                                ? 'bg-amber-500 text-stone-950'
+                                : 'bg-stone-800 hover:bg-stone-700 text-stone-200'
+                            }`}
+                          >
+                            {isAssigning ? 'เลือกช่อง...' : 'ติดช่องลัด'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!upg.ok}
+                            title={upg.reason}
+                            onClick={() => onUpgradeSkill(sk.id)}
+                            className="px-2.5 py-1.5 rounded bg-sky-500 hover:bg-sky-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-[11px] cursor-pointer"
+                          >
+                            {lv >= 10 ? 'MAX' : lv === 0 ? '+ปลดล็อก' : '+อัปสกิล'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  };
+
+                  return (
+                    <div className="space-y-3">
+                      <div className="bg-[#0e1119] border border-stone-800 rounded-md p-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-sky-300">ช่องลัดบนหน้าจอ</span>
+                            <button
+                              type="button"
+                              onClick={() => setHotbarEditPage(1)}
+                              className={`px-2 py-0.5 rounded text-[10.5px] font-bold border cursor-pointer ${
+                                hotbarEditPage === 1
+                                  ? 'bg-sky-600 border-sky-400 text-white'
+                                  : 'bg-[#141824] border-stone-700 text-stone-400'
+                              }`}
+                            >
+                              หน้า 1 [1–8]
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setHotbarEditPage(2)}
+                              className={`px-2 py-0.5 rounded text-[10.5px] font-bold border cursor-pointer ${
+                                hotbarEditPage === 2
+                                  ? 'bg-amber-500 border-amber-300 text-stone-950'
+                                  : 'bg-[#141824] border-stone-700 text-stone-400'
+                              }`}
+                            >
+                              หน้า 2 [Tab / Alt+1–8]
+                            </button>
+                          </div>
+                          <span className="text-[11px] text-stone-400">
+                            {assignSkillId
+                              ? `คลิกช่องหน้า ${hotbarEditPage} เพื่อติดตั้ง`
+                              : 'คลิก "ติดช่องลัด" แล้วเลือกช่อง'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-8 gap-1.5">
+                          {Array.from({ length: 8 }).map((_, idx) => {
+                            const entry = activeHotbar[idx];
+                            const sk = entry?.kind === 'skill' ? findJobSkillById(self.classId, entry.refId) : null;
+                            const itemDef = entry?.kind === 'item' ? getItemDef(entry.refId) : null;
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => {
+                                  if (assignSkillId) {
+                                    onSetHotbar(idx, { kind: 'skill', refId: assignSkillId }, hotbarEditPage);
+                                    setAssignSkillId(null);
+                                  } else if (entry) {
+                                    onSetHotbar(idx, null, hotbarEditPage);
+                                  }
+                                }}
+                                title={
+                                  assignSkillId
+                                    ? `ติดตั้งลงหน้า ${hotbarEditPage} ช่อง [${idx + 1}]`
+                                    : entry
+                                      ? `คลิกเพื่อล้างช่อง [${idx + 1}]`
+                                      : `ช่อง [${idx + 1}] ว่าง`
+                                }
+                                className={`h-11 rounded border flex flex-col items-center justify-center relative cursor-pointer ${
+                                  assignSkillId
+                                    ? 'border-amber-400 bg-amber-500/15'
+                                    : 'border-stone-700 bg-[#141824]'
+                                }`}
+                              >
+                                <span className="absolute top-0.5 left-1 text-[9px] font-mono-num text-stone-400">
+                                  {hotbarEditPage === 2 ? `A${idx + 1}` : idx + 1}
+                                </span>
+                                {sk ? (
+                                  <AsuraSkillIcon skillId={sk.id} size={22} alt={sk.name} />
+                                ) : itemDef ? (
+                                  <AsuraItemIcon itemId={itemDef.id} wikiId={itemDef.wikiId} size={22} alt={itemDef.name} />
+                                ) : (
+                                  <span className="text-[10px] text-stone-600">-</span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                          <span className="text-stone-400">ติดตั้งไอเทมด่วน:</span>
+                          {[
+                            { slot: 5, refId: 'pot_hp_small', label: 'ยาแดง [6]' },
+                            { slot: 6, refId: 'pot_mp_small', label: 'ยาฟ้า [7]' },
+                            { slot: 7, refId: 'scroll_town', label: 'หินวาร์ป [8]' },
+                          ].map((preset) => (
+                            <button
+                              key={preset.refId}
+                              type="button"
+                              onClick={() =>
+                                onSetHotbar(preset.slot, { kind: 'item', refId: preset.refId }, hotbarEditPage)
+                              }
+                              className="px-2 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 cursor-pointer"
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="text-xs font-bold text-amber-200">
+                          สกิลใช้งานประจำอาชีพ ({regularActive.length} สกิล)
+                        </div>
+                        {regularActive.map(renderActiveSkillRow)}
+                      </div>
+
+                      {c3Active.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-violet-300 flex items-center gap-1.5">
+                              <Crown className="w-3.5 h-3.5 text-amber-400" />
+                              สกิลปลุกพลัง คลาส 3 (C3)
+                            </span>
+                            {hasC3Cfg && !c3UnlockedForJob && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenModal('jobs')}
+                                className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-[10.5px] cursor-pointer"
+                              >
+                                ปลุกพลัง คลาส 3 [J]
+                              </button>
+                            )}
+                          </div>
+                          {c3Active.map(renderActiveSkillRow)}
+                        </div>
+                      )}
+
+                      {passives.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            ผังสกิลติดตัว (Passive Tree)
+                          </div>
+                          {passives.map((p) => {
+                            const lv = getEffectiveSkillLevel(self.classId, p.id, self.skillLevels);
+                            const upg = canUpgradeSkill(self, p.id);
+                            const reqName = p.prereqSkillId
+                              ? passives.find((x) => x.id === p.prereqSkillId)?.name ??
+                                findJobSkillById(self.classId, p.prereqSkillId)?.name ??
+                                p.prereqSkillId
+                              : null;
+                            return (
+                              <div
+                                key={p.id}
+                                className={`p-2.5 rounded border flex items-center justify-between gap-2.5 ${
+                                  p.isC3
+                                    ? 'bg-violet-950/20 border-violet-700/50'
+                                    : 'bg-[#0e1119] border-stone-800'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-emerald-200 flex items-center gap-1.5 flex-wrap">
+                                    <span>{p.name}</span>
+                                    {p.isC3 && (
+                                      <span className="px-1 py-0.2 rounded bg-violet-900/80 text-violet-200 border border-violet-500/60 text-[9.5px]">
+                                        C3
+                                      </span>
+                                    )}
+                                    <span className="px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-300 border border-emerald-700/60 font-mono-num text-[10px]">
+                                      Lv.{lv}/{p.maxLevel}
+                                    </span>
+                                    {reqName && (
+                                      <span className="text-[10px] text-amber-300/85">
+                                        (ต้องมี {reqName} Lv.{p.prereqLevel ?? 1})
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-stone-400">{p.description}</div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={!upg.ok}
+                                  title={upg.reason}
+                                  onClick={() => onUpgradeSkill(p.id)}
+                                  className="px-2.5 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-[11px] shrink-0 cursor-pointer"
+                                >
+                                  {lv >= p.maxLevel ? 'MAX' : '+อัปพาสซีฟ'}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()
               )}
             </>
           )}

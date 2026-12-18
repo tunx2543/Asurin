@@ -569,6 +569,10 @@ export class WorldRenderer {
             lastAttackVfx: peer.lastAttackVfx,
             buffActive: peer.buffActive,
             buffProfile: peer.buffProfile ?? null,
+            c3Awakened: peer.c3Awakened,
+            c3DyeRow: peer.c3DyeRow,
+            casting: peer.casting ?? null,
+            isInvuln: Boolean(peer.invulnUntil && peer.invulnUntil > nowEpoch),
             activeEmote: peer.activeEmote ?? null,
             nowEpoch,
             nowPerf,
@@ -587,6 +591,8 @@ export class WorldRenderer {
 
     const selfPublic = params.players.find((pl) => pl.id === params.self.id);
     const selfBuffActive = params.self.buffUntil > nowEpoch;
+    const selfC3Awakened = Boolean(params.self.c3UnlockedJobs?.includes(params.self.classId));
+    const selfC3DyeRow = selfC3Awakened ? (params.self.c3DyeByJob?.[params.self.classId] ?? 0) : 0;
     drawList.push({
       depth: params.localY,
       draw: () =>
@@ -620,6 +626,10 @@ export class WorldRenderer {
           lastAttackVfx: selfPublic?.lastAttackVfx,
           buffActive: selfBuffActive,
           buffProfile: selfBuffActive ? (params.self.activeBuffProfile ?? null) : null,
+          c3Awakened: selfC3Awakened,
+          c3DyeRow: selfC3DyeRow,
+          casting: params.self.casting ?? null,
+          isInvuln: Boolean(params.self.invulnUntil && params.self.invulnUntil > nowEpoch),
           activeEmote: selfPublic?.activeEmote ?? params.self.activeEmote ?? null,
           nowEpoch,
           nowPerf,
@@ -1257,10 +1267,18 @@ export class WorldRenderer {
       const drawY = mDef.radius * 0.5 - drawH;
       topOffset = drawY - 12;
 
+      const activeStatuses = (mob.statusEffects ?? []).filter((s) => s.until > nowEpoch);
+      const isFrozen = activeStatuses.some((s) => s.kind === 'freeze');
+      const isPoisoned = activeStatuses.some((s) => s.kind === 'poison');
+
       ctx.imageSmoothingEnabled = this.zoom < 0.95;
       ctx.imageSmoothingQuality = 'high';
       if (isHitFlash) {
         ctx.filter = 'brightness(2.2) saturate(0.4)';
+      } else if (isFrozen) {
+        ctx.filter = 'hue-rotate(175deg) saturate(1.8) brightness(1.15)';
+      } else if (isPoisoned) {
+        ctx.filter = 'hue-rotate(85deg) saturate(1.5)';
       }
       ctx.drawImage(spriteFrame.drawable, -drawW / 2, drawY, drawW, drawH);
       ctx.filter = 'none';
@@ -1293,6 +1311,32 @@ export class WorldRenderer {
       ctx.fillText(label, 1, barY - 5);
       ctx.fillStyle = mDef.rank === 'บอส' ? '#fde047' : mDef.isBoss ? '#fdba74' : '#f1f5f9';
       ctx.fillText(label, 0, barY - 6);
+
+      const statusList = (mob.statusEffects ?? []).filter((s) => s.until > nowEpoch);
+      if (statusList.length > 0) {
+        const seenKinds = new Set<string>();
+        const unique = statusList.filter((s) => {
+          if (seenKinds.has(s.kind)) return false;
+          seenKinds.add(s.kind);
+          return true;
+        });
+        const badgeMeta: Record<string, { label: string; color: string }> = {
+          stun: { label: 'มึนงง', color: '#fde047' },
+          freeze: { label: 'แช่แข็ง', color: '#7dd3fc' },
+          poison: { label: 'พิษ', color: '#4ade80' },
+          bleed: { label: 'เลือดออก', color: '#f87171' },
+          burn: { label: 'เผาไหม้', color: '#fb923c' },
+          slow: { label: 'ช้า', color: '#94a3b8' },
+          curse_mark: { label: 'ต้องสาป', color: '#c084fc' },
+        };
+        const statusText = unique.map((s) => badgeMeta[s.kind]?.label ?? s.kind).join(' · ');
+        const firstCol = badgeMeta[unique[0].kind]?.color ?? '#f8fafc';
+        ctx.font = '700 10px "Noto Sans Thai", sans-serif';
+        ctx.fillStyle = 'rgba(10,12,18,0.92)';
+        ctx.fillText(statusText, 1, barY - 19);
+        ctx.fillStyle = firstCol;
+        ctx.fillText(statusText, 0, barY - 20);
+      }
     }
 
     ctx.restore();
@@ -1329,6 +1373,10 @@ export class WorldRenderer {
       lastAttackVfx?: SkillVfxStyle;
       buffActive: boolean;
       buffProfile?: BuffProfileId | null;
+      c3Awakened?: boolean;
+      c3DyeRow?: number;
+      casting?: PlayerState['casting'];
+      isInvuln?: boolean;
       rebirthCount?: number;
       activeEmote?: { kind: 'emotion' | 'sticker'; id: number; expiresAt: number } | null;
       nowEpoch: number;
@@ -1371,6 +1419,9 @@ export class WorldRenderer {
       lastAttackVfx: p.lastAttackVfx,
       buffActive: p.buffActive,
       buffProfile: p.buffProfile,
+      c3Awakened: p.c3Awakened,
+      c3DyeRow: p.c3DyeRow,
+      isInvuln: p.isInvuln,
       rebirthCount: p.rebirthCount ?? 0,
       nowEpoch: p.nowEpoch,
       nowPerf: p.nowPerf,
@@ -1441,12 +1492,29 @@ export class WorldRenderer {
       }
     }
 
+    if (p.casting && p.casting.completesAt > p.nowEpoch) {
+      const total = Math.max(1, p.casting.completesAt - p.casting.startedAt);
+      const frac = Math.max(0, Math.min(1, (p.nowEpoch - p.casting.startedAt) / total));
+      const castW = 64;
+      const castY = overheadY - 10;
+      ctx.fillStyle = 'rgba(10, 12, 18, 0.9)';
+      ctx.fillRect(-castW / 2 - 1, castY - 1, castW + 2, 6);
+      ctx.fillStyle = p.casting.color || '#38bdf8';
+      ctx.fillRect(-castW / 2, castY, castW * frac, 4);
+      ctx.font = '600 9px "Noto Sans Thai", sans-serif';
+      ctx.fillStyle = 'rgba(10,12,18,0.92)';
+      ctx.fillText(p.casting.skillName, 1, castY - 3);
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillText(p.casting.skillName, 0, castY - 4);
+    }
+
     // Underfoot Player Name + Level + Class (Asura-style)
     ctx.font = '700 12px "Noto Sans Thai", sans-serif';
     const plusBadge = p.weaponPlus > 0 ? ` +${p.weaponPlus}` : '';
+    const c3Badge = p.c3Awakened ? '[C3] ' : '';
     const rebBadge = (p.rebirthCount ?? 0) > 0 ? `[จุติ★${p.rebirthCount}] ` : '';
     const gmBadge = p.isGm ? '[GM] ' : '';
-    const nameLine = `${gmBadge}${rebBadge}Lv.${p.level} ${p.name}${plusBadge}`;
+    const nameLine = `${gmBadge}${c3Badge}${rebBadge}Lv.${p.level} ${p.name}${plusBadge}`;
     ctx.fillStyle = 'rgba(10,12,18,0.94)';
     ctx.fillText(nameLine, 1, 31);
     ctx.fillStyle = p.isGm

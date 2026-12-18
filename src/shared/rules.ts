@@ -16,6 +16,13 @@ import { LEARNABLE_PET_SKILLS, PET_SKILL_UNLOCK_LEVELS } from './petsData';
 import { ASURA_GATHER_TABLE, ASURA_PROFESSIONS } from './professionsData';
 import { DEBIUM_UPGRADE_TABLE, WIKI_MONSTERS } from './wikiCatalog';
 import { WIKI_ITEMS_FULL } from './wikiItemsCatalog';
+import {
+  C3_AWAKEN_COST_GOLD,
+  C3_JOB_CONFIGS,
+  C3_MIN_LEVEL,
+  EXTRA_ACTIVE_SKILLS_BY_JOB,
+  PASSIVE_SKILLS_BY_JOB,
+} from './class3AndSkillsData';
 import type {
   ActivePetState,
   BaseStats,
@@ -29,9 +36,12 @@ import type {
   ItemDef,
   JobId,
   MapId,
+  PassiveSkillBonus,
+  PassiveSkillDef,
   PlayerState,
   ProfessionProgress,
   RaceId,
+  SkillDef,
   SkillVfxStyle,
   SpiritBonus,
   WeaponElement,
@@ -204,6 +214,10 @@ export function getBuffProfileLabel(profile?: BuffProfileId | null): string {
       return 'น้ำพุเวทมนตร์';
     case 'elemental_field':
       return 'อาณาเขตธาตุ';
+    case 'time_stop':
+      return 'หยุดกาลเวลา (อมตะ)';
+    case 'c3_overdrive':
+      return 'ขีดสุดคลาส 3';
     default:
       return 'พลังบัฟ';
   }
@@ -331,6 +345,177 @@ export function getSkillEffectiveStats(
   };
 }
 
+export function getJobActiveSkills(jobId: JobId): SkillDef[] {
+  const base = JOBS[jobId]?.skills ?? [];
+  const extra = EXTRA_ACTIVE_SKILLS_BY_JOB[jobId] ?? [];
+  return [...base, ...extra];
+}
+
+export function getJobPassiveSkills(jobId: JobId): PassiveSkillDef[] {
+  return PASSIVE_SKILLS_BY_JOB[jobId] ?? [];
+}
+
+export function findJobSkillById(jobId: JobId, skillId: string): SkillDef | undefined {
+  return getJobActiveSkills(jobId).find((s) => s.id === skillId);
+}
+
+export function getEffectiveSkillLevel(
+  jobId: JobId,
+  skillId: string,
+  skillLevels?: Record<string, number>,
+): number {
+  const explicit = skillLevels?.[skillId];
+  if (typeof explicit === 'number' && Number.isFinite(explicit)) {
+    return Math.max(0, Math.floor(explicit));
+  }
+  const baseSkills = JOBS[jobId]?.skills ?? [];
+  if (baseSkills.some((s) => s.id === skillId)) return 1;
+  const extra = (EXTRA_ACTIVE_SKILLS_BY_JOB[jobId] ?? []).find((s) => s.id === skillId);
+  if (extra && !extra.isC3 && !extra.prereqSkillId) return 1;
+  return 0;
+}
+
+export function canAwakenC3(
+  player: Pick<PlayerState, 'classId' | 'level' | 'gold' | 'unlockedJobs' | 'c3UnlockedJobs'>,
+  jobId: JobId,
+): { ok: boolean; reason?: string } {
+  const cfg = C3_JOB_CONFIGS[jobId];
+  if (!cfg) {
+    return { ok: false, reason: 'เฉพาะอาชีพขั้นสูง (T2) เท่านั้นที่ปลุกพลังคลาส 3 ได้' };
+  }
+  const unlocked = new Set<JobId>([...(player.unlockedJobs ?? []), player.classId]);
+  if (!unlocked.has(jobId)) {
+    return { ok: false, reason: `ต้องเปลี่ยนเป็นอาชีพ ${JOBS[jobId]?.name ?? jobId} ก่อน` };
+  }
+  if (player.c3UnlockedJobs?.includes(jobId)) {
+    return { ok: false, reason: 'ปลุกพลังคลาส 3 ของอาชีพนี้ไปแล้ว' };
+  }
+  if (player.level < C3_MIN_LEVEL) {
+    return { ok: false, reason: `ต้องมีเลเวลอย่างน้อย Lv.${C3_MIN_LEVEL} (ปัจจุบัน Lv.${player.level})` };
+  }
+  if (player.gold < C3_AWAKEN_COST_GOLD) {
+    return { ok: false, reason: `ต้องใช้เงิน ${C3_AWAKEN_COST_GOLD.toLocaleString()} G เพื่อปลุกพลังคลาส 3` };
+  }
+  return { ok: true };
+}
+
+export function canUpgradeSkill(
+  player: Pick<PlayerState, 'classId' | 'skillPoints' | 'skillLevels' | 'c3UnlockedJobs'>,
+  skillId: string,
+): { ok: boolean; reason?: string; kind?: 'active' | 'passive'; nextLevel?: number } {
+  if ((player.skillPoints ?? 0) <= 0) {
+    return { ok: false, reason: 'ไม่มีแต้มสกิล (SP) คงเหลือ' };
+  }
+  const c3Done = Boolean(player.c3UnlockedJobs?.includes(player.classId));
+  const active = findJobSkillById(player.classId, skillId);
+  if (active) {
+    if (active.isC3 && !c3Done) {
+      return { ok: false, reason: 'ต้องปลุกพลังคลาส 3 ของอาชีพนี้ก่อน' };
+    }
+    if (active.prereqSkillId) {
+      const reqLv = active.prereqLevel ?? 1;
+      const hasLv = getEffectiveSkillLevel(player.classId, active.prereqSkillId, player.skillLevels);
+      if (hasLv < reqLv) {
+        const reqName =
+          findJobSkillById(player.classId, active.prereqSkillId)?.name ??
+          getJobPassiveSkills(player.classId).find((p) => p.id === active.prereqSkillId)?.name ??
+          active.prereqSkillId;
+        return { ok: false, reason: `ต้องมีสกิล "${reqName}" Lv.${reqLv} ก่อน` };
+      }
+    }
+    const curLv = getEffectiveSkillLevel(player.classId, skillId, player.skillLevels);
+    if (curLv >= 10) {
+      return { ok: false, reason: 'สกิลนี้อยู่ที่ระดับสูงสุด (Lv.10) แล้ว' };
+    }
+    return { ok: true, kind: 'active', nextLevel: curLv + 1 };
+  }
+
+  const passive = getJobPassiveSkills(player.classId).find((p) => p.id === skillId);
+  if (passive) {
+    if (passive.isC3 && !c3Done) {
+      return { ok: false, reason: 'ต้องปลุกพลังคลาส 3 ของอาชีพนี้ก่อน' };
+    }
+    if (passive.prereqSkillId) {
+      const reqLv = passive.prereqLevel ?? 1;
+      const hasLv = getEffectiveSkillLevel(player.classId, passive.prereqSkillId, player.skillLevels);
+      if (hasLv < reqLv) {
+        const reqName =
+          getJobPassiveSkills(player.classId).find((p) => p.id === passive.prereqSkillId)?.name ??
+          findJobSkillById(player.classId, passive.prereqSkillId)?.name ??
+          passive.prereqSkillId;
+        return { ok: false, reason: `ต้องมีสกิล "${reqName}" Lv.${reqLv} ก่อน` };
+      }
+    }
+    const curLv = getEffectiveSkillLevel(player.classId, skillId, player.skillLevels);
+    if (curLv >= passive.maxLevel) {
+      return { ok: false, reason: `สกิลติดตัวนี้อยู่ที่ระดับสูงสุด (Lv.${passive.maxLevel}) แล้ว` };
+    }
+    return { ok: true, kind: 'passive', nextLevel: curLv + 1 };
+  }
+
+  return { ok: false, reason: 'ไม่พบสกิลนี้ในสายอาชีพปัจจุบัน' };
+}
+
+export function calculatePassiveSkillBonuses(
+  jobId: JobId,
+  skillLevels?: Record<string, number>,
+  c3UnlockedJobs?: JobId[],
+): Required<PassiveSkillBonus> {
+  const total: Required<PassiveSkillBonus> = {
+    atkPct: 0,
+    matkPct: 0,
+    defFlat: 0,
+    mdefFlat: 0,
+    maxHpFlat: 0,
+    maxMpFlat: 0,
+    hitFlat: 0,
+    fleeFlat: 0,
+    critPct: 0,
+    critDmgPct: 0,
+    aspdPct: 0,
+    castSpeedPct: 0,
+    moveSpeedPct: 0,
+    hpRegenFlat: 0,
+    mpRegenFlat: 0,
+  };
+  if (!skillLevels) return total;
+  const c3Done = Boolean(c3UnlockedJobs?.includes(jobId));
+  for (const p of getJobPassiveSkills(jobId)) {
+    if (p.isC3 && !c3Done) continue;
+    const lv = Math.max(0, Math.min(p.maxLevel, Math.floor(skillLevels[p.id] ?? 0)));
+    if (lv <= 0) continue;
+    const b = p.perLevelBonus;
+    total.atkPct += (b.atkPct ?? 0) * lv;
+    total.matkPct += (b.matkPct ?? 0) * lv;
+    total.defFlat += (b.defFlat ?? 0) * lv;
+    total.mdefFlat += (b.mdefFlat ?? 0) * lv;
+    total.maxHpFlat += (b.maxHpFlat ?? 0) * lv;
+    total.maxMpFlat += (b.maxMpFlat ?? 0) * lv;
+    total.hitFlat += (b.hitFlat ?? 0) * lv;
+    total.fleeFlat += (b.fleeFlat ?? 0) * lv;
+    total.critPct += (b.critPct ?? 0) * lv;
+    total.critDmgPct += (b.critDmgPct ?? 0) * lv;
+    total.aspdPct += (b.aspdPct ?? 0) * lv;
+    total.castSpeedPct += (b.castSpeedPct ?? 0) * lv;
+    total.moveSpeedPct += (b.moveSpeedPct ?? 0) * lv;
+    total.hpRegenFlat += (b.hpRegenFlat ?? 0) * lv;
+    total.mpRegenFlat += (b.mpRegenFlat ?? 0) * lv;
+  }
+  return total;
+}
+
+export function getEffectiveCastTimeMs(
+  baseCastMs: number | undefined,
+  dex: number,
+  castSpeedPct = 0,
+): number {
+  if (!baseCastMs || baseCastMs <= 0) return 0;
+  const dexReduction = Math.min(0.45, Math.max(0, dex - 5) * 0.005);
+  const passiveReduction = Math.min(0.5, Math.max(0, castSpeedPct) / 100);
+  const scaled = Math.round(baseCastMs * (1 - dexReduction) * (1 - passiveReduction));
+  return Math.max(250, scaled);
+}
+
 export function createDefaultHotbar(classId: JobId): Array<import('./types').HotbarEntry | null> {
   const cls = CLASSES[classId] ?? CLASSES.cadet;
   const slots: Array<import('./types').HotbarEntry | null> = [null, null, null, null, null, null, null, null];
@@ -339,6 +524,18 @@ export function createDefaultHotbar(classId: JobId): Array<import('./types').Hot
     if (sk) {
       slots[i] = { kind: 'skill', refId: sk.id };
     }
+  }
+  slots[5] = { kind: 'item', refId: 'pot_hp_small' };
+  slots[6] = { kind: 'item', refId: 'pot_mp_small' };
+  slots[7] = { kind: 'item', refId: 'scroll_town' };
+  return slots;
+}
+
+export function createDefaultHotbarPage2(classId: JobId): Array<import('./types').HotbarEntry | null> {
+  const extra = EXTRA_ACTIVE_SKILLS_BY_JOB[classId] ?? [];
+  const slots: Array<import('./types').HotbarEntry | null> = [null, null, null, null, null, null, null, null];
+  for (let i = 0; i < 5 && i < extra.length; i++) {
+    slots[i] = { kind: 'skill', refId: extra[i].id };
   }
   slots[5] = { kind: 'item', refId: 'pot_hp_small' };
   slots[6] = { kind: 'item', refId: 'pot_mp_small' };
@@ -725,12 +922,19 @@ export function calculateDerivedStats(
   fashion?: FashionLoadout,
   activePet?: ActivePetState | null,
   mountRank = 0,
+  skillLevels?: Record<string, number>,
+  c3UnlockedJobs?: JobId[],
 ): DerivedStats {
   const job = CLASSES[classId] ?? CLASSES.cadet;
   const race = raceOverride ?? job.race;
   const eq = getEquipmentStatTotals(equipped);
   const spirit = calculateSpiritBonuses(collectedSpirits, race);
   const petBonus = getPetBonusSummary(activePet, level);
+  const passive = calculatePassiveSkillBonuses(classId, skillLevels, c3UnlockedJobs);
+  const isC3Awakened = Boolean(c3UnlockedJobs?.includes(classId));
+  const c3StatMult = isC3Awakened ? 1.1 : 1;
+  const c3VitalMult = isC3Awakened ? 1.12 : 1;
+  const c3DefMult = isC3Awakened ? 1.06 : 1;
   const mountTier = fashion?.mountId
     ? MOUNT_EVOLUTION_TIERS.find((t) => t.toRank === mountRank)
     : undefined;
@@ -748,19 +952,25 @@ export function calculateDerivedStats(
   const tierBonusOffense = job.tier === 'T2' ? 20 : job.tier === 'T1' ? 8 : 0;
 
   const maxHp = Math.round(
-    (110 + level * 26 + vit * 14 + tierBonusHp + spirit.hpMax + eq.extraDerived.maxHp + petBonus.maxHp) *
-      mountMult,
+    (110 + level * 26 + vit * 14 + tierBonusHp + spirit.hpMax + eq.extraDerived.maxHp + petBonus.maxHp + passive.maxHpFlat) *
+      mountMult *
+      c3VitalMult,
   );
-  const maxMp = Math.round(50 + level * 10 + int * 9 + tierBonusMp + spirit.mpMax + eq.extraDerived.maxMp);
+  const maxMp = Math.round(
+    (50 + level * 10 + int * 9 + tierBonusMp + spirit.mpMax + eq.extraDerived.maxMp + passive.maxMpFlat) *
+      c3VitalMult,
+  );
 
   const rawAtk =
-    10 + level * 2.5 + str * 2.4 + dex * 0.7 + eq.atk + tierBonusOffense + spirit.atk + eq.extraDerived.atk + petBonus.atk;
+    (10 + level * 2.5 + str * 2.4 + dex * 0.7 + eq.atk + tierBonusOffense + spirit.atk + eq.extraDerived.atk + petBonus.atk) *
+    (1 + passive.atkPct / 100);
   const rawMatk =
-    10 + level * 2.5 + int * 2.8 + dex * 0.5 + eq.matk + tierBonusOffense + spirit.matk + eq.extraDerived.matk + petBonus.matk;
+    (10 + level * 2.5 + int * 2.8 + dex * 0.5 + eq.matk + tierBonusOffense + spirit.matk + eq.extraDerived.matk + petBonus.matk) *
+    (1 + passive.matkPct / 100);
   const rawDef =
-    4 + level * 1.2 + vit * 1.3 + eq.def + Math.round(spirit.def * 0.25) + eq.extraDerived.def + petBonus.def;
+    4 + level * 1.2 + vit * 1.3 + eq.def + Math.round(spirit.def * 0.25) + eq.extraDerived.def + petBonus.def + passive.defFlat;
   const rawMdef =
-    4 + level * 1.1 + int * 0.8 + vit * 0.6 + Math.round(spirit.mdef * 0.25) + eq.extraDerived.mdef;
+    4 + level * 1.1 + int * 0.8 + vit * 0.6 + Math.round(spirit.mdef * 0.25) + eq.extraDerived.mdef + passive.mdefFlat;
 
   const activeProfile: BuffProfileId | null =
     typeof buffActive === 'string' ? buffActive : buffActive ? 'rally' : null;
@@ -776,6 +986,7 @@ export function calculateDerivedStats(
   let speedScale = 1;
   let extraHpRegen = 0;
   let extraMpRegen = 0;
+  let extraCastSpeedPct = 0;
 
   if (activeProfile === 'speed') {
     speedScale = 1.28;
@@ -829,15 +1040,34 @@ export function calculateDerivedStats(
     matkBuff = 1.28;
     mdefBuff = 1.22;
     critBonus = 0.08;
+  } else if (activeProfile === 'time_stop') {
+    fleeBonus = 50;
+    speedScale = 1.25;
+    atkBuff = 1.2;
+    matkBuff = 1.2;
+    extraCastSpeedPct = 15;
+  } else if (activeProfile === 'c3_overdrive') {
+    atkBuff = 1.32;
+    matkBuff = 1.32;
+    defBuff = 1.2;
+    mdefBuff = 1.2;
+    aspdScale = 0.72;
+    critBonus = 0.14;
+    hitBonus = 25;
+    extraCastSpeedPct = 22;
   }
 
-  const atk = Math.round(rawAtk * atkBuff * mountMult);
-  const matk = Math.round(rawMatk * matkBuff * mountMult);
-  const def = Math.round(rawDef * defBuff * mountMult);
-  const mdef = Math.round(rawMdef * mdefBuff * mountMult);
+  const atk = Math.round(rawAtk * atkBuff * mountMult * c3StatMult);
+  const matk = Math.round(rawMatk * matkBuff * mountMult * c3StatMult);
+  const def = Math.round(rawDef * defBuff * mountMult * c3DefMult);
+  const mdef = Math.round(rawMdef * mdefBuff * mountMult * c3DefMult);
 
-  const hit = Math.round(78 + level * 2 + dex * 2.2 + agi * 0.5 + spirit.hit + eq.extraDerived.hit + petBonus.hit + hitBonus);
-  const flee = Math.round(8 + level * 1.2 + agi * 1.8 + spirit.flee + eq.extraDerived.flee + petBonus.flee + fleeBonus);
+  const hit = Math.round(
+    78 + level * 2 + dex * 2.2 + agi * 0.5 + spirit.hit + eq.extraDerived.hit + petBonus.hit + passive.hitFlat + hitBonus,
+  );
+  const flee = Math.round(
+    8 + level * 1.2 + agi * 1.8 + spirit.flee + eq.extraDerived.flee + petBonus.flee + passive.fleeFlat + fleeBonus,
+  );
   const critChance = Math.min(
     0.75,
     0.05 +
@@ -845,9 +1075,13 @@ export function calculateDerivedStats(
       agi * 0.004 +
       Math.max(0, luk - 5) * 0.004 +
       critBonus +
-      (spirit.critPct + eq.extraDerived.critPct + petBonus.critPct) / 100,
+      (isC3Awakened ? 0.04 : 0) +
+      (spirit.critPct + eq.extraDerived.critPct + petBonus.critPct + passive.critPct) / 100,
   );
-  const critMultiplier = 1.65 + Math.max(0, luk - 5) * 0.005 + (spirit.critDmgPct + petBonus.critDmgPct) / 100;
+  const critMultiplier =
+    1.65 +
+    Math.max(0, luk - 5) * 0.005 +
+    (spirit.critDmgPct + petBonus.critDmgPct + passive.critDmgPct) / 100;
   const weaponKind = getWeaponVisualKind(equipped.weapon?.itemId, classId);
   const [baseAtkDelayMs, minAtkDelayMs] =
     weaponKind === 'dagger' || weaponKind === 'knuckle'
@@ -857,12 +1091,16 @@ export function calculateDerivedStats(
         : weaponKind === 'greatsword' || weaponKind === 'axe' || weaponKind === 'spear'
           ? [800, 400]
           : [730, 360];
+  const passiveAspdMult = Math.max(0.65, 1 - passive.aspdPct / 100);
   const attackCooldownMs = Math.max(
     minAtkDelayMs,
-    Math.round((baseAtkDelayMs - agi * 6.5 - dex * 3.0) * aspdScale),
+    Math.round((baseAtkDelayMs - agi * 6.5 - dex * 3.0) * aspdScale * passiveAspdMult),
   );
   const mountBonus = fashion?.mountId ? 44 + (mountTier?.speedBonus ?? 0) : 0;
-  const moveSpeed = Math.min(460, Math.round((192 + agi * 1.9 + mountBonus) * speedScale));
+  const moveSpeed = Math.min(
+    480,
+    Math.round((192 + agi * 1.9 + mountBonus) * speedScale * (1 + passive.moveSpeedPct / 100)),
+  );
 
   return {
     maxHp,
@@ -877,10 +1115,11 @@ export function calculateDerivedStats(
     critMultiplier,
     attackCooldownMs,
     moveSpeed,
-    hpRegenBonus: eq.extraDerived.hpRegen + petBonus.hpRegen + extraHpRegen,
-    mpRegenBonus: eq.extraDerived.mpRegen + petBonus.mpRegen + extraMpRegen,
+    hpRegenBonus: eq.extraDerived.hpRegen + petBonus.hpRegen + passive.hpRegenFlat + extraHpRegen,
+    mpRegenBonus: eq.extraDerived.mpRegen + petBonus.mpRegen + passive.mpRegenFlat + extraMpRegen,
     expRatePct: eq.extraDerived.expRate,
     dropRatePct: eq.extraDerived.dropRate + petBonus.dropRatePct,
+    castSpeedPct: Number((passive.castSpeedPct + extraCastSpeedPct).toFixed(1)),
   };
 }
 
@@ -940,7 +1179,7 @@ export function applyExpAndLevelUp(
     | 'mp'
     | 'maxHp'
     | 'maxMp'
-  >,
+  > & { skillLevels?: Record<string, number>; c3UnlockedJobs?: JobId[] },
   gainedExp: number,
 ): { leveledUp: boolean; levelsGained: number } {
   const rebPenalty = Math.max(0.5, 1 - ((player.rebirthCount ?? 0) * CHARACTER_REBIRTH_EXP_PENALTY_PCT) / 100);
@@ -969,6 +1208,8 @@ export function applyExpAndLevelUp(
     player.fashion,
     player.activePet,
     player.mountRank ?? 0,
+    player.skillLevels,
+    player.c3UnlockedJobs,
   );
   player.maxHp = derived.maxHp;
   player.maxMp = derived.maxMp;
@@ -1472,6 +1713,8 @@ export function executeCharacterRebirth(
     player.fashion,
     player.activePet,
     player.mountRank ?? 0,
+    player.skillLevels,
+    player.c3UnlockedJobs,
   );
   player.maxHp = derived.maxHp;
   player.maxMp = derived.maxMp;
@@ -1523,6 +1766,8 @@ export function createStarterPlayer(
     race: cls.race,
     classId: cls.id,
     unlockedJobs: [...new Set(unlockedJobs)],
+    c3UnlockedJobs: [],
+    c3DyeByJob: {},
     collectedSpirits: [],
     fashion,
     ownedFashionKeys: [],
@@ -1544,6 +1789,7 @@ export function createStarterPlayer(
     skillPoints: 2,
     skillLevels: {},
     hotbarBindings: createDefaultHotbar(cls.id),
+    hotbarBindingsPage2: createDefaultHotbarPage2(cls.id),
     title: 'นักผจญภัยฝึกหัด',
     unlockedTitles: ['นักผจญภัยฝึกหัด', 'ผู้พิทักษ์เซาท์เทิร์นฟอร์ท'],
     guildId: null,

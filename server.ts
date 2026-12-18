@@ -59,6 +59,7 @@ import {
 } from './src/shared/npcCatalog';
 import { ASURA_PETS, ASURA_RENTAL_PETS, getPetSkillDef } from './src/shared/petsData';
 import { ASURA_CRAFT_RECIPES, ASURA_GATHER_TABLE, ASURA_PROFESSIONS } from './src/shared/professionsData';
+import { C3_AWAKEN_COST_GOLD, C3_JOB_CONFIGS } from './src/shared/class3AndSkillsData';
 import {
   ELEMENT_OPTIONS,
   applyExpAndLevelUp,
@@ -70,26 +71,35 @@ import {
   calculateDamage,
   calculateDerivedStats,
   canAdvanceJob,
+  canAwakenC3,
   canDrawSpirit,
   canEquipItemForJob,
+  canUpgradeSkill,
   changeFusionOptions,
   createDefaultFashion,
   createDefaultHotbar,
+  createDefaultHotbarPage2,
   createDefaultProfessions,
   createStarterPlayer,
   ensurePetSkillsForLevel,
   executeCharacterRebirth,
   expRequiredForLevel,
+  findJobSkillById,
   getBasicAttackAsuraEffect,
   getBasicAttackVfxStyle,
   getBuffProfileLabel,
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
+  getEffectiveCastTimeMs,
+  getEffectiveSkillLevel,
   getElementAccentColor,
   getElementMultiplier,
+  getEquipmentStatTotals,
   getGatherItemsForNode,
   getItemDef,
+  getJobActiveSkills,
+  getJobPassiveSkills,
   getPetBonusSummary,
   getPetUnlockedSlotCount,
   getPowderForSnackItemId,
@@ -104,6 +114,26 @@ import {
   upgradeFusionValues,
 } from './src/shared/rules';
 import { buildGatheringNodesForMap, CORE_WIKI_ALIAS } from './src/shared/worldBuilder';
+import {
+  ASURA_MISSIONS,
+  ASURA_TOWER_FLOORS,
+  MARKET_LISTING_DURATION_MS,
+  MARKET_MAX_LISTINGS_PER_ACCOUNT,
+  MARKET_MAX_PRICE,
+  MARKET_MIN_PRICE,
+  MARKET_TAX_RATE,
+  SIEGE_CASTLE_BONUS,
+  SIEGE_CASTLE_NAME,
+  SIEGE_CRYSTAL_MAX_HP,
+  SIEGE_SHIELD_DURATION_MS,
+  calculateCharacterCombatScore,
+  createDefaultActivityStats,
+  ensureFreshDailyActivityStats,
+  getMissionClaimStorageKey,
+  getMissionProgressValue,
+  getTodayDateKey,
+  getTowerFloorDef,
+} from './src/shared/endgameAndMarketData';
 import type {
   BossStatusEntry,
   ChatMessage,
@@ -117,16 +147,25 @@ import type {
   GemSlotType,
   GmPlayerOverview,
   GuildInfo,
+  GuildSiegeDamageEntry,
+  GuildSiegeStateView,
   InventoryItem,
   LootDrop,
+  MailMessage,
   MapId,
+  MarketListing,
   MonsterEntity,
   PartyInfo,
   PlayerState,
   PublicPlayer,
+  PvpDuelView,
+  RankingEntry,
   ServerMessage,
+  ServerRankingsView,
+  SkillDef,
   SkillVfxStyle,
   StorageVaultView,
+  TowerRunView,
   TradeSessionView,
 } from './src/shared/types';
 
@@ -172,6 +211,50 @@ const trades = new Map<string, ServerTradeSession>();
 const activeTradeByPlayer = new Map<string, string>();
 const pendingTradeRequests = new Map<string, { fromPlayerId: string; fromPlayerName: string; expiresAt: number }>();
 
+interface TowerRunRuntime {
+  ownerPlayerId: string;
+  floor: number;
+  title: string;
+  isBossFloor: boolean;
+  totalMobs: number;
+  startedAt: number;
+  expiresAt: number;
+  status: 'fighting' | 'cleared' | 'failed';
+}
+
+interface ServerDuelSession {
+  id: string;
+  playerA: string;
+  playerB: string;
+  mapId: MapId;
+  startedAt: number;
+  countdownUntil: number;
+  expiresAt: number;
+}
+
+const mobDamageMap = new Map<string, Record<string, { playerName: string; damage: number }>>();
+const temporaryMobUids = new Set<string>();
+const towerRunsByPlayerId = new Map<string, TowerRunRuntime>();
+const duelsById = new Map<string, ServerDuelSession>();
+const pendingPvpInvites = new Map<string, { fromPlayerId: string; fromPlayerName: string; expiresAt: number }>();
+
+const persistedSiege = serverDb.getSiegeState();
+const siegeRuntime = {
+  ownerGuildId: persistedSiege.ownerGuildId,
+  ownerGuildName: persistedSiege.ownerGuildName,
+  ownerGuildTag: persistedSiege.ownerGuildTag,
+  capturedAt: persistedSiege.capturedAt,
+  totalCaptures: persistedSiege.totalCaptures,
+  guildCapturesById: { ...persistedSiege.guildCapturesById },
+  lastTributeClaimByGuild: { ...persistedSiege.lastTributeClaimByGuild },
+  crystalHp: SIEGE_CRYSTAL_MAX_HP,
+  crystalMaxHp: SIEGE_CRYSTAL_MAX_HP,
+  crystalX: 750,
+  crystalY: 420,
+  shieldUntil: 0,
+  damageByGuild: new Map<string, GuildSiegeDamageEntry>(),
+};
+
 setInterval(() => {
   serverDb.flushIfDirty();
 }, 30000);
@@ -180,6 +263,232 @@ let uidCounter = 1;
 function nextUid(prefix: string): string {
   uidCounter += 1;
   return `${prefix}_${Date.now().toString(36)}_${uidCounter}`;
+}
+
+function getPlayerActivity(player: PlayerState, now = Date.now()) {
+  player.activityStats = ensureFreshDailyActivityStats(player.activityStats, now);
+  return player.activityStats;
+}
+
+function hasCastleSiegeBuff(player: PlayerState): boolean {
+  return Boolean(player.guildId && siegeRuntime.ownerGuildId && player.guildId === siegeRuntime.ownerGuildId);
+}
+
+function isMobVisibleToPlayer(mob: MonsterEntity, player: PlayerState): boolean {
+  if (!mob.towerOwnerId) return true;
+  if (mob.towerOwnerId === player.id) return true;
+  if (player.partyId) {
+    const ownerSess = findSessionByPlayerId(mob.towerOwnerId);
+    if (ownerSess?.player?.partyId === player.partyId) return true;
+  }
+  return false;
+}
+
+function deliverMailToCharacter(
+  toCharacterId: string,
+  toName: string,
+  payload: Omit<MailMessage, 'id' | 'toCharacterId' | 'toName' | 'createdAt' | 'read' | 'claimed'>,
+): MailMessage {
+  const mail: MailMessage = {
+    id: nextUid('mail'),
+    toCharacterId,
+    toName,
+    createdAt: Date.now(),
+    read: false,
+    claimed: false,
+    ...payload,
+  };
+  serverDb.addMail(toCharacterId, mail, true);
+  return mail;
+}
+
+function getMailboxForPlayer(player: PlayerState): MailMessage[] {
+  const charId = player.characterId || player.id;
+  return serverDb.getMailbox(charId);
+}
+
+function buildSiegeView(): GuildSiegeStateView {
+  return {
+    castleName: SIEGE_CASTLE_NAME,
+    ownerGuildId: siegeRuntime.ownerGuildId,
+    ownerGuildName: siegeRuntime.ownerGuildName,
+    ownerGuildTag: siegeRuntime.ownerGuildTag,
+    crystalHp: Math.max(0, Math.round(siegeRuntime.crystalHp)),
+    crystalMaxHp: siegeRuntime.crystalMaxHp,
+    crystalX: siegeRuntime.crystalX,
+    crystalY: siegeRuntime.crystalY,
+    capturedAt: siegeRuntime.capturedAt,
+    shieldUntil: siegeRuntime.shieldUntil,
+    totalCaptures: siegeRuntime.totalCaptures,
+    damageByGuild: Array.from(siegeRuntime.damageByGuild.values()).sort((a, b) => b.damage - a.damage),
+  };
+}
+
+function buildTowerRunView(player: PlayerState): TowerRunView | null {
+  const run = towerRunsByPlayerId.get(player.id);
+  if (!run) return null;
+  const mobs = (monstersByMap.trial_tower ?? []).filter((m) => m.towerOwnerId === player.id && m.alive);
+  return {
+    floor: run.floor,
+    title: run.title,
+    isBossFloor: run.isBossFloor,
+    totalMobs: run.totalMobs,
+    remainingMobs: mobs.length,
+    startedAt: run.startedAt,
+    expiresAt: run.expiresAt,
+    status: run.status,
+    highestCleared: player.activityStats?.highestTowerFloor ?? 0,
+  };
+}
+
+function buildDuelView(player: PlayerState): PvpDuelView | null {
+  if (!player.activeDuelId) return null;
+  const duel = duelsById.get(player.activeDuelId);
+  if (!duel) return null;
+  const oppId = duel.playerA === player.id ? duel.playerB : duel.playerA;
+  const opp = findSessionByPlayerId(oppId)?.player;
+  if (!opp) return null;
+  return {
+    duelId: duel.id,
+    opponentId: opp.id,
+    opponentName: opp.name,
+    opponentClassId: opp.classId,
+    opponentLevel: opp.level,
+    opponentHp: Math.round(opp.hp),
+    opponentMaxHp: Math.round(opp.maxHp),
+    startedAt: duel.startedAt,
+    countdownUntil: duel.countdownUntil,
+    expiresAt: duel.expiresAt,
+  };
+}
+
+function buildServerRankings(now = Date.now()): ServerRankingsView {
+  const byCharKey = new Map<string, PlayerState>();
+  for (const c of serverDb.listAllCharacters()) {
+    const key = c.characterId || c.id || c.name;
+    byCharKey.set(key, c);
+  }
+  for (const s of sessions.values()) {
+    if (!s.player) continue;
+    const key = s.player.characterId || s.player.id || s.player.name;
+    byCharKey.set(key, s.player);
+  }
+  const allChars = Array.from(byCharKey.values());
+
+  const toRankEntry = (
+    p: PlayerState,
+    idx: number,
+    score: number,
+    extraLabel: string,
+  ): RankingEntry => {
+    const g = p.guildId ? guilds.get(p.guildId) : undefined;
+    return {
+      rank: idx + 1,
+      characterId: p.characterId || p.id,
+      name: p.name,
+      classId: p.classId,
+      race: p.race,
+      level: p.level,
+      rebirthCount: p.rebirthCount ?? 0,
+      guildName: g?.name ?? p.guildName ?? null,
+      guildTag: g?.tag ?? null,
+      score,
+      extraLabel,
+    };
+  };
+
+  const byLevel = allChars
+    .slice()
+    .sort(
+      (a, b) =>
+        calculateCharacterCombatScore({
+          level: b.level,
+          rebirthCount: b.rebirthCount,
+          highestTowerFloor: b.activityStats?.highestTowerFloor,
+          pvpWins: b.activityStats?.pvpWins,
+          killsTotal: b.killsTotal,
+        }) -
+        calculateCharacterCombatScore({
+          level: a.level,
+          rebirthCount: a.rebirthCount,
+          highestTowerFloor: a.activityStats?.highestTowerFloor,
+          pvpWins: a.activityStats?.pvpWins,
+          killsTotal: a.killsTotal,
+        }),
+    )
+    .slice(0, 15)
+    .map((p, idx) =>
+      toRankEntry(
+        p,
+        idx,
+        calculateCharacterCombatScore({
+          level: p.level,
+          rebirthCount: p.rebirthCount,
+          highestTowerFloor: p.activityStats?.highestTowerFloor,
+          pvpWins: p.activityStats?.pvpWins,
+          killsTotal: p.killsTotal,
+        }),
+        `Lv.${p.level}${(p.rebirthCount ?? 0) > 0 ? ` · จุติ ★${p.rebirthCount}` : ''}`,
+      ),
+    );
+
+  const byTower = allChars
+    .slice()
+    .sort(
+      (a, b) =>
+        (b.activityStats?.highestTowerFloor ?? 0) - (a.activityStats?.highestTowerFloor ?? 0) ||
+        b.level - a.level,
+    )
+    .slice(0, 15)
+    .map((p, idx) =>
+      toRankEntry(
+        p,
+        idx,
+        p.activityStats?.highestTowerFloor ?? 0,
+        `ชั้นสูงสุด ${p.activityStats?.highestTowerFloor ?? 0}/30`,
+      ),
+    );
+
+  const byPvp = allChars
+    .slice()
+    .sort(
+      (a, b) =>
+        (b.activityStats?.pvpWins ?? 0) - (a.activityStats?.pvpWins ?? 0) ||
+        (b.activityStats?.honorPoints ?? 0) - (a.activityStats?.honorPoints ?? 0),
+    )
+    .slice(0, 15)
+    .map((p, idx) =>
+      toRankEntry(
+        p,
+        idx,
+        p.activityStats?.pvpWins ?? 0,
+        `ชนะ ${p.activityStats?.pvpWins ?? 0} · เกียรติยศ ${p.activityStats?.honorPoints ?? 0}`,
+      ),
+    );
+
+  const byGuild = Array.from(guilds.values())
+    .slice()
+    .sort(
+      (a, b) =>
+        Number(b.id === siegeRuntime.ownerGuildId) - Number(a.id === siegeRuntime.ownerGuildId) ||
+        (siegeRuntime.guildCapturesById[b.id] ?? 0) - (siegeRuntime.guildCapturesById[a.id] ?? 0) ||
+        b.level - a.level ||
+        b.treasuryGold - a.treasuryGold,
+    )
+    .slice(0, 15)
+    .map((g, idx) => ({
+      rank: idx + 1,
+      guildId: g.id,
+      guildName: g.name,
+      guildTag: g.tag,
+      level: g.level,
+      treasuryGold: g.treasuryGold,
+      memberCount: g.members.length,
+      siegeCaptures: siegeRuntime.guildCapturesById[g.id] ?? 0,
+      isCastleOwner: g.id === siegeRuntime.ownerGuildId,
+    }));
+
+  return { updatedAt: now, byLevel, byTower, byPvp, byGuild };
 }
 
 function spawnAllMonsters() {
@@ -309,6 +618,9 @@ function buildBossStatuses(now: number): BossStatusEntry[] {
         alive: mob.alive,
         respawnRemainingMs: mob.alive ? 0 : Math.max(0, mob.respawnAt - now),
         mvpDrops: mDef.mvpDrops,
+        currentHp: mob.alive ? Math.round(mob.hp) : 0,
+        maxHp: Math.round(mob.maxHp),
+        bossPhase: mob.bossPhase ?? 1,
       });
     }
   }
@@ -322,6 +634,7 @@ function buildBossStatuses(now: number): BossStatusEntry[] {
 }
 
 let cachedBossStatuses: BossStatusEntry[] = buildBossStatuses(Date.now());
+let cachedRankings: ServerRankingsView = buildServerRankings(Date.now());
 
 function sendTo(ws: WebSocket, msg: ServerMessage) {
   if (ws.readyState === WebSocket.OPEN) {
@@ -573,6 +886,10 @@ function toPublicPlayer(s: ClientSession): PublicPlayer {
     lastAttackVfx: s.lastAttackVfx,
     buffActive,
     buffProfile: buffActive ? (p.activeBuffProfile ?? null) : null,
+    c3Awakened: Boolean(p.c3UnlockedJobs?.includes(p.classId)),
+    c3DyeRow: p.c3UnlockedJobs?.includes(p.classId) ? (p.c3DyeByJob?.[p.classId] ?? 0) : 0,
+    casting: p.casting ?? null,
+    invulnUntil: p.invulnUntil ?? 0,
     activePet: p.activePet
       ? {
           petId: p.activePet.petId,
@@ -693,11 +1010,495 @@ function refreshPlayerVitals(player: PlayerState) {
     player.fashion,
     player.activePet,
     player.mountRank ?? 0,
+    player.skillLevels,
+    player.c3UnlockedJobs,
   );
   player.maxHp = derived.maxHp;
   player.maxMp = derived.maxMp;
   player.hp = Math.min(player.hp, player.maxHp);
   player.mp = Math.min(player.mp, player.maxMp);
+}
+
+function cleanupTowerRunForPlayer(playerId: string) {
+  towerRunsByPlayerId.delete(playerId);
+  const towerMobs = monstersByMap.trial_tower ?? [];
+  for (let i = towerMobs.length - 1; i >= 0; i -= 1) {
+    if (towerMobs[i].towerOwnerId === playerId) {
+      mobDamageMap.delete(towerMobs[i].uid);
+      towerMobs.splice(i, 1);
+    }
+  }
+}
+
+function startTowerRunForPlayer(ws: WebSocket, player: PlayerState, floor: number, now: number) {
+  const floorDef = getTowerFloorDef(floor);
+  if (!floorDef) {
+    sendTo(ws, { type: 'notice', text: 'ไม่พบข้อมูลชั้นหอคอยที่เลือก', tone: 'warning' });
+    return;
+  }
+  const act = getPlayerActivity(player, now);
+  if (floor > act.highestTowerFloor + 1) {
+    sendTo(ws, {
+      type: 'notice',
+      text: `ต้องผ่านชั้นที่ ${act.highestTowerFloor + 1} ก่อนจึงจะท้าทายชั้นที่ ${floor} ได้`,
+      tone: 'warning',
+    });
+    return;
+  }
+  cleanupTowerRunForPlayer(player.id);
+  const towerMap = MAPS.trial_tower;
+  player.mapId = 'trial_tower';
+  activateServerMapCollision('trial_tower');
+  const spawnPos = resolveMapPosition('trial_tower', towerMap.spawnX, towerMap.spawnY, 18);
+  player.x = spawnPos.x;
+  player.y = spawnPos.y;
+  player.isMoving = false;
+  refreshPlayerVitals(player);
+  player.hp = player.maxHp;
+  player.mp = player.maxMp;
+
+  const towerMobs = monstersByMap.trial_tower ?? (monstersByMap.trial_tower = []);
+  const count = floorDef.monsterIds.length;
+  floorDef.monsterIds.forEach((mId, idx) => {
+    const mDef = MONSTERS[mId];
+    if (!mDef) return;
+    const angle = (Math.PI * 2 * idx) / Math.max(1, count);
+    const radius = count === 1 ? 0 : idx === 0 && floorDef.isBossFloor ? 0 : 120;
+    const rawX = 700 + Math.cos(angle) * radius;
+    const rawY = 390 + Math.sin(angle) * radius * 0.7;
+    const pos = resolveMapPosition('trial_tower', rawX, rawY, mDef.radius);
+    const scaledMaxHp = Math.max(80, Math.round(mDef.maxHp * floorDef.hpScale));
+    towerMobs.push({
+      uid: nextUid('twr'),
+      monsterId: mDef.id,
+      mapId: 'trial_tower',
+      x: pos.x,
+      y: pos.y,
+      homeX: pos.x,
+      homeY: pos.y,
+      vx: 0,
+      vy: 0,
+      hp: scaledMaxHp,
+      maxHp: scaledMaxHp,
+      alive: true,
+      respawnAt: now + 999_999_999,
+      targetPlayerId: player.id,
+      aiState: 'idle',
+      windupUntil: 0,
+      windupX: pos.x,
+      windupY: pos.y,
+      windupKind: 'melee',
+      lastHitAt: 0,
+      koAt: 0,
+      towerOwnerId: player.id,
+      towerFloor: floorDef.floor,
+    });
+  });
+
+  towerRunsByPlayerId.set(player.id, {
+    ownerPlayerId: player.id,
+    floor: floorDef.floor,
+    title: floorDef.title,
+    isBossFloor: floorDef.isBossFloor,
+    totalMobs: count,
+    startedAt: now,
+    expiresAt: now + floorDef.timeLimitSec * 1000,
+    status: 'fighting',
+  });
+
+  sendTo(ws, {
+    type: 'notice',
+    text: `เข้าสู่หอคอยอสุรา ${floorDef.title} (เวลา ${floorDef.timeLimitSec} วิ)`,
+    tone: 'success',
+  });
+}
+
+function checkTowerWaveClear(ownerPlayerId: string, now: number) {
+  const run = towerRunsByPlayerId.get(ownerPlayerId);
+  if (!run || run.status !== 'fighting') return;
+  const remaining = (monstersByMap.trial_tower ?? []).some((m) => m.towerOwnerId === ownerPlayerId && m.alive);
+  if (remaining) return;
+
+  run.status = 'cleared';
+  const ownerSess = findSessionByPlayerId(ownerPlayerId);
+  const player = ownerSess?.player;
+  if (!player) return;
+  const floorDef = getTowerFloorDef(run.floor);
+  if (!floorDef) return;
+
+  const act = getPlayerActivity(player, now);
+  act.dailyTowerClears += 1;
+  act.highestTowerFloor = Math.max(act.highestTowerFloor, floorDef.floor);
+  player.gold += floorDef.rewardGold;
+  player.cashGems = (player.cashGems ?? 0) + floorDef.rewardCashGems;
+  applyExpAndLevelUp(player, floorDef.rewardExp);
+
+  let milestoneNote = '';
+  if (floorDef.milestoneItemId && getItemDef(floorDef.milestoneItemId)) {
+    const qty = floorDef.milestoneItemQty ?? 1;
+    const added = addItemToInventory(player, floorDef.milestoneItemId, qty, 0);
+    const itemName = getItemDef(floorDef.milestoneItemId)?.name ?? floorDef.milestoneItemId;
+    if (!added) {
+      deliverMailToCharacter(player.characterId || player.id, player.name, {
+        fromName: 'ผู้พิทักษ์หอคอยอสุรา',
+        subject: `รางวัลพิชิตหอคอยชั้นที่ ${floorDef.floor}`,
+        body: `ขอแสดงความยินดีกับการพิชิต ${floorDef.title}! กระเป๋าเต็มระบบจึงส่งของรางวัลมาที่จดหมาย`,
+        attachments: {
+          items: [{ uid: nextUid('mailinv'), itemId: floorDef.milestoneItemId, quantity: qty, plusLevel: 0 }],
+        },
+        kind: 'tower',
+      });
+      milestoneNote = ` · ${itemName} ×${qty} (ส่งเข้าจดหมาย)`;
+    } else {
+      milestoneNote = ` · ${itemName} ×${qty}`;
+    }
+  }
+  persistPlayer(player, false);
+  addFloatingText('trial_tower', {
+    x: player.x,
+    y: player.y - 46,
+    text: `พิชิตชั้นที่ ${floorDef.floor}!`,
+    tone: 'gold',
+  });
+  sendTo(ownerSess.ws, {
+    type: 'notice',
+    text: `พิชิตหอคอยชั้นที่ ${floorDef.floor} สำเร็จ! +${floorDef.rewardGold.toLocaleString()} G · +${floorDef.rewardExp} EXP · +${floorDef.rewardCashGems} โซล${milestoneNote}`,
+    tone: 'success',
+  });
+}
+
+function endDuelWithWinner(duel: ServerDuelSession, winner: PlayerState, loser: PlayerState, reason: string, now: number) {
+  duelsById.delete(duel.id);
+  winner.activeDuelId = null;
+  loser.activeDuelId = null;
+
+  const wAct = getPlayerActivity(winner, now);
+  const lAct = getPlayerActivity(loser, now);
+  wAct.pvpWins += 1;
+  wAct.dailyPvpWins += 1;
+  wAct.honorPoints += 25;
+  lAct.pvpLosses += 1;
+  lAct.honorPoints += 5;
+  winner.gold += 350;
+
+  refreshPlayerVitals(winner);
+  refreshPlayerVitals(loser);
+  winner.hp = winner.maxHp;
+  winner.mp = winner.maxMp;
+  loser.hp = loser.maxHp;
+  loser.mp = loser.maxMp;
+  persistPlayer(winner, false);
+  persistPlayer(loser, false);
+
+  const wSess = findSessionByPlayerId(winner.id);
+  const lSess = findSessionByPlayerId(loser.id);
+  if (wSess) {
+    sendTo(wSess.ws, {
+      type: 'notice',
+      text: `ชนะการประลองกับ ${loser.name}! (+350 G · +25 เกียรติยศ)`,
+      tone: 'success',
+    });
+  }
+  if (lSess) {
+    sendTo(lSess.ws, {
+      type: 'notice',
+      text: `${winner.name} ชนะการประลอง (${reason}) — ฟื้นพลังเต็มให้ทั้งคู่แล้ว`,
+      tone: 'info',
+    });
+  }
+  broadcastChat(
+    {
+      id: nextUid('chat'),
+      channel: 'map',
+      sender: 'ลานประลอง',
+      text: `[PvP] ${winner.name} เอาชนะ ${loser.name} ในการประลอง 1v1!`,
+      timestamp: now,
+    },
+    duel.mapId,
+  );
+}
+
+function recordDamageAndCheckBossPhase(
+  mob: MonsterEntity,
+  mDef: (typeof MONSTERS)[string],
+  attacker: PlayerState,
+  rawDamage: number,
+  now: number,
+): number {
+  let damage = Math.max(1, Math.round(rawDamage));
+  if (hasCastleSiegeBuff(attacker)) {
+    damage = Math.max(1, Math.round(damage * (1 + SIEGE_CASTLE_BONUS.atkPct / 100)));
+  }
+
+  // Track contribution for MVP ranking
+  let dMap = mobDamageMap.get(mob.uid);
+  if (!dMap) {
+    dMap = {};
+    mobDamageMap.set(mob.uid, dMap);
+  }
+  const prev = dMap[attacker.id];
+  dMap[attacker.id] = {
+    playerName: attacker.name,
+    damage: (prev?.damage ?? 0) + damage,
+  };
+  mob.mvpTop = Object.values(dMap)
+    .sort((a, b) => b.damage - a.damage)
+    .slice(0, 3);
+
+  // Boss Shield Absorption
+  if (mob.bossShieldHp && mob.bossShieldHp > 0) {
+    const absorbed = Math.min(mob.bossShieldHp, damage);
+    mob.bossShieldHp -= absorbed;
+    damage -= absorbed;
+    if (mob.bossShieldHp <= 0) {
+      mob.bossShieldHp = 0;
+      addFloatingText(mob.mapId, { x: mob.x, y: mob.y - 46, text: 'เกราะอสุราแตก!', tone: 'gold' });
+    }
+  }
+
+  if (damage > 0) {
+    mob.hp = Math.max(0, mob.hp - damage);
+  }
+  mob.lastHitAt = now;
+  mob.targetPlayerId = attacker.id;
+
+  // Multi-Phase World Boss Mechanics
+  if (mDef.isBoss && !mob.towerOwnerId && mob.hp > 0) {
+    const hpRatio = mob.hp / Math.max(1, mob.maxHp);
+    const curPhase = mob.bossPhase ?? 1;
+    if (curPhase < 2 && hpRatio <= 0.65) {
+      mob.bossPhase = 2;
+      mob.bossShieldHp = Math.round(mob.maxHp * 0.14);
+      addEffect(mob.mapId, {
+        kind: 'holy_nova',
+        asuraEffectName: 'asura_warlord_aura',
+        x: mob.x,
+        y: mob.y,
+        radius: 170,
+        color: '#f59e0b',
+      });
+      addFloatingText(mob.mapId, { x: mob.x, y: mob.y - 52, text: 'ระยะที่ 2: เกราะอสุรา!', tone: 'gold' });
+      broadcastChat(
+        {
+          id: nextUid('chat'),
+          channel: 'map',
+          sender: 'BOSS PHASE',
+          text: `${mDef.name} เข้าสู่ระยะที่ 2! สร้างเกราะอสุราและเรียกสมุนผู้พิทักษ์!`,
+          timestamp: now,
+        },
+        mob.mapId,
+      );
+      const minionId = mDef.level >= 55 ? 'skeleton_warrior' : 'goblin_raider';
+      const minionDef = MONSTERS[minionId];
+      if (minionDef) {
+        for (let i = 0; i < 2; i += 1) {
+          const ang = i === 0 ? 0.8 : -2.3;
+          const pos = resolveMapPosition(mob.mapId, mob.x + Math.cos(ang) * 90, mob.y + Math.sin(ang) * 70, minionDef.radius);
+          const mUid = nextUid('min');
+          temporaryMobUids.add(mUid);
+          monstersByMap[mob.mapId].push({
+            uid: mUid,
+            monsterId: minionDef.id,
+            mapId: mob.mapId,
+            x: pos.x,
+            y: pos.y,
+            homeX: pos.x,
+            homeY: pos.y,
+            vx: 0,
+            vy: 0,
+            hp: minionDef.maxHp,
+            maxHp: minionDef.maxHp,
+            alive: true,
+            respawnAt: now + 999_999_999,
+            targetPlayerId: attacker.id,
+            aiState: 'chase',
+            windupUntil: 0,
+            windupX: pos.x,
+            windupY: pos.y,
+            windupKind: 'melee',
+            lastHitAt: now,
+            koAt: 0,
+          });
+        }
+      }
+    } else if (curPhase < 3 && hpRatio <= 0.3) {
+      mob.bossPhase = 3;
+      mob.bossEnragedUntil = now + 30000;
+      mob.aiState = 'windup';
+      mob.windupKind = 'aoe';
+      mob.windupX = mob.x;
+      mob.windupY = mob.y;
+      mob.windupUntil = now + 950;
+      addEffect(mob.mapId, {
+        kind: 'firestorm',
+        asuraEffectName: 'asura_earth_scream',
+        x: mob.x,
+        y: mob.y,
+        radius: 210,
+        color: '#ef4444',
+      });
+      addFloatingText(mob.mapId, { x: mob.x, y: mob.y - 52, text: 'ระยะที่ 3: คลั่งอสุรา!', tone: 'crit' });
+      broadcastChat(
+        {
+          id: nextUid('chat'),
+          channel: 'map',
+          sender: 'BOSS ENRAGE',
+          text: `${mDef.name} เข้าสู่ระยะที่ 3 (คลั่งเต็มพิกัด)! ระวังวงเวททำลายล้าง!`,
+          timestamp: now,
+        },
+        mob.mapId,
+      );
+    }
+  }
+  return damage;
+}
+
+function applyPvpAndSiegeHit(
+  attacker: PlayerState,
+  rawPower: number,
+  radius: number,
+  castX: number,
+  castY: number,
+  isMagic: boolean,
+  now: number,
+) {
+  // 1. Guild Castle Siege Crystal Damage
+  if (attacker.mapId === 'guild_siege') {
+    const distCrystal = Math.hypot(siegeRuntime.crystalX - castX, siegeRuntime.crystalY - castY);
+    if (distCrystal <= radius + 68) {
+      if (!attacker.guildId || !guilds.has(attacker.guildId)) {
+        addFloatingText('guild_siege', { x: siegeRuntime.crystalX, y: siegeRuntime.crystalY - 45, text: 'ต้องมีกิลด์!', tone: 'miss' });
+      } else if (attacker.guildId === siegeRuntime.ownerGuildId) {
+        addFloatingText('guild_siege', { x: siegeRuntime.crystalX, y: siegeRuntime.crystalY - 45, text: 'กิลด์คุณครองปราสาทอยู่!', tone: 'info' as 'magic' });
+      } else if (now < siegeRuntime.shieldUntil) {
+        const rem = Math.ceil((siegeRuntime.shieldUntil - now) / 1000);
+        addFloatingText('guild_siege', { x: siegeRuntime.crystalX, y: siegeRuntime.crystalY - 45, text: `โล่ป้องกัน (${rem}s)`, tone: 'magic' });
+      } else {
+        const g = guilds.get(attacker.guildId)!;
+        const crystalDmg = Math.max(15, Math.round(rawPower * (hasCastleSiegeBuff(attacker) ? 1.15 : 1)));
+        siegeRuntime.crystalHp = Math.max(0, siegeRuntime.crystalHp - crystalDmg);
+        const existingG = siegeRuntime.damageByGuild.get(g.id);
+        siegeRuntime.damageByGuild.set(g.id, {
+          guildId: g.id,
+          guildName: g.name,
+          guildTag: g.tag,
+          damage: (existingG?.damage ?? 0) + crystalDmg,
+        });
+        addEffect('guild_siege', {
+          kind: 'slash',
+          asuraEffectName: 'asura_impact',
+          x: siegeRuntime.crystalX,
+          y: siegeRuntime.crystalY,
+          radius: 56,
+          color: '#fbbf24',
+        });
+        addFloatingText('guild_siege', {
+          x: siegeRuntime.crystalX + (Math.random() - 0.5) * 20,
+          y: siegeRuntime.crystalY - 40,
+          text: `ศิลาปราสาท -${crystalDmg}`,
+          tone: 'crit',
+        });
+        if (siegeRuntime.crystalHp <= 0) {
+          const topEntry = Array.from(siegeRuntime.damageByGuild.values()).sort((a, b) => b.damage - a.damage)[0];
+          const winGuild = (topEntry ? guilds.get(topEntry.guildId) : undefined) ?? g;
+          siegeRuntime.ownerGuildId = winGuild.id;
+          siegeRuntime.ownerGuildName = winGuild.name;
+          siegeRuntime.ownerGuildTag = winGuild.tag;
+          siegeRuntime.capturedAt = now;
+          siegeRuntime.totalCaptures += 1;
+          siegeRuntime.guildCapturesById[winGuild.id] = (siegeRuntime.guildCapturesById[winGuild.id] ?? 0) + 1;
+          siegeRuntime.crystalHp = SIEGE_CRYSTAL_MAX_HP;
+          siegeRuntime.shieldUntil = now + SIEGE_SHIELD_DURATION_MS;
+          siegeRuntime.damageByGuild.clear();
+          winGuild.treasuryGold += 2500;
+          winGuild.level = Math.min(10, 1 + Math.floor(winGuild.treasuryGold / 10000));
+          serverDb.saveGuild(winGuild, false);
+          serverDb.saveSiegeState(
+            {
+              ownerGuildId: siegeRuntime.ownerGuildId,
+              ownerGuildName: siegeRuntime.ownerGuildName,
+              ownerGuildTag: siegeRuntime.ownerGuildTag,
+              capturedAt: siegeRuntime.capturedAt,
+              totalCaptures: siegeRuntime.totalCaptures,
+              guildCapturesById: siegeRuntime.guildCapturesById,
+              lastTributeClaimByGuild: siegeRuntime.lastTributeClaimByGuild,
+            },
+            true,
+          );
+          deliverMailToCharacter(attacker.characterId || attacker.id, attacker.name, {
+            fromName: 'กองบัญชาการศึกชิงปราสาท',
+            subject: `ยึดครองปราสาทในนาม [${winGuild.tag}] ${winGuild.name}!`,
+            body: `กิลด์ของคุณทำลายศิลาปราสาทสำเร็จ รับโบนัสคลังกิลด์ +2,500 G และบัฟปราสาท!`,
+            attachments: { gold: 1200, cashGems: 20 },
+            kind: 'siege',
+          });
+          broadcastChat({
+            id: nextUid('chat'),
+            channel: 'world',
+            sender: 'GUILD SIEGE',
+            text: `[ศึกชิงปราสาท] กิลด์ [${winGuild.tag}] ${winGuild.name} ทำลายผลึกศิลาและยึดครอง ${SIEGE_CASTLE_NAME} สำเร็จ!`,
+            timestamp: now,
+          });
+        }
+      }
+    }
+  }
+
+  // 2. PvP Duel or Rival Guild Combat in guild_siege
+  const mapPeers = getPlayersOnMap(attacker.mapId);
+  for (const peerSess of mapPeers) {
+    const target = peerSess.player;
+    if (!target || target.id === attacker.id || target.hp <= 0) continue;
+    if (target.invulnUntil && target.invulnUntil > now) continue;
+
+    const activeDuel =
+      attacker.activeDuelId && target.activeDuelId && attacker.activeDuelId === target.activeDuelId
+        ? duelsById.get(attacker.activeDuelId)
+        : undefined;
+    const isDuelValid = Boolean(activeDuel && now >= activeDuel.countdownUntil);
+    const isSiegeEnemy =
+      attacker.mapId === 'guild_siege' &&
+      Boolean(attacker.guildId && target.guildId && attacker.guildId !== target.guildId);
+
+    if (!isDuelValid && !isSiegeEnemy) continue;
+    if (Math.hypot(target.x - castX, target.y - castY) > radius + 24) continue;
+
+    const tDerived = calculateDerivedStats(
+      target.baseStats,
+      target.level,
+      target.equipped,
+      target.classId,
+      target.buffUntil > now ? (target.activeBuffProfile ?? true) : false,
+      target.collectedSpirits,
+      target.race,
+      target.fashion,
+      target.activePet,
+      target.mountRank ?? 0,
+      target.skillLevels,
+      target.c3UnlockedJobs,
+    );
+    const pvpRaw = Math.max(8, Math.round((rawPower - (isMagic ? tDerived.mdef : tDerived.def) * 0.45) * 0.35));
+    const dmg = Math.max(5, pvpRaw);
+    target.lastHurtAt = now;
+
+    if (isDuelValid && activeDuel && target.hp - dmg <= 1) {
+      target.hp = 1;
+      endDuelWithWinner(activeDuel, attacker, target, 'น็อกเอาต์', now);
+      return;
+    }
+    target.hp = Math.max(0, target.hp - dmg);
+    addFloatingText(attacker.mapId, {
+      x: target.x + (Math.random() - 0.5) * 14,
+      y: target.y - 34,
+      text: `PvP -${dmg}`,
+      tone: 'player_hurt',
+    });
+    if (target.hp <= 0 && isSiegeEnemy) {
+      const aAct = getPlayerActivity(attacker, now);
+      aAct.honorPoints += 10;
+      addFloatingText(attacker.mapId, { x: attacker.x, y: attacker.y - 42, text: '+10 เกียรติยศ', tone: 'gold' });
+    }
+  }
 }
 
 function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number) {
@@ -708,8 +1509,29 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
   mob.respawnAt = now + mDef.respawnMs;
   mob.targetPlayerId = null;
   mob.aiState = 'idle';
+  mob.statusEffects = [];
 
+  const killerAct = getPlayerActivity(killer, now);
   killer.killsTotal += 1;
+  killerAct.dailyKills += 1;
+
+  if (mob.towerOwnerId) {
+    mobDamageMap.delete(mob.uid);
+    checkTowerWaveClear(mob.towerOwnerId, now);
+    return;
+  }
+
+  if (temporaryMobUids.has(mob.uid)) {
+    temporaryMobUids.delete(mob.uid);
+    mobDamageMap.delete(mob.uid);
+    return;
+  }
+
+  if (mDef.isBoss) {
+    killerAct.dailyBossKills += 1;
+    killerAct.totalBossKills += 1;
+  }
+
   const goldDrop = mDef.goldMin + Math.floor(Math.random() * (mDef.goldMax - mDef.goldMin + 1));
 
   // Find nearby party members on the same map for shared EXP and quest kill sync
@@ -755,8 +1577,11 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     killer.fashion,
     killer.activePet,
     killer.mountRank ?? 0,
+    killer.skillLevels,
+    killer.c3UnlockedJobs,
   );
-  const baseExpGain = Math.max(1, Math.round(mDef.expReward * (1 + (killerDerived.expRatePct ?? 0) / 100)));
+  const siegeExpBonus = hasCastleSiegeBuff(killer) ? SIEGE_CASTLE_BONUS.expPct : 0;
+  const baseExpGain = Math.max(1, Math.round(mDef.expReward * (1 + ((killerDerived.expRatePct ?? 0) + siegeExpBonus) / 100)));
   const partyMult = partyReceivers.length > 1 ? 1 + Math.min(0.8, (partyReceivers.length - 1) * 0.25) : 1;
   const perMemberExp =
     partyReceivers.length > 1
@@ -882,18 +1707,66 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     );
   }
 
-  // Broadcast MVP Boss Kill
+  // Broadcast MVP Boss Kill & Distribute MVP Mailbox Chests by Contribution
   if (mDef.isBoss) {
+    const contribMap = mobDamageMap.get(mob.uid) ?? {};
+    mobDamageMap.delete(mob.uid);
+    mob.bossPhase = 1;
+    mob.bossShieldHp = 0;
+    mob.bossEnragedUntil = 0;
+    mob.mvpTop = undefined;
+
+    const ranked = Object.entries(contribMap)
+      .sort((a, b) => b[1].damage - a[1].damage)
+      .slice(0, 3);
+    const mvpPlayerId = ranked[0]?.[0] ?? killer.id;
+    const mvpSess = findSessionByPlayerId(mvpPlayerId);
+    const mvpWinner = mvpSess?.player ?? killer;
+
+    const isWorldBoss = mDef.rank === 'บอส';
+    for (let i = 0; i < ranked.length; i += 1) {
+      const [pid, info] = ranked[i];
+      const pSess = findSessionByPlayerId(pid);
+      const targetP = pSess?.player;
+      if (!targetP) continue;
+      const isFirst = i === 0;
+      const bonusGold = isFirst ? (isWorldBoss ? 3500 : 1400) : isWorldBoss ? 1200 : 500;
+      const bonusGems = isFirst ? (isWorldBoss ? 35 : 15) : isWorldBoss ? 12 : 6;
+      const chestItemId = isFirst ? (mDef.level >= 50 ? 'wiki_10992' : 'wiki_2362') : 'stone_upgrade';
+      const items = getItemDef(chestItemId)
+        ? [{ uid: nextUid('mvp'), itemId: chestItemId, quantity: isFirst ? 2 : 1, plusLevel: 0 }]
+        : [];
+      deliverMailToCharacter(targetP.characterId || targetP.id, targetP.name, {
+        fromName: 'สมาคมนักล่าอสุรา (MVP)',
+        subject: isFirst
+          ? `รางวัล MVP อันดับ 1 · ปราบ ${mDef.name}`
+          : `รางวัลร่วมปราบบอสอันดับ ${i + 1} · ${mDef.name}`,
+        body: `คุณสร้างความเสียหายรวม ${info.damage.toLocaleString()} หน่วย ต่อ ${mDef.name} (Lv.${mDef.level}) ณ ${MAPS[mob.mapId].name}`,
+        attachments: { gold: bonusGold, cashGems: bonusGems, items },
+        kind: 'mvp',
+      });
+      if (pSess) {
+        sendTo(pSess.ws, {
+          type: 'notice',
+          text: isFirst
+            ? `คุณคว้าตำแหน่ง MVP อันดับ 1 เหนือ ${mDef.name}! รางวัลถูกส่งเข้าตู้จดหมายแล้ว`
+            : `คุณติดอันดับ ${i + 1} ปราบ ${mDef.name}! รางวัลผู้ร่วมล่าถูกส่งเข้าจดหมายแล้ว`,
+          tone: 'success',
+        });
+      }
+    }
+
     broadcastChat({
       id: nextUid('chat'),
       channel: 'world',
       sender: 'MVP ประกาศ',
-      text:
-        mDef.rank === 'บอส'
-          ? `[WORLD BOSS MVP] ${killer.name} ปราบมหาบอส ${mDef.name} (Lv.${mDef.level}) ณ ${MAPS[mob.mapId].name} สำเร็จ!`
-          : `[MINIBOSS] ${killer.name} กำจัด ${mDef.name} ณ ${MAPS[mob.mapId].name}!`,
+      text: isWorldBoss
+        ? `[WORLD BOSS MVP] ${mvpWinner.name} คว้า MVP ปราบมหาบอส ${mDef.name} (Lv.${mDef.level}) ณ ${MAPS[mob.mapId].name} สำเร็จ!`
+        : `[MINIBOSS] ${mvpWinner.name} กำจัด ${mDef.name} ณ ${MAPS[mob.mapId].name}!`,
       timestamp: now,
     });
+  } else {
+    mobDamageMap.delete(mob.uid);
   }
 
   // Spawn gold loot on ground
@@ -1199,6 +2072,23 @@ function hydrateSavedPlayer(
   if (Array.isArray(saved.hotbarBindings) && saved.hotbarBindings.length === 8) {
     base.hotbarBindings = saved.hotbarBindings.slice(0, 8);
   }
+  if (Array.isArray(saved.hotbarBindingsPage2) && saved.hotbarBindingsPage2.length === 8) {
+    base.hotbarBindingsPage2 = saved.hotbarBindingsPage2.slice(0, 8);
+  } else {
+    base.hotbarBindingsPage2 = createDefaultHotbarPage2(base.classId);
+  }
+  if (Array.isArray(saved.c3UnlockedJobs)) {
+    base.c3UnlockedJobs = [...new Set(saved.c3UnlockedJobs.filter((j) => Boolean(C3_JOB_CONFIGS[j])))];
+  }
+  if (saved.c3DyeByJob && typeof saved.c3DyeByJob === 'object') {
+    base.c3DyeByJob = {};
+    for (const [jid, row] of Object.entries(saved.c3DyeByJob)) {
+      const cfg = C3_JOB_CONFIGS[jid as keyof typeof C3_JOB_CONFIGS];
+      if (cfg && typeof row === 'number' && cfg.dyeOptions.some((o) => o.row === row)) {
+        base.c3DyeByJob[jid as keyof typeof C3_JOB_CONFIGS] = Math.floor(row);
+      }
+    }
+  }
   if (typeof saved.title === 'string') base.title = saved.title.slice(0, 40);
   if (Array.isArray(saved.unlockedTitles)) {
     base.unlockedTitles = [...new Set(saved.unlockedTitles.filter((t) => typeof t === 'string'))].slice(0, 40);
@@ -1214,6 +2104,13 @@ function hydrateSavedPlayer(
   if (trustServerGm && saved.isGm) base.isGm = true;
   if (trustServerGm && typeof saved.mutedUntil === 'number' && saved.mutedUntil > Date.now()) {
     base.mutedUntil = Math.floor(saved.mutedUntil);
+  }
+  base.activityStats = ensureFreshDailyActivityStats(saved.activityStats);
+  base.activeDuelId = null;
+  if (base.mapId === 'trial_tower' || base.mapId === 'guild_siege') {
+    base.mapId = 'town';
+    base.x = MAPS.town.spawnX;
+    base.y = MAPS.town.spawnY;
   }
   refreshPlayerVitals(base);
   base.hp = typeof saved.hp === 'number' && saved.hp > 0 ? Math.min(base.maxHp, saved.hp) : base.maxHp;
@@ -1250,6 +2147,8 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     player.accountKey = accountKey;
     player.characterId = msg.characterId || hydrated?.characterId || nextUid('chr');
     player.partyId = null;
+    player.activeDuelId = null;
+    player.activityStats = ensureFreshDailyActivityStats(player.activityStats, now);
 
     if (!hydrated && msg.trialLv45) {
       player.level = 45;
@@ -1260,6 +2159,22 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       player.cashGems = 800;
       addItemToInventory(player, 'stone_upgrade', 27, 0);
       addItemToInventory(player, 'amber_insurance', 15, 0);
+      refreshPlayerVitals(player);
+      player.hp = player.maxHp;
+      player.mp = player.maxMp;
+    }
+
+    if (!hydrated && msg.starterStatAlloc) {
+      const statKeys: Array<'str' | 'agi' | 'vit' | 'int' | 'dex' | 'luk'> = ['str', 'agi', 'vit', 'int', 'dex', 'luk'];
+      let remaining = Math.min(3, Math.max(0, player.statPoints));
+      for (const k of statKeys) {
+        const raw = Math.floor(Number(msg.starterStatAlloc[k] ?? 0));
+        if (!Number.isFinite(raw) || raw <= 0 || remaining <= 0) continue;
+        const applyAmt = Math.min(remaining, raw);
+        player.baseStats[k] = (player.baseStats[k] ?? 0) + applyAmt;
+        player.statPoints -= applyAmt;
+        remaining -= applyAmt;
+      }
       refreshPlayerVitals(player);
       player.hp = player.maxHp;
       player.mp = player.maxMp;
@@ -1280,6 +2195,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
     persistPlayer(player, true);
     cachedBossStatuses = buildBossStatuses(now);
+    cachedRankings = buildServerRankings(now);
 
     const mapPlayers = getPlayersOnMap(player.mapId).map(toPublicPlayer);
     sendTo(ws, {
@@ -1289,7 +2205,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         serverTime: now,
         self: player,
         players: mapPlayers,
-        monsters: monstersByMap[player.mapId],
+        monsters: (monstersByMap[player.mapId] ?? []).filter((m) => isMobVisibleToPlayer(m, player)),
         loot: lootByMap[player.mapId],
         gatheringNodes: gatheringNodesByMap[player.mapId] ?? [],
         onlineCount: Array.from(sessions.values()).filter((s) => s.player).length,
@@ -1299,6 +2215,12 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         storage: getStorageViewForSession(session),
         trade: buildTradeView(player.id),
         gmPlayers: player.isGm ? buildGmPlayersOverview() : undefined,
+        towerRun: buildTowerRunView(player),
+        duel: buildDuelView(player),
+        siege: buildSiegeView(),
+        marketListings: serverDb.getMarketListings(),
+        mailbox: getMailboxForPlayer(player),
+        rankings: cachedRankings,
       },
     });
     broadcastChat({
@@ -1315,6 +2237,16 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
   if (!player) return;
 
   if (msg.type === 'respawn') {
+    cleanupTowerRunForPlayer(player.id);
+    if (player.activeDuelId) {
+      const duel = duelsById.get(player.activeDuelId);
+      if (duel) {
+        const oppId = duel.playerA === player.id ? duel.playerB : duel.playerA;
+        const opp = findSessionByPlayerId(oppId)?.player;
+        if (opp) endDuelWithWinner(duel, opp, player, 'ล้มลงในสนาม', now);
+      }
+      player.activeDuelId = null;
+    }
     const respawnId = player.respawnMapId && MAPS[player.respawnMapId] ? player.respawnMapId : 'town';
     const respawnMap = MAPS[respawnId] ?? MAPS.town;
     player.mapId = respawnMap.id;
@@ -1356,6 +2288,9 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
 
     case 'attack': {
+      if (player.casting) {
+        player.casting = null;
+      }
       const cls = CLASSES[player.classId];
       const derived = calculateDerivedStats(
         player.baseStats,
@@ -1368,6 +2303,8 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         player.fashion,
         player.activePet,
         player.mountRank ?? 0,
+        player.skillLevels,
+        player.c3UnlockedJobs,
       );
       if (now - player.lastAttackAt < derived.attackCooldownMs) return;
       player.lastAttackAt = now;
@@ -1388,7 +2325,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         wepKind === 'orb';
       session.lastAttackVfx = atkVfx;
 
-      const mobs = monstersByMap[player.mapId];
+      const mobs = (monstersByMap[player.mapId] ?? []).filter((m) => isMobVisibleToPlayer(m, player));
       let target: MonsterEntity | undefined;
       if (msg.targetMonsterUid) {
         target = mobs.find((m) => m.uid === msg.targetMonsterUid && m.alive);
@@ -1420,6 +2357,15 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
           targetY: player.y + msg.dirY * (isRangedVisual ? 150 : 80) - (isRangedVisual ? 12 : 0),
           color: atkColor,
         });
+        applyPvpAndSiegeHit(
+          player,
+          cls.isMagicBasic ? derived.matk : derived.atk,
+          cls.attackRange + 42,
+          player.x + msg.dirX * 55,
+          player.y + msg.dirY * 55,
+          cls.isMagicBasic,
+          now,
+        );
         return;
       }
 
@@ -1455,30 +2401,36 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         });
       }
 
+      const wasStealthed = player.buffUntil > now && player.activeBuffProfile === 'stealth';
       const res = calculateDamage({
         atkPower: cls.isMagicBasic ? derived.matk : derived.atk,
         targetDef: mDef.def,
         attackerHit: derived.hit,
         targetFlee: mDef.flee,
-        critChance: derived.critChance,
+        critChance: wasStealthed ? 1 : derived.critChance,
         critMultiplier: derived.critMultiplier,
-        skillMultiplier: 1,
+        skillMultiplier: wasStealthed ? 1.35 : 1,
         isMagic: cls.isMagicBasic,
         attackerElement: player.activeElement ?? 'ปกติ',
         targetElement: mDef.element,
       });
 
+      if (wasStealthed) {
+        player.buffUntil = 0;
+        player.activeBuffProfile = null;
+        refreshPlayerVitals(player);
+      }
+
       if (res.isMiss) {
         addFloatingText(player.mapId, { x: target.x, y: target.y - 26, text: 'MISS', tone: 'miss' });
       } else {
-        target.hp = Math.max(0, target.hp - res.damage);
-        target.lastHitAt = now;
-        target.targetPlayerId = player.id;
+        const dealt = recordDamageAndCheckBossPhase(target, mDef, player, res.damage, now);
         const weakTag = res.elementRelation === 'weak' ? ' แพ้ธาตุ!' : '';
+        const ambushTag = wasStealthed ? ' ลอบสังหาร!' : '';
         addFloatingText(player.mapId, {
           x: target.x + (Math.random() - 0.5) * 14,
           y: target.y - 28,
-          text: `${res.damage}${res.isCrit ? '!' : ''}${weakTag}`,
+          text: `${dealt}${res.isCrit ? '!' : ''}${weakTag}${ambushTag}`,
           tone: res.isCrit ? 'crit' : cls.isMagicBasic ? 'magic' : 'normal',
         });
         if (target.hp <= 0) {
@@ -1489,31 +2441,32 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
 
     case 'skill': {
-      const cls = CLASSES[player.classId];
-      const baseSkill = cls.skills.find((s) => s.id === msg.skillId);
+      const baseSkill = findJobSkillById(player.classId, msg.skillId);
       if (!baseSkill) return;
 
-      const skillLv = player.skillLevels?.[baseSkill.id] ?? 1;
-      const eff = getSkillEffectiveStats(baseSkill, skillLv);
-      const skill = {
-        ...baseSkill,
-        multiplier: eff.multiplier,
-        mpCost: eff.mpCost,
-        cooldownMs: eff.cooldownMs,
-      };
-
-      const readyAt = player.skillCooldowns[skill.id] ?? 0;
-      if (now < readyAt) return;
-      if (player.mp < skill.mpCost) {
-        sendTo(ws, { type: 'notice', text: 'MP ไม่เพียงพอสำหรับใช้สกิลนี้', tone: 'warning' });
+      if (baseSkill.isC3 && !player.c3UnlockedJobs?.includes(player.classId)) {
+        sendTo(ws, { type: 'notice', text: 'ต้องปลุกพลัง คลาส 3 ของอาชีพนี้ก่อนจึงจะใช้สกิลนี้ได้', tone: 'warning' });
         return;
       }
 
-      player.mp -= skill.mpCost;
-      player.skillCooldowns[skill.id] = now + skill.cooldownMs;
-      session.lastSwingAt = now;
-      player.lastCastAt = now;
-      session.lastAttackVfx = skill.vfxStyle;
+      const skillLv = getEffectiveSkillLevel(player.classId, baseSkill.id, player.skillLevels);
+      if (skillLv <= 0) {
+        sendTo(ws, { type: 'notice', text: `ต้องอัปเกรดปลดล็อกสกิล "${baseSkill.name}" ในสายอาชีพก่อน`, tone: 'warning' });
+        return;
+      }
+
+      if (player.casting && player.casting.completesAt > now) {
+        sendTo(ws, { type: 'notice', text: `กำลังร่าย ${player.casting.skillName} อยู่`, tone: 'info' });
+        return;
+      }
+
+      const eff = getSkillEffectiveStats(baseSkill, skillLv);
+      const readyAt = player.skillCooldowns[baseSkill.id] ?? 0;
+      if (now < readyAt) return;
+      if (player.mp < eff.mpCost) {
+        sendTo(ws, { type: 'notice', text: 'MP ไม่เพียงพอสำหรับใช้สกิลนี้', tone: 'warning' });
+        return;
+      }
 
       const derived = calculateDerivedStats(
         player.baseStats,
@@ -1526,392 +2479,37 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         player.fashion,
         player.activePet,
         player.mountRank ?? 0,
+        player.skillLevels,
+        player.c3UnlockedJobs,
       );
-
-      if (skill.kind === 'buff') {
-        const durationMs = skill.durationMs ?? 18000;
-        const profile = skill.buffProfile ?? 'rally';
-        player.buffUntil = now + durationMs;
-        player.activeBuffProfile = profile;
-        refreshPlayerVitals(player);
-
-        const isPartyBuff =
-          skill.aoeRadius >= 150 &&
-          (profile === 'rally' ||
-            profile === 'elemental_field' ||
-            profile === 'fountain' ||
-            profile === 'guard' ||
-            profile === 'holy_ward');
-
-        if (isPartyBuff) {
-          const mapPeers = getPlayersOnMap(player.mapId);
-          const buffRadius = Math.max(190, skill.aoeRadius);
-          for (const peer of mapPeers) {
-            if (!peer.player || peer.player.hp <= 0) continue;
-            if (Math.hypot(peer.player.x - player.x, peer.player.y - player.y) <= buffRadius) {
-              peer.player.buffUntil = now + durationMs;
-              peer.player.activeBuffProfile = profile;
-              refreshPlayerVitals(peer.player);
-
-              if (profile === 'fountain') {
-                const hpGain = Math.max(25, Math.round(peer.player.maxHp * 0.22));
-                const mpGain = Math.max(20, Math.round(peer.player.maxMp * 0.32));
-                peer.player.hp = Math.min(peer.player.maxHp, peer.player.hp + hpGain);
-                peer.player.mp = Math.min(peer.player.maxMp, peer.player.mp + mpGain);
-                addFloatingText(player.mapId, {
-                  x: peer.player.x,
-                  y: peer.player.y - 36,
-                  text: `+${hpGain} HP +${mpGain} MP`,
-                  tone: 'heal',
-                });
-              } else if (skill.id === 'centurion_spirit_8950' && peer.player.id === player.id) {
-                peer.player.hp = peer.player.maxHp;
-                peer.player.mp = peer.player.maxMp;
-                addFloatingText(player.mapId, {
-                  x: peer.player.x,
-                  y: peer.player.y - 36,
-                  text: `${skill.name}! (ฟื้นเต็ม)`,
-                  tone: 'heal',
-                });
-              } else {
-                addFloatingText(player.mapId, {
-                  x: peer.player.x,
-                  y: peer.player.y - 34,
-                  text: getBuffProfileLabel(profile),
-                  tone: 'heal',
-                });
-              }
-            }
-          }
-        } else {
-          const healAmt =
-            skill.multiplier > 0
-              ? Math.round(derived.maxHp * Math.min(0.45, Math.max(0.1, skill.multiplier)))
-              : 0;
-          if (healAmt > 0) {
-            player.hp = Math.min(player.maxHp, player.hp + healAmt);
-          }
-          addFloatingText(player.mapId, {
-            x: player.x,
-            y: player.y - 34,
-            text: `${skill.name}! (${getBuffProfileLabel(profile)})`,
-            tone: 'heal',
-          });
-        }
-
-        // Berserker Blood Armor burst hurts nearby foes
-        if (skill.id === 'berserker_spirit_8250' && skill.aoeRadius > 0) {
-          for (const mob of monstersByMap[player.mapId]) {
-            if (!mob.alive) continue;
-            const mDef = MONSTERS[mob.monsterId];
-            if (Math.hypot(mob.x - player.x, mob.y - player.y) <= skill.aoeRadius + (mDef?.radius ?? 20)) {
-              const burstDmg = Math.max(15, Math.round(derived.atk * 1.15));
-              mob.hp = Math.max(0, mob.hp - burstDmg);
-              mob.lastHitAt = now;
-              mob.targetPlayerId = player.id;
-              addFloatingText(player.mapId, {
-                x: mob.x,
-                y: mob.y - 24,
-                text: `-${burstDmg}`,
-                tone: 'crit',
-              });
-              if (mob.hp <= 0) handleMonsterDeath(mob, player, now);
-            }
-          }
-        }
-
+      const eqDex = getEquipmentStatTotals(player.equipped).bonusStats.dex;
+      const castMs = getEffectiveCastTimeMs(baseSkill.castTimeMs, player.baseStats.dex + eqDex, derived.castSpeedPct ?? 0);
+      if (castMs > 0) {
+        player.casting = {
+          skillId: baseSkill.id,
+          skillName: baseSkill.name,
+          startedAt: now,
+          completesAt: now + castMs,
+          startX: player.x,
+          startY: player.y,
+          targetX: msg.targetX,
+          targetY: msg.targetY,
+          targetMonsterUid: msg.targetMonsterUid,
+          color: baseSkill.color,
+        };
         addEffect(player.mapId, {
           kind: 'buff',
-          vfxStyle: skill.vfxStyle ?? 'buff_rally',
-          asuraEffectName: skill.asuraEffectName,
-          skillName: skill.name,
+          asuraEffectName: 'cast_buff',
+          skillName: baseSkill.name,
           x: player.x,
           y: player.y,
-          radius: Math.max(82, skill.aoeRadius),
-          color: skill.color,
+          radius: 72,
+          color: baseSkill.color,
         });
         return;
       }
 
-      if (skill.kind === 'heal') {
-        const healAmt = Math.round((derived.matk * 1.45 + player.level * 14) * skill.multiplier);
-        const healRadius = Math.max(130, skill.aoeRadius);
-        const mapPeers = getPlayersOnMap(player.mapId);
-        for (const peer of mapPeers) {
-          if (!peer.player || peer.player.hp <= 0) continue;
-          if (Math.hypot(peer.player.x - player.x, peer.player.y - player.y) <= healRadius) {
-            peer.player.hp = Math.min(peer.player.maxHp, peer.player.hp + healAmt);
-            addFloatingText(player.mapId, {
-              x: peer.player.x,
-              y: peer.player.y - 34,
-              text: `+${healAmt}`,
-              tone: 'heal',
-            });
-          }
-        }
-        addEffect(player.mapId, {
-          kind: 'heal',
-          vfxStyle: skill.vfxStyle ?? 'heal_light',
-          asuraEffectName: skill.asuraEffectName,
-          skillName: skill.name,
-          x: player.x,
-          y: player.y,
-          radius: healRadius,
-          color: skill.color,
-        });
-        return;
-      }
-
-      if (skill.kind === 'dash') {
-        const dx = msg.targetX - player.x;
-        const dy = msg.targetY - player.y;
-        const len = Math.hypot(dx, dy) || 1;
-        const dashRange = Math.max(120, skill.range || 160);
-        const steps = Math.max(4, Math.ceil(dashRange / 20));
-        let curX = player.x;
-        let curY = player.y;
-        for (let s = 1; s <= steps; s += 1) {
-          const stepPos = resolveMapPosition(
-            player.mapId,
-            curX + (dx / len) * (dashRange / steps),
-            curY + (dy / len) * (dashRange / steps),
-            18,
-            curX,
-            curY,
-          );
-          if (Math.hypot(stepPos.x - curX, stepPos.y - curY) < 2) break;
-          curX = stepPos.x;
-          curY = stepPos.y;
-        }
-        const resolved = { x: curX, y: curY };
-        addEffect(player.mapId, {
-          kind: 'dash',
-          vfxStyle: skill.vfxStyle ?? 'dash_strike',
-          asuraEffectName: skill.asuraEffectName,
-          skillName: skill.name,
-          dirX: dx / len,
-          dirY: dy / len,
-          x: player.x,
-          y: player.y,
-          targetX: resolved.x,
-          targetY: resolved.y,
-          radius: Math.max(70, skill.aoeRadius),
-          color: skill.color,
-        });
-        player.x = resolved.x;
-        player.y = resolved.y;
-        player.dirX = dx / len;
-        player.dirY = dy / len;
-        if (player.buffUntil <= now) {
-          player.buffUntil = now + (skill.durationMs ?? 7000);
-          player.activeBuffProfile = skill.buffProfile ?? 'speed';
-          refreshPlayerVitals(player);
-        }
-        const dashRadius = Math.max(85, skill.aoeRadius);
-        const dashElement = skill.element ?? inferSkillElement(skill.name, player.activeElement ?? 'ปกติ');
-        for (const mob of monstersByMap[player.mapId]) {
-          if (!mob.alive) continue;
-          const mDef = MONSTERS[mob.monsterId];
-          if (Math.hypot(mob.x - resolved.x, mob.y - resolved.y) <= dashRadius + (mDef?.radius ?? 20)) {
-            const res = calculateDamage({
-              atkPower: derived.atk,
-              targetDef: mDef.def,
-              attackerHit: derived.hit + 24,
-              targetFlee: mDef.flee,
-              critChance: derived.critChance + 0.12,
-              critMultiplier: derived.critMultiplier,
-              skillMultiplier: Math.max(1.2, skill.multiplier),
-              isMagic: skill.isMagic,
-              attackerElement: dashElement,
-              targetElement: mDef.element,
-            });
-            if (!res.isMiss) {
-              mob.hp = Math.max(0, mob.hp - res.damage);
-              mob.lastHitAt = now;
-              mob.targetPlayerId = player.id;
-              const weakTag = res.elementRelation === 'weak' ? ' แพ้ธาตุ!' : '';
-              addFloatingText(player.mapId, {
-                x: mob.x,
-                y: mob.y - 30,
-                text: `${res.damage}${res.isCrit ? '!' : ''}${weakTag}`,
-                tone: res.isCrit ? 'crit' : 'normal',
-              });
-              if (mob.hp <= 0) handleMonsterDeath(mob, player, now);
-            }
-          }
-        }
-        return;
-      }
-
-      // Damage skill (single, multi-hit, or AoE)
-      let castX = msg.targetX;
-      let castY = msg.targetY;
-      const effectiveRange = Math.max(80, skill.range);
-      const distToTarget = Math.hypot(castX - player.x, castY - player.y);
-      if (skill.range <= 0) {
-        castX = player.x;
-        castY = player.y;
-      } else if (distToTarget > effectiveRange) {
-        const ratio = effectiveRange / distToTarget;
-        castX = player.x + (castX - player.x) * ratio;
-        castY = player.y + (castY - player.y) * ratio;
-      }
-
-      // Centered AoE for close-range AoE skills
-      if (!skill.isMagic && skill.range <= 165 && skill.aoeRadius >= 110) {
-        castX = player.x;
-        castY = player.y;
-      }
-
-      const resolvedStyle: SkillVfxStyle =
-        skill.vfxStyle ?? (skill.isSpiritSkill ? 'spirit_nova' : skill.isMagic ? 'fire_pillar' : 'slash');
-      const isProjectileSkill =
-        resolvedStyle === 'arrow_shot' ||
-        resolvedStyle === 'bullet_shot' ||
-        resolvedStyle === 'magic_arrow' ||
-        resolvedStyle === 'magic_bolt' ||
-        resolvedStyle === 'rock_throw' ||
-        resolvedStyle === 'coin_toss';
-
-      const fxKind: CombatEffectEvent['kind'] = isProjectileSkill
-        ? 'projectile'
-        : skill.isSpiritSkill
-          ? 'holy_nova'
-          : skill.isMagic
-            ? 'firestorm'
-            : cls.attackRange >= 180
-              ? 'arrow_rain'
-              : 'slash';
-
-      addEffect(player.mapId, {
-        kind: fxKind,
-        vfxStyle: resolvedStyle,
-        asuraEffectName: skill.asuraEffectName,
-        hitCount: skill.hitCount,
-        dirX: castX - player.x,
-        dirY: castY - player.y,
-        skillName: skill.name,
-        x: isProjectileSkill ? player.x : castX,
-        y: isProjectileSkill ? player.y - 12 : castY,
-        targetX: isProjectileSkill ? castX : castX,
-        targetY: isProjectileSkill ? castY - 12 : castY,
-        radius: Math.max(70, skill.aoeRadius),
-        color: skill.color,
-      });
-
-      const skillElement = skill.element ?? inferSkillElement(skill.name, player.activeElement ?? 'ปกติ');
-      const mobs = monstersByMap[player.mapId];
-      const targets: MonsterEntity[] = [];
-
-      if (skill.aoeRadius <= 75) {
-        // Single-target or tight-radius skill: pick selected or nearest target near cast point
-        let picked: MonsterEntity | undefined;
-        if (msg.targetMonsterUid) {
-          const sel = mobs.find((m) => m.uid === msg.targetMonsterUid && m.alive);
-          if (sel) {
-            const r = MONSTERS[sel.monsterId]?.radius ?? 20;
-            if (Math.hypot(sel.x - player.x, sel.y - player.y) - r <= effectiveRange + 70) {
-              picked = sel;
-            }
-          }
-        }
-        if (!picked) {
-          let bestDist = 110;
-          for (const mob of mobs) {
-            if (!mob.alive) continue;
-            const r = MONSTERS[mob.monsterId]?.radius ?? 20;
-            const d = Math.hypot(mob.x - castX, mob.y - castY) - r;
-            if (d < bestDist) {
-              bestDist = d;
-              picked = mob;
-            }
-          }
-        }
-        if (picked) targets.push(picked);
-      } else {
-        for (const mob of mobs) {
-          if (!mob.alive) continue;
-          const mDef = MONSTERS[mob.monsterId];
-          const d = Math.hypot(mob.x - castX, mob.y - castY) - (mDef?.radius ?? 20);
-          if (d <= Math.max(70, skill.aoeRadius)) {
-            targets.push(mob);
-          }
-        }
-      }
-
-      const hits = Math.max(1, Math.min(6, skill.hitCount ?? 1));
-      let totalDealtAll = 0;
-
-      for (const mob of targets) {
-        const mDef = MONSTERS[mob.monsterId];
-        let mobTotalDmg = 0;
-        let anyCrit = false;
-        let weakTag = '';
-        let hitsLanded = 0;
-
-        for (let h = 0; h < hits; h += 1) {
-          const res = calculateDamage({
-            atkPower: skill.isMagic ? derived.matk : derived.atk,
-            targetDef: mDef.def,
-            attackerHit: derived.hit + 18,
-            targetFlee: mDef.flee,
-            critChance: derived.critChance + (cls.attackRange >= 200 ? 0.1 : 0.05),
-            critMultiplier: derived.critMultiplier,
-            skillMultiplier: skill.multiplier / hits,
-            isMagic: skill.isMagic,
-            attackerElement: skillElement,
-            targetElement: mDef.element,
-          });
-          if (!res.isMiss) {
-            hitsLanded += 1;
-            mobTotalDmg += res.damage;
-            if (res.isCrit) anyCrit = true;
-            if (res.elementRelation === 'weak') weakTag = ' แพ้ธาตุ!';
-          }
-        }
-
-        if (hitsLanded === 0) {
-          addFloatingText(player.mapId, { x: mob.x, y: mob.y - 26, text: 'MISS', tone: 'miss' });
-        } else {
-          mob.hp = Math.max(0, mob.hp - mobTotalDmg);
-          mob.lastHitAt = now;
-          mob.targetPlayerId = player.id;
-          totalDealtAll += mobTotalDmg;
-          const hitBadge = hits > 1 ? ` (${hits}ฮิต)` : '';
-          addFloatingText(player.mapId, {
-            x: mob.x + (Math.random() - 0.5) * 16,
-            y: mob.y - 30,
-            text: `${mobTotalDmg}${anyCrit ? '!' : ''}${hitBadge}${weakTag}`,
-            tone: anyCrit ? 'crit' : skill.isMagic ? 'magic' : 'normal',
-          });
-          if (mob.hp <= 0) {
-            handleMonsterDeath(mob, player, now);
-          }
-        }
-      }
-
-      if (totalDealtAll > 0) {
-        if (skill.drainHpPct && skill.drainHpPct > 0) {
-          const drainHp = Math.max(8, Math.round(totalDealtAll * skill.drainHpPct));
-          player.hp = Math.min(player.maxHp, player.hp + drainHp);
-          addFloatingText(player.mapId, {
-            x: player.x,
-            y: player.y - 34,
-            text: `+${drainHp} HP`,
-            tone: 'heal',
-          });
-        }
-        if (skill.drainMpPct && skill.drainMpPct > 0) {
-          const drainMp = Math.max(6, Math.round(totalDealtAll * skill.drainMpPct));
-          player.mp = Math.min(player.maxMp, player.mp + drainMp);
-          addFloatingText(player.mapId, {
-            x: player.x + 14,
-            y: player.y - 44,
-            text: `+${drainMp} MP`,
-            tone: 'magic',
-          });
-        }
-      }
+      executeResolvedSkill(ws, session, player, baseSkill.id, msg.targetX, msg.targetY, msg.targetMonsterUid, now);
       break;
     }
 
@@ -2059,6 +2657,9 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
       const expGain = (35 + recipe.reqLevel * 18) * count;
       const profRes = applyProfessionExp(prog, expGain, profDef?.maxLevel ?? 16);
+      const act = getPlayerActivity(player, now);
+      act.dailyCrafts += count;
+      act.totalCrafts += count;
       const outName = getItemDef(outputId)?.name ?? outputId;
       addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 68, color: '#fbbf24' });
       sendTo(ws, {
@@ -3105,6 +3706,9 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       if (res.success || !targetItem.debiumColor) {
         if (res.success) targetItem.debiumColor = stone.colorId;
       }
+      const actUpg = getPlayerActivity(player, now);
+      actUpg.dailyEnhances += 1;
+      actUpg.totalEnhances += 1;
       refreshPlayerVitals(player);
 
       const itemName = getItemDef(targetItem.itemId)?.name ?? 'อุปกรณ์';
@@ -3157,6 +3761,9 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const res = attemptGearEnhance(tier, step);
       targetItem.enhanceTier = res.newTier;
       targetItem.enhanceStep = res.newStep;
+      const actEnh = getPlayerActivity(player, now);
+      actEnh.dailyEnhances += 1;
+      actEnh.totalEnhances += 1;
       refreshPlayerVitals(player);
 
       sendTo(ws, {
@@ -4326,6 +4933,24 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
           }
         }
       }
+      // Refresh hotbar pages if slots held another job's skills
+      player.hotbarBindings = createDefaultHotbar(nextJob.id);
+      player.hotbarBindingsPage2 = createDefaultHotbarPage2(nextJob.id);
+      if (player.c3UnlockedJobs?.includes(nextJob.id)) {
+        if (!player.skillLevels) player.skillLevels = {};
+        const c3Skills = getJobActiveSkills(nextJob.id).filter((s) => s.isC3);
+        let p2Idx = 2;
+        for (const c3Sk of c3Skills) {
+          if ((player.skillLevels[c3Sk.id] ?? 0) < 1) player.skillLevels[c3Sk.id] = 1;
+          while (p2Idx < 5 && player.hotbarBindingsPage2[p2Idx]?.kind === 'skill' && !c3Skills.some((x) => x.id === player.hotbarBindingsPage2![p2Idx]?.refId)) {
+            p2Idx += 1;
+          }
+          if (p2Idx < 5) {
+            player.hotbarBindingsPage2[p2Idx] = { kind: 'skill', refId: c3Sk.id };
+            p2Idx += 1;
+          }
+        }
+      }
       refreshPlayerVitals(player);
       player.hp = player.maxHp;
       player.mp = player.maxMp;
@@ -4342,6 +4967,77 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         text: `${player.name} เปลี่ยนอาชีพเป็น ${nextJob.name} (${nextJob.tier})!`,
         timestamp: now,
       });
+      break;
+    }
+
+    case 'awaken_c3': {
+      const check = canAwakenC3(player, msg.jobId);
+      if (!check.ok) {
+        sendTo(ws, { type: 'notice', text: check.reason ?? 'ไม่สามารถปลุกพลังคลาส 3 ได้', tone: 'warning' });
+        return;
+      }
+      const cfg = C3_JOB_CONFIGS[msg.jobId]!;
+      const job = JOBS[msg.jobId];
+      player.gold -= C3_AWAKEN_COST_GOLD;
+      if (!player.c3UnlockedJobs) player.c3UnlockedJobs = [];
+      player.c3UnlockedJobs.push(msg.jobId);
+      if (!player.c3DyeByJob) player.c3DyeByJob = {};
+      if (player.c3DyeByJob[msg.jobId] == null) {
+        player.c3DyeByJob[msg.jobId] = cfg.dyeOptions[1]?.row ?? 0;
+      }
+      player.skillPoints = (player.skillPoints ?? 0) + 2;
+      if (!player.skillLevels) player.skillLevels = {};
+      const c3Skills = getJobActiveSkills(msg.jobId).filter((s) => s.isC3);
+      for (const sk of c3Skills) {
+        if ((player.skillLevels[sk.id] ?? 0) < 1) {
+          player.skillLevels[sk.id] = 1;
+        }
+      }
+      if (!Array.isArray(player.hotbarBindingsPage2) || player.hotbarBindingsPage2.length !== 8) {
+        player.hotbarBindingsPage2 = createDefaultHotbarPage2(player.classId);
+      }
+      if (player.classId === msg.jobId) {
+        let bindIdx = 2;
+        for (const sk of c3Skills) {
+          if (bindIdx < 5) {
+            player.hotbarBindingsPage2[bindIdx] = { kind: 'skill', refId: sk.id };
+            bindIdx += 1;
+          }
+        }
+      }
+      refreshPlayerVitals(player);
+      player.hp = player.maxHp;
+      player.mp = player.maxMp;
+      persistPlayer(player, false);
+      addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 110, color: '#fbbf24' });
+      sendTo(ws, {
+        type: 'notice',
+        text: `ปลุกพลัง "${cfg.c3Title}" สำเร็จ! รับ 3 สกิลคลาส 3, สีชุด C3 ใหม่ และ +2 SP!`,
+        tone: 'success',
+      });
+      broadcastChat({
+        id: nextUid('chat'),
+        channel: 'system',
+        sender: 'ระบบ',
+        text: `${player.name} บรรลุขีดสุด "${cfg.c3Title}" (${job.name} Class 3 Awakening)!`,
+        timestamp: now,
+      });
+      break;
+    }
+
+    case 'set_c3_dye': {
+      const cfg = C3_JOB_CONFIGS[msg.jobId];
+      if (!cfg) return;
+      if (!player.c3UnlockedJobs?.includes(msg.jobId)) {
+        sendTo(ws, { type: 'notice', text: 'ต้องปลุกพลังคลาส 3 ของอาชีพนี้ก่อนจึงจะเปลี่ยนสีย้อมชุด C3 ได้', tone: 'warning' });
+        return;
+      }
+      const chosen = cfg.dyeOptions.find((o) => o.row === msg.dyeRow);
+      if (!chosen) return;
+      if (!player.c3DyeByJob) player.c3DyeByJob = {};
+      player.c3DyeByJob[msg.jobId] = chosen.row;
+      persistPlayer(player, false);
+      sendTo(ws, { type: 'notice', text: `เปลี่ยนสีชุดคลาส 3 เป็น "${chosen.label}" แล้ว`, tone: 'success' });
       break;
     }
 
@@ -4372,6 +5068,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         player.exp = 0;
         player.expToNext = expRequiredForLevel(45);
         player.statPoints += levels * 5;
+        player.skillPoints = (player.skillPoints ?? 0) + levels;
       }
       player.gold = Math.max(player.gold, 50000);
       addItemToInventory(player, 'stone_upgrade', 20, 0);
@@ -4383,6 +5080,28 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       sendTo(ws, {
         type: 'notice',
         text: 'เปิดพลังทดสอบ Lv.45 พร้อมทอง 50,000 G ดีเบียมสีแดง และอำพันลึกลับสำหรับลองทุกสายอาชีพและล่าบอสแล้ว!',
+        tone: 'success',
+      });
+      break;
+    }
+
+    case 'trial_boost_c3': {
+      if (player.level < 70) {
+        const levels = 70 - player.level;
+        player.level = 70;
+        player.exp = 0;
+        player.expToNext = expRequiredForLevel(70);
+        player.statPoints += levels * 5;
+        player.skillPoints = (player.skillPoints ?? 0) + levels;
+      }
+      player.gold = Math.max(player.gold, 150000);
+      refreshPlayerVitals(player);
+      player.hp = player.maxHp;
+      player.mp = player.maxMp;
+      addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 100, color: '#fbbf24' });
+      sendTo(ws, {
+        type: 'notice',
+        text: 'เปิดพลังทดสอบ Lv.70 พร้อมทอง 150,000 G สำหรับปลุกพลัง คลาส 3 (Awakening) และอัปสกิลเรียบร้อย!',
         tone: 'success',
       });
       break;
@@ -4462,25 +5181,23 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
 
     case 'upgrade_skill': {
-      const cls = CLASSES[player.classId];
-      const sk = cls.skills.find((s) => s.id === msg.skillId);
-      if (!sk) return;
-      if ((player.skillPoints ?? 0) <= 0) {
-        sendTo(ws, { type: 'notice', text: 'แต้มสกิล (Skill Point) ไม่พอ', tone: 'warning' });
+      const check = canUpgradeSkill(player, msg.skillId);
+      if (!check.ok || !check.nextLevel) {
+        sendTo(ws, { type: 'notice', text: check.reason ?? 'ไม่สามารถอัปเกรดสกิลนี้ได้', tone: 'warning' });
         return;
       }
       if (!player.skillLevels) player.skillLevels = {};
-      const curLv = player.skillLevels[sk.id] ?? 1;
-      if (curLv >= 10) {
-        sendTo(ws, { type: 'notice', text: `สกิล ${sk.name} ถึงระดับสูงสุด (Lv.10) แล้ว`, tone: 'info' });
-        return;
-      }
-      player.skillLevels[sk.id] = curLv + 1;
+      player.skillLevels[msg.skillId] = check.nextLevel;
       player.skillPoints = (player.skillPoints ?? 0) - 1;
+      refreshPlayerVitals(player);
+      const skillName =
+        findJobSkillById(player.classId, msg.skillId)?.name ??
+        getJobPassiveSkills(player.classId).find((p) => p.id === msg.skillId)?.name ??
+        msg.skillId;
       persistPlayer(player, false);
       sendTo(ws, {
         type: 'notice',
-        text: `อัปเกรดสกิล ${sk.name} เป็น Lv.${curLv + 1} สำเร็จ!`,
+        text: `อัปเกรดสกิล ${skillName} เป็น Lv.${check.nextLevel} สำเร็จ!`,
         tone: 'success',
       });
       break;
@@ -4489,10 +5206,17 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     case 'set_hotbar': {
       const idx = Math.floor(msg.slotIndex);
       if (idx < 0 || idx >= 8) return;
-      if (!Array.isArray(player.hotbarBindings) || player.hotbarBindings.length !== 8) {
-        player.hotbarBindings = createDefaultHotbar(player.classId);
+      if (msg.page === 2) {
+        if (!Array.isArray(player.hotbarBindingsPage2) || player.hotbarBindingsPage2.length !== 8) {
+          player.hotbarBindingsPage2 = createDefaultHotbarPage2(player.classId);
+        }
+        player.hotbarBindingsPage2[idx] = msg.entry ?? null;
+      } else {
+        if (!Array.isArray(player.hotbarBindings) || player.hotbarBindings.length !== 8) {
+          player.hotbarBindings = createDefaultHotbar(player.classId);
+        }
+        player.hotbarBindings[idx] = msg.entry ?? null;
       }
-      player.hotbarBindings[idx] = msg.entry ?? null;
       persistPlayer(player, false);
       break;
     }
@@ -5138,6 +5862,527 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       }
       break;
     }
+
+    case 'tower_action': {
+      if (msg.action === 'enter') {
+        const act = getPlayerActivity(player, now);
+        const targetFloor = Math.max(1, Math.min(ASURA_TOWER_FLOORS.length, Math.floor(msg.floor || act.highestTowerFloor + 1)));
+        startTowerRunForPlayer(ws, player, targetFloor, now);
+      } else if (msg.action === 'next_floor') {
+        const currentRun = towerRunsByPlayerId.get(player.id);
+        const nextFloor = currentRun ? currentRun.floor + 1 : getPlayerActivity(player, now).highestTowerFloor + 1;
+        if (nextFloor > ASURA_TOWER_FLOORS.length) {
+          sendTo(ws, { type: 'notice', text: 'คุณพิชิตหอคอยอสุราครบทั้ง 30 ชั้นแล้ว!', tone: 'success' });
+          return;
+        }
+        startTowerRunForPlayer(ws, player, nextFloor, now);
+      } else if (msg.action === 'leave') {
+        cleanupTowerRunForPlayer(player.id);
+        player.mapId = 'town';
+        activateServerMapCollision('town');
+        const pos = resolveMapPosition('town', MAPS.town.spawnX, MAPS.town.spawnY, 18);
+        player.x = pos.x;
+        player.y = pos.y;
+        player.isMoving = false;
+        sendTo(ws, { type: 'notice', text: 'ออกจากหอคอยอสุรากลับสู่เมืองแล้ว', tone: 'info' });
+      }
+      break;
+    }
+
+    case 'pvp_action': {
+      if (msg.action === 'challenge') {
+        if (!msg.targetPlayerId || msg.targetPlayerId === player.id) return;
+        if (player.activeDuelId) {
+          sendTo(ws, { type: 'notice', text: 'คุณกำลังประลองอยู่แล้ว', tone: 'warning' });
+          return;
+        }
+        const targetSess = findSessionByPlayerId(msg.targetPlayerId);
+        if (!targetSess?.player || targetSess.player.activeDuelId) {
+          sendTo(ws, { type: 'notice', text: 'คู่แข่งไม่ว่างประลองในขณะนี้', tone: 'warning' });
+          return;
+        }
+        if (targetSess.player.mapId !== player.mapId) {
+          sendTo(ws, { type: 'notice', text: 'ต้องอยู่ในแผนที่เดียวกันเพื่อท้าประลอง 1v1', tone: 'warning' });
+          return;
+        }
+        pendingPvpInvites.set(targetSess.player.id, {
+          fromPlayerId: player.id,
+          fromPlayerName: player.name,
+          expiresAt: now + 35000,
+        });
+        sendTo(targetSess.ws, {
+          type: 'pvp_invite',
+          fromPlayerId: player.id,
+          fromPlayerName: player.name,
+          fromLevel: player.level,
+          fromClassId: player.classId,
+        });
+        sendTo(ws, { type: 'notice', text: `ส่งคำท้าประลอง PvP ให้ ${targetSess.player.name} แล้ว`, tone: 'info' });
+      } else if (msg.action === 'accept') {
+        const inv = pendingPvpInvites.get(player.id);
+        pendingPvpInvites.delete(player.id);
+        if (!inv || inv.expiresAt < now) {
+          sendTo(ws, { type: 'notice', text: 'คำท้าประลองหมดอายุแล้ว', tone: 'warning' });
+          return;
+        }
+        const challengerSess = findSessionByPlayerId(inv.fromPlayerId);
+        const challenger = challengerSess?.player;
+        if (!challenger || challenger.activeDuelId || player.activeDuelId || challenger.mapId !== player.mapId) {
+          sendTo(ws, { type: 'notice', text: 'ไม่สามารถเริ่มการประลองได้', tone: 'warning' });
+          return;
+        }
+        const duelId = nextUid('duel');
+        duelsById.set(duelId, {
+          id: duelId,
+          playerA: challenger.id,
+          playerB: player.id,
+          mapId: player.mapId,
+          startedAt: now,
+          countdownUntil: now + 3000,
+          expiresAt: now + 93000,
+        });
+        challenger.activeDuelId = duelId;
+        player.activeDuelId = duelId;
+        challenger.hp = challenger.maxHp;
+        player.hp = player.maxHp;
+        sendTo(ws, { type: 'notice', text: `เริ่มประลอง 1v1 กับ ${challenger.name} ใน 3 วินาที!`, tone: 'success' });
+        sendTo(challengerSess.ws, { type: 'notice', text: `${player.name} ตอบรับคำท้า! เริ่มประลองใน 3 วินาที!`, tone: 'success' });
+      } else if (msg.action === 'decline') {
+        pendingPvpInvites.delete(player.id);
+      } else if (msg.action === 'forfeit') {
+        if (!player.activeDuelId) return;
+        const duel = duelsById.get(player.activeDuelId);
+        if (!duel) {
+          player.activeDuelId = null;
+          return;
+        }
+        const oppId = duel.playerA === player.id ? duel.playerB : duel.playerA;
+        const opp = findSessionByPlayerId(oppId)?.player;
+        if (opp) {
+          endDuelWithWinner(duel, opp, player, 'ยอมแพ้', now);
+        } else {
+          duelsById.delete(duel.id);
+          player.activeDuelId = null;
+        }
+      }
+      break;
+    }
+
+    case 'siege_action': {
+      if (msg.action === 'enter') {
+        const sMap = MAPS.guild_siege;
+        player.mapId = 'guild_siege';
+        activateServerMapCollision('guild_siege');
+        const pos = resolveMapPosition('guild_siege', sMap.spawnX, sMap.spawnY, 18);
+        player.x = pos.x;
+        player.y = pos.y;
+        player.isMoving = false;
+        sendTo(ws, {
+          type: 'notice',
+          text: `เข้าสู่สมรภูมิชิงปราสาทกิลด์! ${player.guildId ? 'โจมตีผลึกศิลาตรงกลางเพื่อยึดครอง!' : 'ต้องมีกิลด์เพื่อยึดครองปราสาท'}`,
+          tone: 'info',
+        });
+      } else if (msg.action === 'leave') {
+        player.mapId = 'town';
+        activateServerMapCollision('town');
+        const pos = resolveMapPosition('town', MAPS.town.spawnX, MAPS.town.spawnY, 18);
+        player.x = pos.x;
+        player.y = pos.y;
+        player.isMoving = false;
+        sendTo(ws, { type: 'notice', text: 'ออกจากสมรภูมิกลับสู่เมืองแล้ว', tone: 'info' });
+      } else if (msg.action === 'claim_tribute') {
+        if (!player.guildId || player.guildId !== siegeRuntime.ownerGuildId) {
+          sendTo(ws, { type: 'notice', text: 'เฉพาะกิลด์ที่ครองปราสาทเท่านั้นที่รับภาษีปราสาทได้', tone: 'warning' });
+          return;
+        }
+        const today = getTodayDateKey(now);
+        const claimKey = `${player.characterId || player.id}:${today}`;
+        if (siegeRuntime.lastTributeClaimByGuild[claimKey]) {
+          sendTo(ws, { type: 'notice', text: 'คุณรับภาษีปราสาทประจำวันนี้ไปแล้ว', tone: 'info' });
+          return;
+        }
+        siegeRuntime.lastTributeClaimByGuild[claimKey] = now;
+        serverDb.saveSiegeState(
+          {
+            ownerGuildId: siegeRuntime.ownerGuildId,
+            ownerGuildName: siegeRuntime.ownerGuildName,
+            ownerGuildTag: siegeRuntime.ownerGuildTag,
+            capturedAt: siegeRuntime.capturedAt,
+            totalCaptures: siegeRuntime.totalCaptures,
+            guildCapturesById: siegeRuntime.guildCapturesById,
+            lastTributeClaimByGuild: siegeRuntime.lastTributeClaimByGuild,
+          },
+          true,
+        );
+        player.gold += 1500;
+        player.cashGems = (player.cashGems ?? 0) + 15;
+        persistPlayer(player, false);
+        sendTo(ws, { type: 'notice', text: 'รับภาษีปราสาทประจำวัน +1,500 G และ +15 โซล!', tone: 'success' });
+      }
+      break;
+    }
+
+    case 'market_action': {
+      if (msg.action === 'list') {
+        const idx = player.inventory.findIndex((it) => it.uid === msg.itemUid);
+        if (idx === -1) {
+          sendTo(ws, { type: 'notice', text: 'ไม่พบไอเทมในกระเป๋า', tone: 'warning' });
+          return;
+        }
+        const inv = player.inventory[idx];
+        const def = getItemDef(inv.itemId);
+        if (!def) return;
+        const priceGold = Math.floor(Number(msg.priceGold || 0));
+        if (!Number.isFinite(priceGold) || priceGold < MARKET_MIN_PRICE || priceGold > MARKET_MAX_PRICE) {
+          sendTo(ws, { type: 'notice', text: `กรุณากำหนดราคาขายระหว่าง ${MARKET_MIN_PRICE} - ${MARKET_MAX_PRICE.toLocaleString()} G`, tone: 'warning' });
+          return;
+        }
+        const myListings = serverDb
+          .getMarketListings()
+          .filter((l) => l.sellerAccountKey === (player.accountKey || 'default'));
+        if (myListings.length >= MARKET_MAX_LISTINGS_PER_ACCOUNT) {
+          sendTo(ws, { type: 'notice', text: `ลงขายในตลาดกลางได้สูงสุด ${MARKET_MAX_LISTINGS_PER_ACCOUNT} รายการต่อบัญชี`, tone: 'warning' });
+          return;
+        }
+        const qty = Math.max(1, Math.min(inv.quantity, Math.floor(Number(msg.quantity || inv.quantity))));
+        const listedItem: InventoryItem = {
+          ...JSON.parse(JSON.stringify(inv)),
+          uid: nextUid('mktitm'),
+          quantity: qty,
+        };
+        if (qty >= inv.quantity) {
+          player.inventory.splice(idx, 1);
+        } else {
+          inv.quantity -= qty;
+        }
+        const listing: MarketListing = {
+          id: nextUid('mkt'),
+          sellerAccountKey: player.accountKey || 'default',
+          sellerCharacterId: player.characterId || player.id,
+          sellerName: player.name,
+          item: listedItem,
+          itemName: def.name,
+          category: def.category,
+          plusLevel: listedItem.plusLevel ?? 0,
+          priceGold,
+          listedAt: now,
+          expiresAt: now + MARKET_LISTING_DURATION_MS,
+        };
+        serverDb.saveMarketListing(listing, true);
+        persistPlayer(player, true);
+        sendTo(ws, {
+          type: 'notice',
+          text: `ลงขาย ${def.name}${listedItem.plusLevel > 0 ? ` +${listedItem.plusLevel}` : ''} ×${qty} ราคา ${priceGold.toLocaleString()} G ในตลาดกลางแล้ว`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'buy') {
+        const listing = msg.listingId
+          ? serverDb.getMarketListings().find((l) => l.id === msg.listingId)
+          : undefined;
+        if (!listing) {
+          sendTo(ws, { type: 'notice', text: 'รายการสินค้านี้ถูกซื้อหรือยกเลิกไปแล้ว', tone: 'warning' });
+          return;
+        }
+        if (listing.sellerCharacterId === (player.characterId || player.id)) {
+          sendTo(ws, { type: 'notice', text: 'ไม่สามารถซื้อไอเทมของตัวเองได้ กรุณากดยกเลิกขายแทน', tone: 'warning' });
+          return;
+        }
+        if (player.gold < listing.priceGold) {
+          sendTo(ws, { type: 'notice', text: `เงินบิลล่าไม่พอ (ต้องการ ${listing.priceGold.toLocaleString()} G)`, tone: 'warning' });
+          return;
+        }
+        const removed = serverDb.deleteMarketListing(listing.id, true);
+        if (!removed) return;
+
+        player.gold -= removed.priceGold;
+        const buyerAct = getPlayerActivity(player, now);
+        buyerAct.dailyMarketTrades += 1;
+
+        const boughtItem: InventoryItem = { ...removed.item, uid: nextUid('inv') };
+        const def = getItemDef(boughtItem.itemId);
+        const canStack =
+          def &&
+          (def.category === 'consumable' || def.category === 'material' || def.category === 'scroll') &&
+          !boughtItem.wrappedItem &&
+          !boughtItem.debiumColor;
+        let deliveredToBag = false;
+        if (canStack) {
+          const existing = player.inventory.find((it) => it.itemId === boughtItem.itemId && !it.wrappedItem);
+          if (existing) {
+            existing.quantity += boughtItem.quantity;
+            deliveredToBag = true;
+          }
+        }
+        if (!deliveredToBag && player.inventory.length < 80) {
+          player.inventory.push(boughtItem);
+          deliveredToBag = true;
+        }
+        if (!deliveredToBag) {
+          deliverMailToCharacter(player.characterId || player.id, player.name, {
+            fromName: 'ตลาดกลางอสุรา',
+            subject: `สินค้าที่ซื้อ: ${removed.itemName}`,
+            body: `กระเป๋าเต็ม จึงจัดส่ง ${removed.itemName} ×${boughtItem.quantity} เข้าตู้จดหมายแทน`,
+            attachments: { items: [boughtItem] },
+            kind: 'market',
+          });
+        }
+
+        // Pay seller proceeds (minus 5% tax) via Mailbox so offline sellers get paid reliably
+        const sellerProceeds = Math.max(1, Math.floor(removed.priceGold * (1 - MARKET_TAX_RATE)));
+        deliverMailToCharacter(removed.sellerCharacterId, removed.sellerName, {
+          fromName: 'ตลาดกลางอสุรา',
+          subject: `ขาย ${removed.itemName} สำเร็จ!`,
+          body: `${player.name} ซื้อ ${removed.itemName} ×${removed.item.quantity} ในราคา ${removed.priceGold.toLocaleString()} G (หักภาษี 5% คงเหลือ ${sellerProceeds.toLocaleString()} G)`,
+          attachments: { gold: sellerProceeds },
+          kind: 'market',
+        });
+
+        // Update seller sales stats if online or persisted
+        const sellerOnline = Array.from(sessions.values()).find(
+          (s) => s.player && (s.player.characterId || s.player.id) === removed.sellerCharacterId,
+        );
+        if (sellerOnline?.player) {
+          const sAct = getPlayerActivity(sellerOnline.player, now);
+          sAct.totalMarketSales += 1;
+          sAct.dailyMarketTrades += 1;
+          sendTo(sellerOnline.ws, {
+            type: 'notice',
+            text: `ตลาดกลาง: ขาย ${removed.itemName} ให้ ${player.name} สำเร็จ! รับเงิน ${sellerProceeds.toLocaleString()} G ในตู้จดหมาย`,
+            tone: 'success',
+          });
+        } else {
+          const offlineSeller = serverDb.getCharacter(removed.sellerCharacterId);
+          if (offlineSeller) {
+            offlineSeller.activityStats = ensureFreshDailyActivityStats(offlineSeller.activityStats, now);
+            offlineSeller.activityStats.totalMarketSales += 1;
+            serverDb.saveCharacter(offlineSeller, true);
+          }
+        }
+
+        persistPlayer(player, true);
+        sendTo(ws, {
+          type: 'notice',
+          text: deliveredToBag
+            ? `ซื้อ ${removed.itemName} ×${boughtItem.quantity} สำเร็จ!`
+            : `ซื้อ ${removed.itemName} สำเร็จ! (กระเป๋าเต็ม ส่งเข้าตู้จดหมายแล้ว)`,
+          tone: 'success',
+        });
+      } else if (msg.action === 'cancel') {
+        const listing = msg.listingId
+          ? serverDb.getMarketListings().find((l) => l.id === msg.listingId)
+          : undefined;
+        if (!listing) return;
+        const isOwner =
+          listing.sellerCharacterId === (player.characterId || player.id) ||
+          listing.sellerAccountKey === (player.accountKey || 'default');
+        if (!isOwner) return;
+        const removed = serverDb.deleteMarketListing(listing.id, true);
+        if (!removed) return;
+        const retItem: InventoryItem = { ...removed.item, uid: nextUid('inv') };
+        if (player.inventory.length < 80) {
+          player.inventory.push(retItem);
+          sendTo(ws, { type: 'notice', text: `ยกเลิกขายและคืน ${removed.itemName} เข้ากระเป๋าแล้ว`, tone: 'info' });
+        } else {
+          deliverMailToCharacter(player.characterId || player.id, player.name, {
+            fromName: 'ตลาดกลางอสุรา',
+            subject: `คืนสินค้าที่ยกเลิก: ${removed.itemName}`,
+            body: 'กระเป๋าเต็มจึงส่งคืนสินค้าเข้าตู้จดหมาย',
+            attachments: { items: [retItem] },
+            kind: 'market',
+          });
+          sendTo(ws, { type: 'notice', text: `ยกเลิกขายและส่งคืน ${removed.itemName} เข้าจดหมายแล้ว`, tone: 'info' });
+        }
+        persistPlayer(player, true);
+      }
+      break;
+    }
+
+    case 'mail_action': {
+      const charId = player.characterId || player.id;
+      const mails = serverDb.getMailbox(charId);
+
+      const tryClaimMail = (mail: MailMessage): boolean => {
+        if (mail.claimed) return false;
+        const items = mail.attachments.items ?? [];
+        if (items.length > 0 && player.inventory.length + items.length > 80) {
+          return false;
+        }
+        if (mail.attachments.gold && mail.attachments.gold > 0) {
+          player.gold += Math.floor(mail.attachments.gold);
+        }
+        if (mail.attachments.cashGems && mail.attachments.cashGems > 0) {
+          player.cashGems = (player.cashGems ?? 0) + Math.floor(mail.attachments.cashGems);
+        }
+        for (const it of items) {
+          const def = getItemDef(it.itemId);
+          const canStack =
+            def &&
+            (def.category === 'consumable' || def.category === 'material' || def.category === 'scroll') &&
+            !it.wrappedItem &&
+            !it.debiumColor;
+          if (canStack) {
+            const ex = player.inventory.find((x) => x.itemId === it.itemId && !x.wrappedItem);
+            if (ex) {
+              ex.quantity += it.quantity;
+              continue;
+            }
+          }
+          player.inventory.push({ ...it, uid: nextUid('inv') });
+        }
+        mail.claimed = true;
+        mail.read = true;
+        return true;
+      };
+
+      if (msg.action === 'claim') {
+        const target = mails.find((m) => m.id === msg.mailId);
+        if (!target) return;
+        if (target.claimed) {
+          target.read = true;
+          serverDb.setMailbox(charId, mails, true);
+          return;
+        }
+        if (!tryClaimMail(target)) {
+          sendTo(ws, { type: 'notice', text: 'ช่องกระเป๋าไม่พอรับไอเทมในจดหมายนี้', tone: 'warning' });
+          return;
+        }
+        serverDb.setMailbox(charId, mails, true);
+        persistPlayer(player, true);
+        sendTo(ws, { type: 'notice', text: `รับพัสดุจาก "${target.subject}" สำเร็จ!`, tone: 'success' });
+      } else if (msg.action === 'claim_all') {
+        let claimedCount = 0;
+        let blocked = false;
+        for (const m of mails) {
+          if (m.claimed) {
+            m.read = true;
+            continue;
+          }
+          if (tryClaimMail(m)) {
+            claimedCount += 1;
+          } else {
+            blocked = true;
+          }
+        }
+        serverDb.setMailbox(charId, mails, true);
+        if (claimedCount > 0) persistPlayer(player, true);
+        sendTo(ws, {
+          type: 'notice',
+          text:
+            claimedCount > 0
+              ? `รับจดหมายทั้งหมด ${claimedCount} ฉบับสำเร็จ!${blocked ? ' (บางฉบับค้างรับเพราะกระเป๋าเต็ม)' : ''}`
+              : blocked
+                ? 'กระเป๋าเต็มไม่สามารถรับไอเทมจากจดหมายได้'
+                : 'ไม่มีจดหมายที่รอรับ',
+          tone: claimedCount > 0 ? 'success' : 'info',
+        });
+      } else if (msg.action === 'mark_read') {
+        for (const m of mails) m.read = true;
+        serverDb.setMailbox(charId, mails, true);
+      } else if (msg.action === 'delete') {
+        const next = mails.filter((m) => m.id !== msg.mailId);
+        serverDb.setMailbox(charId, next, true);
+      } else if (msg.action === 'send') {
+        const toName = String(msg.toName || '').trim();
+        const subject = String(msg.subject || 'พัสดุจากผู้เล่น').trim().slice(0, 50) || 'พัสดุจากผู้เล่น';
+        const body = String(msg.body || '').trim().slice(0, 200);
+        const sendGold = Math.max(0, Math.floor(Number(msg.goldAmount || 0)));
+        if (!toName) {
+          sendTo(ws, { type: 'notice', text: 'กรุณาระบุชื่อตัวละครผู้รับ', tone: 'warning' });
+          return;
+        }
+        const onlineTargetSess = findOnlineSession(toName);
+        const targetChar = onlineTargetSess?.player ?? serverDb.findCharacterByName(toName);
+        if (!targetChar) {
+          sendTo(ws, { type: 'notice', text: `ไม่พบตัวละครชื่อ "${toName}"`, tone: 'warning' });
+          return;
+        }
+        const targetCharId = targetChar.characterId || targetChar.id;
+        if (targetCharId === charId) {
+          sendTo(ws, { type: 'notice', text: 'ไม่สามารถส่งจดหมายถึงตัวเองได้', tone: 'warning' });
+          return;
+        }
+        const postage = 20;
+        if (player.gold < sendGold + postage) {
+          sendTo(ws, { type: 'notice', text: `เงินบิลล่าไม่พอ (ค่าส่ง ${postage} G + เงินแนบ ${sendGold.toLocaleString()} G)`, tone: 'warning' });
+          return;
+        }
+        const attachedItems: InventoryItem[] = [];
+        if (msg.itemUid) {
+          const iIdx = player.inventory.findIndex((it) => it.uid === msg.itemUid);
+          if (iIdx === -1) {
+            sendTo(ws, { type: 'notice', text: 'ไม่พบไอเทมที่ต้องการแนบในกระเป๋า', tone: 'warning' });
+            return;
+          }
+          const [removedItem] = player.inventory.splice(iIdx, 1);
+          attachedItems.push({ ...removedItem, uid: nextUid('mailitm') });
+        }
+        player.gold -= sendGold + postage;
+        deliverMailToCharacter(targetCharId, targetChar.name, {
+          fromName: player.name,
+          subject,
+          body: body || `ส่งพัสดุจาก ${player.name}`,
+          attachments: {
+            gold: sendGold > 0 ? sendGold : undefined,
+            items: attachedItems.length > 0 ? attachedItems : undefined,
+          },
+          kind: 'player',
+        });
+        persistPlayer(player, true);
+        if (onlineTargetSess) {
+          sendTo(onlineTargetSess.ws, {
+            type: 'notice',
+            text: `คุณได้รับจดหมายใหม่จาก ${player.name}: "${subject}"`,
+            tone: 'info',
+          });
+        }
+        sendTo(ws, { type: 'notice', text: `ส่งจดหมายถึง ${targetChar.name} สำเร็จ! (ค่าส่ง ${postage} G)`, tone: 'success' });
+      }
+      break;
+    }
+
+    case 'claim_mission': {
+      const mission = ASURA_MISSIONS.find((m) => m.id === msg.missionId);
+      if (!mission) return;
+      const act = getPlayerActivity(player, now);
+      const claimKey = getMissionClaimStorageKey(mission, now);
+      if (act.claimedMissionIds.includes(claimKey)) {
+        sendTo(ws, { type: 'notice', text: 'รับรางวัลภารกิจนี้ไปแล้ว', tone: 'info' });
+        return;
+      }
+      const prog = getMissionProgressValue(mission, act, player);
+      if (prog < mission.target) {
+        sendTo(ws, {
+          type: 'notice',
+          text: `ความคืบหน้ายังไม่ครบ (${prog}/${mission.target})`,
+          tone: 'warning',
+        });
+        return;
+      }
+      if (mission.rewardItemId && !canAddItemsToInventory(player, [{ itemId: mission.rewardItemId, qty: mission.rewardItemQty ?? 1 }])) {
+        sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องก่อนรับรางวัล', tone: 'warning' });
+        return;
+      }
+
+      act.claimedMissionIds.push(claimKey);
+      player.gold += mission.rewardGold;
+      player.cashGems = (player.cashGems ?? 0) + mission.rewardCashGems;
+      if (mission.rewardHonor) {
+        act.honorPoints += mission.rewardHonor;
+      }
+      if (mission.rewardExp > 0) {
+        applyExpAndLevelUp(player, mission.rewardExp);
+      }
+      if (mission.rewardItemId) {
+        addItemToInventory(player, mission.rewardItemId, mission.rewardItemQty ?? 1, 0);
+      }
+      persistPlayer(player, true);
+      sendTo(ws, {
+        type: 'notice',
+        text: `รับรางวัล "${mission.title}" สำเร็จ! (+${mission.rewardGold.toLocaleString()} G · +${mission.rewardCashGems} โซล)`,
+        tone: 'success',
+      });
+      break;
+    }
   }
 }
 
@@ -5621,12 +6866,557 @@ function handleGmCommand(ws: WebSocket, player: PlayerState, rawCommand: string,
   persistPlayer(player, false);
 }
 
+function applyStatusEffectToMob(mob: MonsterEntity, skill: SkillDef, sourcePlayerId: string, now: number) {
+  const st = skill.applyStatus;
+  if (!st) return;
+  if (Math.random() > st.chance) return;
+  if (!mob.statusEffects) mob.statusEffects = [];
+  const labelMap: Record<string, string> = {
+    stun: 'มึนงง!',
+    freeze: 'แช่แข็ง!',
+    poison: 'ติดพิษ!',
+    bleed: 'เลือดออก!',
+    burn: 'เผาไหม้!',
+    slow: 'ช้าลง!',
+    curse_mark: 'คำสาปอาทรัม!',
+  };
+  if (st.kind === 'curse_mark') {
+    const existingCount = mob.statusEffects.filter((e) => e.kind === 'curse_mark' && e.until > now).length;
+    if (existingCount >= 3) {
+      const oldest = mob.statusEffects.find((e) => e.kind === 'curse_mark');
+      if (oldest) oldest.until = now + st.durationMs;
+    } else {
+      mob.statusEffects.push({
+        kind: 'curse_mark',
+        until: now + st.durationMs,
+        potency: st.potency ?? 0.45,
+        sourcePlayerId,
+      });
+    }
+  } else {
+    mob.statusEffects = mob.statusEffects.filter((e) => e.kind !== st.kind);
+    mob.statusEffects.push({
+      kind: st.kind,
+      until: now + st.durationMs,
+      potency: st.potency ?? 0.3,
+      sourcePlayerId,
+      nextTickAt: now + 1000,
+    });
+  }
+  addFloatingText(mob.mapId, {
+    x: mob.x + (Math.random() - 0.5) * 14,
+    y: mob.y - 44,
+    text: labelMap[st.kind] ?? st.kind,
+    tone: st.kind === 'curse_mark' ? 'magic' : st.kind === 'stun' || st.kind === 'freeze' ? 'crit' : 'normal',
+  });
+}
+
+function executeResolvedSkill(
+  ws: WebSocket,
+  session: ClientSession,
+  player: PlayerState,
+  skillId: string,
+  targetX: number,
+  targetY: number,
+  targetMonsterUid: string | undefined,
+  now: number,
+) {
+  const cls = CLASSES[player.classId];
+  const baseSkill = findJobSkillById(player.classId, skillId);
+  if (!baseSkill) return;
+
+  const skillLv = Math.max(1, getEffectiveSkillLevel(player.classId, baseSkill.id, player.skillLevels));
+  const eff = getSkillEffectiveStats(baseSkill, skillLv);
+  const skill: SkillDef = {
+    ...baseSkill,
+    multiplier: eff.multiplier,
+    mpCost: eff.mpCost,
+    cooldownMs: eff.cooldownMs,
+  };
+
+  if (now < (player.skillCooldowns[skill.id] ?? 0)) return;
+  if (player.mp < skill.mpCost) {
+    sendTo(ws, { type: 'notice', text: 'MP ไม่เพียงพอสำหรับใช้สกิลนี้', tone: 'warning' });
+    return;
+  }
+
+  player.mp -= skill.mpCost;
+  player.skillCooldowns[skill.id] = now + skill.cooldownMs;
+  session.lastSwingAt = now;
+  player.lastCastAt = now;
+  session.lastAttackVfx = skill.vfxStyle;
+
+  const derived = calculateDerivedStats(
+    player.baseStats,
+    player.level,
+    player.equipped,
+    player.classId,
+    player.buffUntil > now ? (player.activeBuffProfile ?? true) : false,
+    player.collectedSpirits,
+    player.race,
+    player.fashion,
+    player.activePet,
+    player.mountRank ?? 0,
+    player.skillLevels,
+    player.c3UnlockedJobs,
+  );
+
+  let bloodSacrificeBonus = 1;
+  if (skill.specialMechanic === 'blood_sacrifice' && player.hp > player.maxHp * 0.15) {
+    const sac = Math.max(10, Math.round(player.hp * 0.12));
+    player.hp = Math.max(1, player.hp - sac);
+    bloodSacrificeBonus = 1.25;
+    addFloatingText(player.mapId, { x: player.x, y: player.y - 42, text: `สังเวย -${sac} HP`, tone: 'player_hurt' });
+  }
+
+  if (skill.specialMechanic === 'stealth') {
+    for (const mob of monstersByMap[player.mapId]) {
+      if (mob.targetPlayerId === player.id) {
+        mob.targetPlayerId = null;
+        mob.aiState = 'idle';
+      }
+    }
+  }
+
+  if (skill.specialMechanic === 'time_stop_invuln') {
+    player.invulnUntil = now + (skill.durationMs ?? 3500);
+    const freezeRadius = Math.max(180, skill.aoeRadius);
+    for (const mob of monstersByMap[player.mapId]) {
+      if (!mob.alive) continue;
+      if (Math.hypot(mob.x - player.x, mob.y - player.y) <= freezeRadius) {
+        applyStatusEffectToMob(mob, skill, player.id, now);
+      }
+    }
+  }
+
+  if (skill.kind === 'buff') {
+    const durationMs = skill.durationMs ?? 18000;
+    const profile = skill.buffProfile ?? 'rally';
+    player.buffUntil = now + durationMs;
+    player.activeBuffProfile = profile;
+    refreshPlayerVitals(player);
+
+    const isPartyBuff =
+      skill.aoeRadius >= 150 &&
+      (profile === 'rally' ||
+        profile === 'elemental_field' ||
+        profile === 'fountain' ||
+        profile === 'guard' ||
+        profile === 'holy_ward');
+
+    if (isPartyBuff) {
+      const mapPeers = getPlayersOnMap(player.mapId);
+      const buffRadius = Math.max(190, skill.aoeRadius);
+      for (const peer of mapPeers) {
+        if (!peer.player || peer.player.hp <= 0) continue;
+        if (Math.hypot(peer.player.x - player.x, peer.player.y - player.y) <= buffRadius) {
+          peer.player.buffUntil = now + durationMs;
+          peer.player.activeBuffProfile = profile;
+          refreshPlayerVitals(peer.player);
+
+          if (profile === 'fountain') {
+            const hpGain = Math.max(25, Math.round(peer.player.maxHp * 0.22));
+            const mpGain = Math.max(20, Math.round(peer.player.maxMp * 0.32));
+            peer.player.hp = Math.min(peer.player.maxHp, peer.player.hp + hpGain);
+            peer.player.mp = Math.min(peer.player.maxMp, peer.player.mp + mpGain);
+            addFloatingText(player.mapId, { x: peer.player.x, y: peer.player.y - 36, text: `+${hpGain} HP +${mpGain} MP`, tone: 'heal' });
+          } else if (skill.id === 'centurion_spirit_8950' && peer.player.id === player.id) {
+            peer.player.hp = peer.player.maxHp;
+            peer.player.mp = peer.player.maxMp;
+            addFloatingText(player.mapId, { x: peer.player.x, y: peer.player.y - 36, text: `${skill.name}! (ฟื้นเต็ม)`, tone: 'heal' });
+          } else {
+            addFloatingText(player.mapId, { x: peer.player.x, y: peer.player.y - 34, text: getBuffProfileLabel(profile), tone: 'heal' });
+          }
+        }
+      }
+    } else {
+      const healAmt =
+        skill.multiplier > 0 && skill.specialMechanic !== 'time_stop_invuln'
+          ? Math.round(derived.maxHp * Math.min(0.45, Math.max(0.1, skill.multiplier)))
+          : 0;
+      if (healAmt > 0) {
+        player.hp = Math.min(player.maxHp, player.hp + healAmt);
+      }
+      addFloatingText(player.mapId, {
+        x: player.x,
+        y: player.y - 34,
+        text: `${skill.name}! (${getBuffProfileLabel(profile)})`,
+        tone: 'heal',
+      });
+    }
+
+    if (skill.id === 'berserker_spirit_8250' && skill.aoeRadius > 0) {
+      for (const mob of monstersByMap[player.mapId]) {
+        if (!isMobVisibleToPlayer(mob, player)) continue;
+        const mDef = MONSTERS[mob.monsterId];
+        if (!mDef) continue;
+        if (Math.hypot(mob.x - player.x, mob.y - player.y) <= skill.aoeRadius + (mDef.radius ?? 20)) {
+          const burstDmg = Math.max(15, Math.round(derived.atk * 1.15));
+          const dealt = recordDamageAndCheckBossPhase(mob, mDef, player, burstDmg, now);
+          addFloatingText(player.mapId, { x: mob.x, y: mob.y - 24, text: `-${dealt}`, tone: 'crit' });
+          if (mob.hp <= 0) handleMonsterDeath(mob, player, now);
+        }
+      }
+      applyPvpAndSiegeHit(player, derived.atk * 1.15, skill.aoeRadius, player.x, player.y, false, now);
+    }
+
+    addEffect(player.mapId, {
+      kind: 'buff',
+      vfxStyle: skill.vfxStyle ?? 'buff_rally',
+      asuraEffectName: skill.asuraEffectName,
+      skillName: skill.name,
+      x: player.x,
+      y: player.y,
+      radius: Math.max(82, skill.aoeRadius),
+      color: skill.color,
+    });
+    return;
+  }
+
+  if (skill.kind === 'heal') {
+    const healAmt = Math.round((derived.matk * 1.45 + player.level * 14) * skill.multiplier);
+    const healRadius = Math.max(150, skill.aoeRadius);
+    const mapPeers = getPlayersOnMap(player.mapId);
+    for (const peer of mapPeers) {
+      if (!peer.player) continue;
+      if (Math.hypot(peer.player.x - player.x, peer.player.y - player.y) <= healRadius) {
+        if (peer.player.hp <= 0) {
+          if (skill.specialMechanic === 'revive_ally') {
+            peer.player.hp = Math.max(1, Math.round(peer.player.maxHp * 0.45));
+            peer.player.mp = Math.max(peer.player.mp, Math.round(peer.player.maxMp * 0.35));
+            addFloatingText(player.mapId, { x: peer.player.x, y: peer.player.y - 38, text: `คืนชีพ! +${peer.player.hp} HP`, tone: 'heal' });
+          }
+          continue;
+        }
+        peer.player.hp = Math.min(peer.player.maxHp, peer.player.hp + healAmt);
+        addFloatingText(player.mapId, { x: peer.player.x, y: peer.player.y - 34, text: `+${healAmt}`, tone: 'heal' });
+      }
+    }
+    addEffect(player.mapId, {
+      kind: 'heal',
+      vfxStyle: skill.vfxStyle ?? 'heal_light',
+      asuraEffectName: skill.asuraEffectName,
+      skillName: skill.name,
+      x: player.x,
+      y: player.y,
+      radius: healRadius,
+      color: skill.color,
+    });
+    return;
+  }
+
+  const wasStealthed = player.buffUntil > now && player.activeBuffProfile === 'stealth';
+  const ambushMult = wasStealthed ? 1.35 : 1;
+
+  if (skill.kind === 'dash') {
+    const dx = targetX - player.x;
+    const dy = targetY - player.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const dashRange = Math.max(120, skill.range || 160);
+    const steps = Math.max(4, Math.ceil(dashRange / 20));
+    let curX = player.x;
+    let curY = player.y;
+    for (let s = 1; s <= steps; s += 1) {
+      const stepPos = resolveMapPosition(
+        player.mapId,
+        curX + (dx / len) * (dashRange / steps),
+        curY + (dy / len) * (dashRange / steps),
+        18,
+        curX,
+        curY,
+      );
+      if (Math.hypot(stepPos.x - curX, stepPos.y - curY) < 2) break;
+      curX = stepPos.x;
+      curY = stepPos.y;
+    }
+    const resolved = { x: curX, y: curY };
+    addEffect(player.mapId, {
+      kind: 'dash',
+      vfxStyle: skill.vfxStyle ?? 'dash_strike',
+      asuraEffectName: skill.asuraEffectName,
+      skillName: skill.name,
+      dirX: dx / len,
+      dirY: dy / len,
+      x: player.x,
+      y: player.y,
+      targetX: resolved.x,
+      targetY: resolved.y,
+      radius: Math.max(70, skill.aoeRadius),
+      color: skill.color,
+    });
+    player.x = resolved.x;
+    player.y = resolved.y;
+    player.dirX = dx / len;
+    player.dirY = dy / len;
+    if (wasStealthed) {
+      player.buffUntil = 0;
+      player.activeBuffProfile = null;
+      refreshPlayerVitals(player);
+    } else if (player.buffUntil <= now && skill.buffProfile) {
+      player.buffUntil = now + (skill.durationMs ?? 7000);
+      player.activeBuffProfile = skill.buffProfile;
+      refreshPlayerVitals(player);
+    }
+    const dashRadius = Math.max(85, skill.aoeRadius);
+    const dashElement = skill.element ?? inferSkillElement(skill.name, player.activeElement ?? 'ปกติ');
+    for (const mob of monstersByMap[player.mapId]) {
+      if (!isMobVisibleToPlayer(mob, player)) continue;
+      const mDef = MONSTERS[mob.monsterId];
+      if (!mDef) continue;
+      if (Math.hypot(mob.x - resolved.x, mob.y - resolved.y) <= dashRadius + (mDef.radius ?? 20)) {
+        const effTargetDef = skill.specialMechanic === 'armor_pierce' ? Math.round(mDef.def * 0.45) : mDef.def;
+        const res = calculateDamage({
+          atkPower: skill.isMagic ? derived.matk : derived.atk,
+          targetDef: effTargetDef,
+          attackerHit: derived.hit + 24,
+          targetFlee: mDef.flee,
+          critChance: wasStealthed ? 1 : derived.critChance + 0.12,
+          critMultiplier: derived.critMultiplier,
+          skillMultiplier: Math.max(1.2, skill.multiplier) * ambushMult,
+          isMagic: skill.isMagic,
+          attackerElement: dashElement,
+          targetElement: mDef.element,
+        });
+        if (!res.isMiss) {
+          const dealt = recordDamageAndCheckBossPhase(mob, mDef, player, res.damage, now);
+          const weakTag = res.elementRelation === 'weak' ? ' แพ้ธาตุ!' : '';
+          addFloatingText(player.mapId, {
+            x: mob.x,
+            y: mob.y - 30,
+            text: `${dealt}${res.isCrit ? '!' : ''}${weakTag}`,
+            tone: res.isCrit ? 'crit' : 'normal',
+          });
+          applyStatusEffectToMob(mob, skill, player.id, now);
+          if (mob.hp <= 0) handleMonsterDeath(mob, player, now);
+        }
+      }
+    }
+    applyPvpAndSiegeHit(
+      player,
+      (skill.isMagic ? derived.matk : derived.atk) * Math.max(1.2, skill.multiplier) * ambushMult,
+      dashRadius,
+      resolved.x,
+      resolved.y,
+      skill.isMagic,
+      now,
+    );
+    return;
+  }
+
+  let castX = targetX;
+  let castY = targetY;
+  const effectiveRange = Math.max(80, skill.range);
+  const distToTarget = Math.hypot(castX - player.x, castY - player.y);
+  if (skill.range <= 0) {
+    castX = player.x;
+    castY = player.y;
+  } else if (distToTarget > effectiveRange) {
+    const ratio = effectiveRange / distToTarget;
+    castX = player.x + (castX - player.x) * ratio;
+    castY = player.y + (castY - player.y) * ratio;
+  }
+  if (!skill.isMagic && skill.range <= 165 && skill.aoeRadius >= 110) {
+    castX = player.x;
+    castY = player.y;
+  }
+
+  const resolvedStyle: SkillVfxStyle =
+    skill.vfxStyle ?? (skill.isSpiritSkill ? 'spirit_nova' : skill.isMagic ? 'fire_pillar' : 'slash');
+  const isProjectileSkill =
+    resolvedStyle === 'arrow_shot' ||
+    resolvedStyle === 'bullet_shot' ||
+    resolvedStyle === 'magic_arrow' ||
+    resolvedStyle === 'magic_bolt' ||
+    resolvedStyle === 'rock_throw' ||
+    resolvedStyle === 'coin_toss';
+
+  const fxKind: CombatEffectEvent['kind'] = isProjectileSkill
+    ? 'projectile'
+    : skill.isSpiritSkill
+      ? 'holy_nova'
+      : skill.isMagic
+        ? 'firestorm'
+        : cls.attackRange >= 180
+          ? 'arrow_rain'
+          : 'slash';
+
+  addEffect(player.mapId, {
+    kind: fxKind,
+    vfxStyle: resolvedStyle,
+    asuraEffectName: skill.asuraEffectName,
+    hitCount: skill.hitCount,
+    dirX: castX - player.x,
+    dirY: castY - player.y,
+    skillName: skill.name,
+    x: isProjectileSkill ? player.x : castX,
+    y: isProjectileSkill ? player.y - 12 : castY,
+    targetX: castX,
+    targetY: isProjectileSkill ? castY - 12 : castY,
+    radius: Math.max(70, skill.aoeRadius),
+    color: skill.color,
+  });
+
+  const skillElement = skill.element ?? inferSkillElement(skill.name, player.activeElement ?? 'ปกติ');
+  const mobs = monstersByMap[player.mapId];
+  const targets: MonsterEntity[] = [];
+
+  if (skill.aoeRadius <= 75) {
+    let picked: MonsterEntity | undefined;
+    if (targetMonsterUid) {
+      const sel = mobs.find((m) => m.uid === targetMonsterUid && isMobVisibleToPlayer(m, player));
+      if (sel) {
+        const r = MONSTERS[sel.monsterId]?.radius ?? 20;
+        if (Math.hypot(sel.x - player.x, sel.y - player.y) - r <= effectiveRange + 70) {
+          picked = sel;
+        }
+      }
+    }
+    if (!picked) {
+      let bestDist = 110;
+      for (const mob of mobs) {
+        if (!isMobVisibleToPlayer(mob, player)) continue;
+        const r = MONSTERS[mob.monsterId]?.radius ?? 20;
+        const d = Math.hypot(mob.x - castX, mob.y - castY) - r;
+        if (d < bestDist) {
+          bestDist = d;
+          picked = mob;
+        }
+      }
+    }
+    if (picked) targets.push(picked);
+  } else {
+    for (const mob of mobs) {
+      if (!isMobVisibleToPlayer(mob, player)) continue;
+      const mDef = MONSTERS[mob.monsterId];
+      const d = Math.hypot(mob.x - castX, mob.y - castY) - (mDef?.radius ?? 20);
+      if (d <= Math.max(70, skill.aoeRadius)) {
+        targets.push(mob);
+      }
+    }
+  }
+
+  if (wasStealthed) {
+    player.buffUntil = 0;
+    player.activeBuffProfile = null;
+    refreshPlayerVitals(player);
+  }
+
+  const hits = Math.max(1, Math.min(6, skill.hitCount ?? 1));
+  let totalDealtAll = 0;
+
+  for (const mob of targets) {
+    const mDef = MONSTERS[mob.monsterId];
+    let mobTotalDmg = 0;
+    let anyCrit = false;
+    let weakTag = '';
+    let hitsLanded = 0;
+
+    const effDef = skill.specialMechanic === 'armor_pierce' ? Math.round(mDef.def * 0.45) : mDef.def;
+    const isMobFrozen = (mob.statusEffects ?? []).some((e) => e.kind === 'freeze' && e.until > now);
+    const frozenBonus =
+      isMobFrozen && (skillElement === 'ธาตุไฟ' || skillElement === 'ธาตุลม' || skillElement === 'ธาตุดิน') ? 1.25 : 1;
+
+    let curseBurstBonus = 1;
+    let detonatedCount = 0;
+    if (skill.specialMechanic === 'curse_detonate' && mob.statusEffects?.length) {
+      detonatedCount = mob.statusEffects.filter((e) => e.kind === 'curse_mark' && e.until > now).length;
+      if (detonatedCount > 0) {
+        mob.statusEffects = mob.statusEffects.filter((e) => e.kind !== 'curse_mark');
+        curseBurstBonus = 1 + detonatedCount * 0.45;
+      }
+    }
+
+    const totalScale = (skill.multiplier / hits) * ambushMult * bloodSacrificeBonus * frozenBonus * curseBurstBonus;
+
+    for (let h = 0; h < hits; h += 1) {
+      const res = calculateDamage({
+        atkPower: skill.isMagic ? derived.matk : derived.atk,
+        targetDef: effDef,
+        attackerHit: derived.hit + 18,
+        targetFlee: mDef.flee,
+        critChance: wasStealthed ? 1 : derived.critChance + (cls.attackRange >= 200 ? 0.1 : 0.05),
+        critMultiplier: derived.critMultiplier,
+        skillMultiplier: totalScale,
+        isMagic: skill.isMagic,
+        attackerElement: skillElement,
+        targetElement: mDef.element,
+      });
+      if (!res.isMiss) {
+        hitsLanded += 1;
+        mobTotalDmg += res.damage;
+        if (res.isCrit) anyCrit = true;
+        if (res.elementRelation === 'weak') weakTag = ' แพ้ธาตุ!';
+      }
+    }
+
+    if (hitsLanded === 0) {
+      addFloatingText(player.mapId, { x: mob.x, y: mob.y - 26, text: 'MISS', tone: 'miss' });
+    } else {
+      const dealt = recordDamageAndCheckBossPhase(mob, mDef, player, mobTotalDmg, now);
+      totalDealtAll += dealt;
+      const hitBadge = hits > 1 ? ` (${hits}ฮิต)` : '';
+      const detTag = detonatedCount > 0 ? ` ระเบิดคำสาปx${detonatedCount}!` : '';
+      addFloatingText(player.mapId, {
+        x: mob.x + (Math.random() - 0.5) * 16,
+        y: mob.y - 30,
+        text: `${dealt}${anyCrit ? '!' : ''}${hitBadge}${weakTag}${detTag}`,
+        tone: anyCrit ? 'crit' : skill.isMagic ? 'magic' : 'normal',
+      });
+      applyStatusEffectToMob(mob, skill, player.id, now);
+      if (mob.hp <= 0) {
+        handleMonsterDeath(mob, player, now);
+      }
+    }
+  }
+
+  applyPvpAndSiegeHit(
+    player,
+    (skill.isMagic ? derived.matk : derived.atk) * skill.multiplier * ambushMult * bloodSacrificeBonus,
+    Math.max(85, skill.aoeRadius || 70),
+    castX,
+    castY,
+    skill.isMagic,
+    now,
+  );
+
+  if (totalDealtAll > 0) {
+    if (skill.drainHpPct && skill.drainHpPct > 0) {
+      const drainHp = Math.max(8, Math.round(totalDealtAll * skill.drainHpPct));
+      player.hp = Math.min(player.maxHp, player.hp + drainHp);
+      addFloatingText(player.mapId, { x: player.x, y: player.y - 34, text: `+${drainHp} HP`, tone: 'heal' });
+    }
+    if (skill.drainMpPct && skill.drainMpPct > 0) {
+      const drainMp = Math.max(6, Math.round(totalDealtAll * skill.drainMpPct));
+      player.mp = Math.min(player.maxMp, player.mp + drainMp);
+      addFloatingText(player.mapId, { x: player.x + 14, y: player.y - 44, text: `+${drainMp} MP`, tone: 'magic' });
+    }
+  }
+}
+
 // Authoritative 20Hz World Simulation Loop
 let tickCount = 0;
 setInterval(() => {
   const now = Date.now();
   tickCount += 1;
   const dt = 0.05; // 50ms
+
+  // Resolve active player skill casts & movement interrupts
+  for (const s of sessions.values()) {
+    const p = s.player;
+    if (!p) continue;
+    if (p.casting) {
+      if (p.hp <= 0) {
+        p.casting = null;
+      } else if (Math.hypot(p.x - p.casting.startX, p.y - p.casting.startY) > 18) {
+        p.casting = null;
+        addFloatingText(p.mapId, { x: p.x, y: p.y - 38, text: 'ยกเลิกร่าย!', tone: 'miss' });
+      } else if (now >= p.casting.completesAt) {
+        const c = p.casting;
+        p.casting = null;
+        executeResolvedSkill(s.ws, s, p, c.skillId, c.targetX, c.targetY, c.targetMonsterUid, now);
+      }
+    }
+  }
 
   // Passive HP/MP regen once per second (every 20 ticks, including Soul Gem/Fusion HP/MP regen)
   if (tickCount % 20 === 0) {
@@ -5650,6 +7440,8 @@ setInterval(() => {
         p.fashion,
         p.activePet,
         p.mountRank ?? 0,
+        p.skillLevels,
+        p.c3UnlockedJobs,
       );
       const hpRegen =
         (inTown ? Math.max(6, Math.round(p.maxHp * 0.04)) : Math.max(2, Math.round(p.maxHp * 0.01))) +
@@ -5664,6 +7456,49 @@ setInterval(() => {
 
   if (tickCount % 10 === 0) {
     cachedBossStatuses = buildBossStatuses(now);
+  }
+  if (tickCount % 100 === 0) {
+    cachedRankings = buildServerRankings(now);
+  }
+  if (tickCount % 5 === 0) {
+    for (const [ownerId, run] of Array.from(towerRunsByPlayerId.entries())) {
+      if (run.status === 'fighting' && now >= run.expiresAt) {
+        cleanupTowerRunForPlayer(ownerId);
+        const ownerSess = findSessionByPlayerId(ownerId);
+        if (ownerSess?.player) {
+          const p = ownerSess.player;
+          if (p.mapId === 'trial_tower') {
+            p.mapId = 'town';
+            p.x = MAPS.town.spawnX;
+            p.y = MAPS.town.spawnY;
+            p.isMoving = false;
+          }
+          refreshPlayerVitals(p);
+          p.hp = p.maxHp;
+          p.mp = p.maxMp;
+          sendTo(ownerSess.ws, {
+            type: 'notice',
+            text: `หมดเวลาท้าทายหอคอยอสุราชั้นที่ ${run.floor} — กลับสู่เมืองเซาท์เทิร์นฟอร์ท`,
+            tone: 'warning',
+          });
+        }
+      }
+    }
+    for (const [duelId, duel] of Array.from(duelsById.entries())) {
+      if (now >= duel.expiresAt) {
+        duelsById.delete(duelId);
+        const sA = findSessionByPlayerId(duel.challengerId);
+        const sB = findSessionByPlayerId(duel.opponentId);
+        for (const s of [sA, sB]) {
+          if (!s?.player) continue;
+          s.player.activeDuelId = null;
+          refreshPlayerVitals(s.player);
+          s.player.hp = s.player.maxHp;
+          s.player.mp = s.player.maxMp;
+          sendTo(s.ws, { type: 'notice', text: 'หมดเวลาประลอง 1v1 — เสมอกัน!', tone: 'info' });
+        }
+      }
+    }
   }
 
   // Update Monsters, Gathering Nodes & Loot per Map
@@ -5690,12 +7525,26 @@ setInterval(() => {
     if (mapPlayers.length === 0) {
       pendingEffects[mapId].length = 0;
       pendingTexts[mapId].length = 0;
-      for (const mob of mobs) {
+      for (let mi = mobs.length - 1; mi >= 0; mi -= 1) {
+        const mob = mobs[mi];
         const mDef = MONSTERS[mob.monsterId];
         if (!mDef) continue;
+        if (mob.towerOwnerId || temporaryMobUids.has(mob.uid)) {
+          if (!mob.alive) {
+            temporaryMobUids.delete(mob.uid);
+            mobDamageMap.delete(mob.uid);
+            mobs.splice(mi, 1);
+          }
+          continue;
+        }
         if (!mob.alive && now >= mob.respawnAt) {
           mob.alive = true;
           mob.hp = mDef.maxHp;
+          mob.bossPhase = 1;
+          mob.bossShieldHp = 0;
+          mob.bossEnragedUntil = 0;
+          mob.mvpTop = undefined;
+          mobDamageMap.delete(mob.uid);
           mob.x = mob.homeX;
           mob.y = mob.homeY;
           mob.aiState = 'idle';
@@ -5730,13 +7579,22 @@ setInterval(() => {
       if (!mDef) continue;
 
       if (!mob.alive) {
+        if (mob.towerOwnerId || temporaryMobUids.has(mob.uid)) {
+          continue;
+        }
         if (now >= mob.respawnAt) {
           mob.alive = true;
           mob.hp = mDef.maxHp;
+          mob.bossPhase = 1;
+          mob.bossShieldHp = 0;
+          mob.bossEnragedUntil = 0;
+          mob.mvpTop = undefined;
+          mobDamageMap.delete(mob.uid);
           mob.x = mob.homeX;
           mob.y = mob.homeY;
           mob.aiState = 'idle';
           mob.targetPlayerId = null;
+          mob.statusEffects = [];
           if (mDef.isBoss && mDef.rank === 'บอส' && !ALIAS_WIKI_SLUGS.has(mapId)) {
             broadcastChat({
               id: nextUid('chat'),
@@ -5750,11 +7608,48 @@ setInterval(() => {
         continue;
       }
 
-      // Find nearest alive target
+      // Tick and prune Monster Status Ailments (poison/bleed/burn/stun/freeze/slow)
+      if (mob.statusEffects && mob.statusEffects.length > 0) {
+        mob.statusEffects = mob.statusEffects.filter((e) => e.until > now);
+        for (const eff of mob.statusEffects) {
+          if ((eff.kind === 'poison' || eff.kind === 'bleed' || eff.kind === 'burn') && now >= (eff.nextTickAt ?? 0)) {
+            eff.nextTickAt = now + 1000;
+            const srcPlayer = eff.sourcePlayerId ? findSessionByPlayerId(eff.sourcePlayerId)?.player : undefined;
+            const baseStat = srcPlayer ? Math.max(srcPlayer.level * 5, 30) : 40;
+            const pctCap = Math.min(Math.round(mob.maxHp * 0.025), mDef.isBoss ? 480 : 320);
+            const dotDmg = Math.max(10, Math.min(pctCap, Math.round(baseStat * (0.85 + eff.potency) + mob.maxHp * 0.012)));
+            mob.hp = Math.max(0, mob.hp - dotDmg);
+            mob.lastHitAt = now;
+            addFloatingText(mapId, {
+              x: mob.x + (Math.random() - 0.5) * 14,
+              y: mob.y - 24,
+              text: `${eff.kind === 'poison' ? 'พิษ' : eff.kind === 'bleed' ? 'เลือดออก' : 'เผา'} -${dotDmg}`,
+              tone: eff.kind === 'burn' ? 'crit' : 'magic',
+            });
+            if (mob.hp <= 0) {
+              const killer = srcPlayer ?? mapPlayers.find((ps) => ps.player)?.player;
+              if (killer) handleMonsterDeath(mob, killer, now);
+              break;
+            }
+          }
+        }
+        if (!mob.alive) continue;
+      }
+
+      const activeStatuses = mob.statusEffects ?? [];
+      if (activeStatuses.some((e) => e.kind === 'stun' || e.kind === 'freeze')) {
+        if (mob.aiState === 'windup') mob.aiState = 'chase';
+        continue;
+      }
+      const mobSpeedScale = activeStatuses.some((e) => e.kind === 'slow') ? 0.55 : 1;
+
+      // Find nearest alive target (ignoring stealthed players and non-owners in trial_tower)
       let targetSession: ClientSession | undefined;
-      let bestDist = mDef.aggroRange;
+      let bestDist = mob.towerOwnerId ? 900 : mDef.aggroRange;
       for (const s of mapPlayers) {
         if (!s.player || s.player.hp <= 0) continue;
+        if (mob.towerOwnerId && s.player.id !== mob.towerOwnerId) continue;
+        if (s.player.buffUntil > now && s.player.activeBuffProfile === 'stealth') continue;
         const d = Math.hypot(s.player.x - mob.x, s.player.y - mob.y);
         if (s.player.id === mob.targetPlayerId && d < mDef.aggroRange * 1.45) {
           targetSession = s;
@@ -5773,7 +7668,7 @@ setInterval(() => {
         // Gently return near home
         const homeDist = Math.hypot(mob.homeX - mob.x, mob.homeY - mob.y);
         if (homeDist > 25) {
-          const speed = mDef.moveSpeed * 0.55 * dt;
+          const speed = mDef.moveSpeed * 0.55 * mobSpeedScale * dt;
           const nx = mob.x + ((mob.homeX - mob.x) / homeDist) * speed;
           const ny = mob.y + ((mob.homeY - mob.y) / homeDist) * speed;
           const resolved = resolveMapPosition(mapId, nx, ny, mDef.radius, mob.x, mob.y);
@@ -5816,11 +7711,13 @@ setInterval(() => {
               }
             }
           } else if (mob.windupKind === 'aoe') {
-            addEffect(mapId, { kind: 'boss_slam', asuraEffectName: 'asura_earth_scream', x: mob.windupX, y: mob.windupY, radius: 165, color: '#ef4444' });
+            const aoeRadius = mob.bossPhase === 3 ? 205 : 165;
+            addEffect(mapId, { kind: 'boss_slam', asuraEffectName: 'asura_earth_scream', x: mob.windupX, y: mob.windupY, radius: aoeRadius, color: '#ef4444' });
             for (const ps of mapPlayers) {
               if (!ps.player || ps.player.hp <= 0) continue;
-              if (Math.hypot(ps.player.x - mob.windupX, ps.player.y - mob.windupY) <= 165) {
-                applyMonsterHit(mob, mDef, ps.player, 1.5, mapId, now);
+              if (mob.towerOwnerId && ps.player.id !== mob.towerOwnerId) continue;
+              if (Math.hypot(ps.player.x - mob.windupX, ps.player.y - mob.windupY) <= aoeRadius) {
+                applyMonsterHit(mob, mDef, ps.player, mob.bossPhase === 3 ? 1.68 : 1.5, mapId, now);
               }
             }
           } else if (mob.windupKind === 'orb') {
@@ -5843,7 +7740,7 @@ setInterval(() => {
             }
           }
           mob.aiState = 'recover';
-          mob.windupUntil = now + mDef.attackCooldownMs;
+          mob.windupUntil = now + (mob.bossPhase === 3 ? Math.round(mDef.attackCooldownMs * 0.72) : mDef.attackCooldownMs);
         }
         continue;
       }
@@ -5856,17 +7753,17 @@ setInterval(() => {
       }
 
       // Movement & Attack Initiation by MonsterBehavior
+      const effMobSpeed = mDef.moveSpeed * mobSpeedScale;
       if (mDef.behavior === 'kiter') {
         if (dist < 120) {
-          // Back away
-          const nx = mob.x - (dx / dist) * mDef.moveSpeed * dt;
-          const ny = mob.y - (dy / dist) * mDef.moveSpeed * dt;
+          const nx = mob.x - (dx / dist) * effMobSpeed * dt;
+          const ny = mob.y - (dy / dist) * effMobSpeed * dt;
           const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius, mob.x, mob.y);
           mob.x = resPos.x;
           mob.y = resPos.y;
         } else if (dist > mDef.attackRange - 20) {
-          const nx = mob.x + (dx / dist) * mDef.moveSpeed * dt;
-          const ny = mob.y + (dy / dist) * mDef.moveSpeed * dt;
+          const nx = mob.x + (dx / dist) * effMobSpeed * dt;
+          const ny = mob.y + (dy / dist) * effMobSpeed * dt;
           const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius, mob.x, mob.y);
           mob.x = resPos.x;
           mob.y = resPos.y;
@@ -5895,8 +7792,8 @@ setInterval(() => {
           mob.windupUntil = now + 350;
           activeWindups += 1;
         } else {
-          const nx = mob.x + (dx / dist) * mDef.moveSpeed * dt;
-          const ny = mob.y + (dy / dist) * mDef.moveSpeed * dt;
+          const nx = mob.x + (dx / dist) * effMobSpeed * dt;
+          const ny = mob.y + (dy / dist) * effMobSpeed * dt;
           const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius, mob.x, mob.y);
           mob.x = resPos.x;
           mob.y = resPos.y;
@@ -5909,20 +7806,19 @@ setInterval(() => {
           mob.windupY = mob.windupKind === 'aoe' ? mob.y : target.y;
           mob.windupUntil = now + (mob.windupKind === 'aoe' ? 780 : 420);
         } else {
-          const nx = mob.x + (dx / dist) * mDef.moveSpeed * dt;
-          const ny = mob.y + (dy / dist) * mDef.moveSpeed * dt;
+          const nx = mob.x + (dx / dist) * effMobSpeed * dt;
+          const ny = mob.y + (dy / dist) * effMobSpeed * dt;
           const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius, mob.x, mob.y);
           mob.x = resPos.x;
           mob.y = resPos.y;
         }
       } else {
-        // patrol or flanker
         const flankAngle = mDef.behavior === 'flanker' ? 0.45 : 0;
         const dirX = (dx * Math.cos(flankAngle) - dy * Math.sin(flankAngle)) / dist;
         const dirY = (dx * Math.sin(flankAngle) + dy * Math.cos(flankAngle)) / dist;
         if (dist > mDef.attackRange) {
-          const nx = mob.x + dirX * mDef.moveSpeed * dt;
-          const ny = mob.y + dirY * mDef.moveSpeed * dt;
+          const nx = mob.x + dirX * effMobSpeed * dt;
+          const ny = mob.y + dirY * effMobSpeed * dt;
           const resPos = resolveMapPosition(mapId, nx, ny, mDef.radius, mob.x, mob.y);
           mob.x = resPos.x;
           mob.y = resPos.y;
@@ -6086,7 +7982,11 @@ setInterval(() => {
       const hasGmOnMap = mapPlayers.some((s) => s.player?.isGm);
       const gmPlayersList = hasGmOnMap ? buildGmPlayersOverview() : undefined;
 
+      const siegeView = buildSiegeView();
+      const marketListingsView = serverDb.getMarketListings();
+
       for (const s of mapPlayers) {
+        const visibleMobs = mobs.filter((m) => isMobVisibleToPlayer(m, s.player!));
         sendTo(s.ws, {
           type: 'state',
           snapshot: {
@@ -6094,7 +7994,7 @@ setInterval(() => {
             serverTime: now,
             self: s.player!,
             players: publicPlayers,
-            monsters: mobs,
+            monsters: visibleMobs,
             loot: drops,
             gatheringNodes: nodes,
             onlineCount,
@@ -6103,6 +8003,12 @@ setInterval(() => {
             guild: buildGuildInfo(s.player!),
             storage: getStorageViewForSession(s),
             trade: buildTradeView(s.player!.id),
+            towerRun: buildTowerRunView(s.player!),
+            duel: buildDuelView(s.player!),
+            siege: siegeView,
+            marketListings: marketListingsView,
+            mailbox: getMailboxForPlayer(s.player!),
+            rankings: cachedRankings,
             gmPlayers: s.player?.isGm ? gmPlayersList : undefined,
           },
         });
@@ -6125,6 +8031,10 @@ function applyMonsterHit(
   mapId: MapId,
   now: number,
 ) {
+  if (player.invulnUntil && player.invulnUntil > now) {
+    addFloatingText(mapId, { x: player.x, y: player.y - 34, text: 'อมตะ!', tone: 'magic' });
+    return;
+  }
   const buffActive = player.buffUntil > now;
   const buffProfile = buffActive ? (player.activeBuffProfile ?? 'rally') : null;
   const derived = calculateDerivedStats(
@@ -6138,9 +8048,13 @@ function applyMonsterHit(
     player.fashion,
     player.activePet,
     player.mountRank ?? 0,
+    player.skillLevels,
+    player.c3UnlockedJobs,
   );
+  const towerAtkScale = mob.towerOwnerId && mob.towerFloor ? (getTowerFloorDef(mob.towerFloor)?.atkScale ?? 1) : 1;
+  const bossEnrageScale = mob.bossEnragedUntil && mob.bossEnragedUntil > now ? 1.22 : 1;
   const res = calculateDamage({
-    atkPower: mDef.atk,
+    atkPower: Math.round(mDef.atk * towerAtkScale * bossEnrageScale),
     targetDef: derived.def,
     attackerHit: 85 + mDef.level * 3,
     targetFlee: derived.flee,
@@ -6160,6 +8074,10 @@ function applyMonsterHit(
   }
   player.hp = Math.max(0, player.hp - finalDamage);
   player.lastHurtAt = now;
+  if (player.casting && finalDamage > player.maxHp * 0.08 && buffProfile !== 'holy_ward') {
+    player.casting = null;
+    addFloatingText(mapId, { x: player.x, y: player.y - 46, text: 'ถูกขัดจังหวะ!', tone: 'miss' });
+  }
   addFloatingText(mapId, {
     x: player.x + (Math.random() - 0.5) * 14,
     y: player.y - 34,
@@ -6187,7 +8105,22 @@ async function startServer() {
     ws.on('close', () => {
       const s = sessions.get(ws);
       if (s?.player) {
+        const now = Date.now();
         cancelTradeForPlayer(s.player.id, `${s.player.name} ออกจากเกม`);
+        cleanupTowerRunForPlayer(s.player.id);
+        if (s.player.activeDuelId) {
+          const duel = duelsById.get(s.player.activeDuelId);
+          if (duel) {
+            const oppId = duel.challengerId === s.player.id ? duel.opponentId : duel.challengerId;
+            const oppSess = findSessionByPlayerId(oppId);
+            if (oppSess?.player) {
+              endDuelWithWinner(duel, oppSess.player, s.player, 'ฝ่ายตรงข้ามออกจากเกม', now);
+            } else {
+              duelsById.delete(duel.id);
+              s.player.activeDuelId = null;
+            }
+          }
+        }
         removePlayerFromParty(s.player);
         persistPlayer(s.player, true);
       }

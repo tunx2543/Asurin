@@ -15,9 +15,12 @@ interface CharacterPreviewCanvasProps {
   rebirthCount?: number;
   buffActive?: boolean;
   buffProfile?: BuffProfileId | null;
+  c3Awakened?: boolean;
+  c3DyeRow?: number;
   lastSwingAt?: number;
   dirAngle?: number; // radians
   isMoving?: boolean;
+  inCombat?: boolean;
   width?: number;
   height?: number;
   scale?: number;
@@ -34,9 +37,12 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
   rebirthCount = 0,
   buffActive = false,
   buffProfile = null,
+  c3Awakened = false,
+  c3DyeRow = 0,
   lastSwingAt = 0,
   dirAngle = Math.PI / 2,
   isMoving = false,
+  inCombat = false,
   width = 180,
   height = 180,
   scale = 2.2,
@@ -96,6 +102,7 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
           dirX,
           dirY,
           isMoving,
+          inCombat,
           maxMountHeight: 104,
           race,
           classId,
@@ -108,6 +115,8 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
           lastSwingAt,
           buffActive,
           buffProfile,
+          c3Awakened,
+          c3DyeRow,
           nowEpoch: Date.now(),
           nowPerf: now,
         });
@@ -117,7 +126,7 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [buffActive, buffProfile, classId, dirAngle, fashion, height, isMoving, lastSwingAt, mountRank, race, rebirthCount, scale, weaponColor, weaponItemId, weaponPlus, width]);
+  }, [buffActive, buffProfile, c3Awakened, c3DyeRow, classId, dirAngle, fashion, height, inCombat, isMoving, lastSwingAt, mountRank, race, rebirthCount, scale, weaponColor, weaponItemId, weaponPlus, width]);
 
   return (
     <canvas

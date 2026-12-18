@@ -13,14 +13,18 @@ import {
   calculateDerivedStats,
   calculateSpiritBonuses,
   canAdvanceJob,
+  canAwakenC3,
   canDrawSpirit,
   canEquipItemForJob,
+  canUpgradeSkill,
   changeFusionOptions,
   createDefaultHotbar,
+  createDefaultHotbarPage2,
   createStarterPlayer,
   ensurePetSkillsForLevel,
   executeCharacterRebirth,
   expRequiredForLevel,
+  findJobSkillById,
   getBasicAttackAsuraEffect,
   getBasicAttackVfxStyle,
   getBuffProfileLabel,
@@ -28,10 +32,14 @@ import {
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
+  getEffectiveCastTimeMs,
+  getEffectiveSkillLevel,
   getElementAccentColor,
   getElementMultiplier,
   getGatherItemsForNode,
   getItemDef,
+  getJobActiveSkills,
+  getJobPassiveSkills,
   getPetBonusSummary,
   getPetUnlockedSlotCount,
   getPowderForSnackItemId,
@@ -49,6 +57,12 @@ import {
   worldDirToScreenDir,
   worldToIso,
 } from './rules';
+import {
+  C3_AWAKEN_COST_GOLD,
+  C3_JOB_CONFIGS,
+  C3_MIN_LEVEL,
+  PASSIVE_SKILLS_BY_JOB,
+} from './class3AndSkillsData';
 import type { WeaponVisualKind } from './types';
 import { ServerDatabase } from '../server/database';
 import { getRandomRebirthGearIds, resolveWikiItemDef } from './itemResolver';
@@ -1701,6 +1715,110 @@ test('Asura Online equipment enforces authentic minLevel, allowedClasses, and su
     }
   }
 });
+
+test('Class 3 awakening, 15 T2 dye configs, passive skill trees, cast time scaling, 2-page hotbar, and .dat effects work end-to-end', () => {
+  const t2Jobs = JOB_ORDER.filter((id) => JOBS[id].tier === 'T2');
+  assert.equal(t2Jobs.length, 15);
+  const effectsDir = path.join(process.cwd(), 'src', 'server', 'effects_dat');
+
+  // Every T2 job has a Class 3 config with >= 3 dye options and >= 3 C3 active skills
+  for (const jobId of t2Jobs) {
+    const cfg = C3_JOB_CONFIGS[jobId];
+    assert.ok(cfg, `Missing C3 config for T2 job ${jobId}`);
+    assert.equal(cfg.minLevel, C3_MIN_LEVEL);
+    assert.equal(cfg.costGold, C3_AWAKEN_COST_GOLD);
+    assert.ok(cfg.dyeOptions.length >= 3, `Expected >= 3 dye options for ${jobId}`);
+    const c3Skills = getJobActiveSkills(jobId).filter((s) => s.isC3);
+    assert.equal(c3Skills.length, 3, `Expected 3 C3 active skills for ${jobId}`);
+  }
+
+  // Every one of the 22 jobs has passives and valid .dat effect files for every active skill
+  for (const jobId of JOB_ORDER) {
+    const passives = PASSIVE_SKILLS_BY_JOB[jobId] ?? [];
+    assert.ok(passives.length >= 3, `Expected >= 3 passives for ${jobId}`);
+    const activeSkills = getJobActiveSkills(jobId);
+    assert.ok(activeSkills.length >= 5, `Expected >= 5 active skills for ${jobId}`);
+    for (const sk of activeSkills) {
+      assert.ok(sk.asuraEffectName, `Missing asuraEffectName on ${jobId}/${sk.id}`);
+      const datFile = path.join(effectsDir, `${sk.asuraEffectName}.dat`);
+      assert.ok(fs.existsSync(datFile), `Missing .dat effect file for ${jobId}/${sk.id}: ${datFile}`);
+    }
+  }
+
+  // C3 awakening gate checks level, gold, T2 job, and stat scaling
+  const wiz = createStarterPlayer('c3_wiz', 'มหาเวท', 'wizard');
+  wiz.level = 69;
+  wiz.gold = 50000;
+  assert.equal(canAwakenC3(wiz, 'wizard').ok, false);
+  wiz.level = 70;
+  wiz.gold = 1000;
+  assert.equal(canAwakenC3(wiz, 'wizard').ok, false);
+  wiz.gold = C3_AWAKEN_COST_GOLD;
+  assert.equal(canAwakenC3(wiz, 'wizard').ok, true);
+
+  const preC3Derived = calculateDerivedStats(
+    wiz.baseStats,
+    wiz.level,
+    wiz.equipped,
+    'wizard',
+    false,
+    [],
+    wiz.race,
+    wiz.fashion,
+    null,
+    0,
+    wiz.skillLevels,
+    wiz.c3UnlockedJobs,
+  );
+  wiz.c3UnlockedJobs = ['wizard'];
+  const postC3Derived = calculateDerivedStats(
+    wiz.baseStats,
+    wiz.level,
+    wiz.equipped,
+    'wizard',
+    false,
+    [],
+    wiz.race,
+    wiz.fashion,
+    null,
+    0,
+    wiz.skillLevels,
+    wiz.c3UnlockedJobs,
+  );
+  assert.ok(postC3Derived.maxHp > preC3Derived.maxHp);
+  assert.ok(postC3Derived.matk > preC3Derived.matk);
+
+  // Passive skill prerequisites & cast time reduction
+  const wizPassives = getJobPassiveSkills('wizard');
+  const wizC3Passive = wizPassives.find((p) => p.isC3);
+  assert.ok(wizC3Passive);
+  wiz.skillPoints = 10;
+  wiz.c3UnlockedJobs = [];
+  assert.equal(canUpgradeSkill(wiz, wizC3Passive.id).ok, false);
+  wiz.c3UnlockedJobs = ['wizard'];
+  if (wizC3Passive.prereqSkillId) {
+    assert.equal(canUpgradeSkill(wiz, wizC3Passive.id).ok, false);
+    wiz.skillLevels = wiz.skillLevels ?? {};
+    wiz.skillLevels[wizC3Passive.prereqSkillId] = wizC3Passive.prereqLevel ?? 2;
+  }
+  assert.equal(canUpgradeSkill(wiz, wizC3Passive.id).ok, true);
+
+  // Cast time speeds up with DEX + castSpeedPct
+  const slowCast = getEffectiveCastTimeMs(1400, 5, 0);
+  const fastCast = getEffectiveCastTimeMs(1400, 80, 25);
+  assert.equal(slowCast, 1400);
+  assert.ok(fastCast < slowCast && fastCast >= 250);
+
+  // 2-page hotbar and findJobSkillById
+  const p2 = createDefaultHotbarPage2('wizard');
+  assert.equal(p2.length, 8);
+  assert.ok(p2[0]?.kind === 'skill');
+  assert.ok(findJobSkillById('wizard', p2[0]!.refId));
+  assert.equal(getEffectiveSkillLevel('wizard', 'wiz_c3_meteor_gravity', wiz.skillLevels), 0);
+  assert.ok(getBuffProfileLabel('time_stop').length > 0);
+  assert.ok(getBuffProfileLabel('c3_overdrive').length > 0);
+});
+
 
 
 

@@ -1,6 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { GuildInfo, InventoryItem, PlayerState, SavedCharacterSummary } from '../shared/types';
+import type {
+  GuildInfo,
+  InventoryItem,
+  MailMessage,
+  MarketListing,
+  PlayerState,
+  SavedCharacterSummary,
+} from '../shared/types';
 
 export interface StorageVaultData {
   items: InventoryItem[];
@@ -15,16 +22,39 @@ export interface BannedAccountRecord {
   bannedAt: number;
 }
 
+export interface PersistedGuildSiegeData {
+  ownerGuildId: string | null;
+  ownerGuildName: string | null;
+  ownerGuildTag: string | null;
+  capturedAt: number;
+  totalCaptures: number;
+  guildCapturesById: Record<string, number>;
+  lastTributeClaimByGuild: Record<string, number>;
+}
+
 export interface PersistedDatabaseSchema {
   version: number;
   characters: Record<string, PlayerState>;
   storages: Record<string, StorageVaultData>;
   guilds: Record<string, GuildInfo>;
   bannedAccounts: Record<string, BannedAccountRecord>;
+  marketListings: Record<string, MarketListing>;
+  mailboxes: Record<string, MailMessage[]>;
+  siegeState: PersistedGuildSiegeData;
 }
 
 const DEFAULT_DB_DIR = path.resolve(process.cwd(), 'data');
 const DEFAULT_DB_PATH = path.join(DEFAULT_DB_DIR, 'asurin_db.json');
+
+const DEFAULT_SIEGE_STATE: PersistedGuildSiegeData = {
+  ownerGuildId: null,
+  ownerGuildName: null,
+  ownerGuildTag: null,
+  capturedAt: 0,
+  totalCaptures: 0,
+  guildCapturesById: {},
+  lastTributeClaimByGuild: {},
+};
 
 function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -38,11 +68,14 @@ export class ServerDatabase {
   constructor(filePath = DEFAULT_DB_PATH) {
     this.filePath = filePath;
     this.data = {
-      version: 1,
+      version: 2,
       characters: {},
       storages: {},
       guilds: {},
       bannedAccounts: {},
+      marketListings: {},
+      mailboxes: {},
+      siegeState: cloneJson(DEFAULT_SIEGE_STATE),
     };
     this.loadFromDisk();
   }
@@ -61,12 +94,31 @@ export class ServerDatabase {
       const parsed = JSON.parse(raw) as Partial<PersistedDatabaseSchema>;
       if (parsed && typeof parsed === 'object') {
         this.data = {
-          version: Number(parsed.version ?? 1),
+          version: Number(parsed.version ?? 2),
           characters: parsed.characters && typeof parsed.characters === 'object' ? parsed.characters : {},
           storages: parsed.storages && typeof parsed.storages === 'object' ? parsed.storages : {},
           guilds: parsed.guilds && typeof parsed.guilds === 'object' ? parsed.guilds : {},
           bannedAccounts:
             parsed.bannedAccounts && typeof parsed.bannedAccounts === 'object' ? parsed.bannedAccounts : {},
+          marketListings:
+            parsed.marketListings && typeof parsed.marketListings === 'object' ? parsed.marketListings : {},
+          mailboxes: parsed.mailboxes && typeof parsed.mailboxes === 'object' ? parsed.mailboxes : {},
+          siegeState:
+            parsed.siegeState && typeof parsed.siegeState === 'object'
+              ? {
+                  ...cloneJson(DEFAULT_SIEGE_STATE),
+                  ...parsed.siegeState,
+                  guildCapturesById:
+                    parsed.siegeState.guildCapturesById && typeof parsed.siegeState.guildCapturesById === 'object'
+                      ? parsed.siegeState.guildCapturesById
+                      : {},
+                  lastTributeClaimByGuild:
+                    parsed.siegeState.lastTributeClaimByGuild &&
+                    typeof parsed.siegeState.lastTributeClaimByGuild === 'object'
+                      ? parsed.siegeState.lastTributeClaimByGuild
+                      : {},
+                }
+              : cloneJson(DEFAULT_SIEGE_STATE),
         };
       }
     } catch {
@@ -283,6 +335,69 @@ export class ServerDatabase {
       .sort((a, b) => b.bannedAt - a.bannedAt)
       .map((rec) => cloneJson(rec));
   }
+
+  public listAllCharacters(): PlayerState[] {
+    return Object.values(this.data.characters).map((c) => cloneJson(c));
+  }
+
+  public getMarketListings(): MarketListing[] {
+    return Object.values(this.data.marketListings)
+      .sort((a, b) => b.listedAt - a.listedAt)
+      .map((l) => cloneJson(l));
+  }
+
+  public saveMarketListing(listing: MarketListing, flushNow = true): void {
+    this.data.marketListings[listing.id] = cloneJson(listing);
+    this.dirty = true;
+    if (flushNow) this.flush();
+  }
+
+  public deleteMarketListing(listingId: string, flushNow = true): MarketListing | null {
+    const existing = this.data.marketListings[listingId];
+    if (!existing) return null;
+    delete this.data.marketListings[listingId];
+    this.dirty = true;
+    if (flushNow) this.flush();
+    return cloneJson(existing);
+  }
+
+  public getMailbox(characterId: string): MailMessage[] {
+    const key = (characterId || '').trim();
+    if (!key) return [];
+    const list = this.data.mailboxes[key];
+    return Array.isArray(list) ? list.map((m) => cloneJson(m)) : [];
+  }
+
+  public setMailbox(characterId: string, mails: MailMessage[], flushNow = true): MailMessage[] {
+    const key = (characterId || '').trim();
+    if (!key) return [];
+    const trimmed = mails
+      .slice()
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 80)
+      .map((m) => cloneJson(m));
+    this.data.mailboxes[key] = trimmed;
+    this.dirty = true;
+    if (flushNow) this.flush();
+    return trimmed.map((m) => cloneJson(m));
+  }
+
+  public addMail(characterId: string, mail: MailMessage, flushNow = true): MailMessage[] {
+    const current = this.getMailbox(characterId);
+    current.unshift(cloneJson(mail));
+    return this.setMailbox(characterId, current, flushNow);
+  }
+
+  public getSiegeState(): PersistedGuildSiegeData {
+    return cloneJson(this.data.siegeState);
+  }
+
+  public saveSiegeState(state: PersistedGuildSiegeData, flushNow = true): void {
+    this.data.siegeState = cloneJson(state);
+    this.dirty = true;
+    if (flushNow) this.flush();
+  }
 }
 
 export const serverDb = new ServerDatabase();
+

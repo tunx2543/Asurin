@@ -95,6 +95,7 @@ export interface DerivedStats {
   mpRegenBonus?: number;
   expRatePct?: number;
   dropRatePct?: number;
+  castSpeedPct?: number;
 }
 
 export type WeaponVisualKind =
@@ -122,7 +123,9 @@ export type BuffProfileId =
   | 'rally'
   | 'holy_ward'
   | 'fountain'
-  | 'elemental_field';
+  | 'elemental_field'
+  | 'time_stop'
+  | 'c3_overdrive';
 
 export type SkillVfxStyle =
   | 'slash'
@@ -167,15 +170,41 @@ export type SkillVfxStyle =
   | 'buff_fountain'
   | 'heal_light';
 
+export type StatusAilmentKind =
+  | 'stun'
+  | 'freeze'
+  | 'poison'
+  | 'bleed'
+  | 'burn'
+  | 'slow'
+  | 'curse_mark';
+
+export type SkillSpecialMechanic =
+  | 'stealth'
+  | 'time_stop_invuln'
+  | 'trap_hold'
+  | 'curse_detonate'
+  | 'armor_pierce'
+  | 'revive_ally'
+  | 'blood_sacrifice';
+
+export interface SkillStatusEffect {
+  kind: StatusAilmentKind;
+  chance: number; // 0..1
+  durationMs: number;
+  potency?: number; // DoT damage scale or slow%
+}
+
 export interface SkillDef {
   id: string;
   wikiId?: number;
-  slotIndex: number; // 0..4 -> keys 1..5
+  slotIndex: number; // 0..11
   name: string;
   nameEn: string;
   description: string;
   mpCost: number;
   cooldownMs: number;
+  castTimeMs?: number;
   range: number;
   aoeRadius: number; // 0 = single target
   multiplier: number; // damage or heal scale
@@ -183,6 +212,10 @@ export interface SkillDef {
   kind: 'damage' | 'heal' | 'buff' | 'dash';
   color: string;
   isSpiritSkill?: boolean;
+  isC3?: boolean;
+  c3Order?: 1 | 2 | 3;
+  prereqSkillId?: string;
+  prereqLevel?: number;
   vfxStyle?: SkillVfxStyle;
   asuraEffectName?: string;
   buffProfile?: BuffProfileId;
@@ -191,6 +224,59 @@ export interface SkillDef {
   drainMpPct?: number;
   durationMs?: number;
   element?: WeaponElement;
+  applyStatus?: SkillStatusEffect;
+  specialMechanic?: SkillSpecialMechanic;
+}
+
+export interface PassiveSkillBonus {
+  atkPct?: number;
+  matkPct?: number;
+  defFlat?: number;
+  mdefFlat?: number;
+  maxHpFlat?: number;
+  maxMpFlat?: number;
+  hitFlat?: number;
+  fleeFlat?: number;
+  critPct?: number;
+  critDmgPct?: number;
+  aspdPct?: number;
+  castSpeedPct?: number;
+  moveSpeedPct?: number;
+  hpRegenFlat?: number;
+  mpRegenFlat?: number;
+}
+
+export interface PassiveSkillDef {
+  id: string;
+  wikiId?: number;
+  name: string;
+  description: string;
+  maxLevel: number;
+  prereqSkillId?: string;
+  prereqLevel?: number;
+  isC3?: boolean;
+  perLevelBonus: PassiveSkillBonus;
+}
+
+export interface CastingState {
+  skillId: string;
+  skillName: string;
+  startedAt: number;
+  completesAt: number;
+  startX: number;
+  startY: number;
+  targetX: number;
+  targetY: number;
+  targetMonsterUid?: string;
+  color: string;
+}
+
+export interface MonsterStatusInstance {
+  kind: StatusAilmentKind;
+  until: number;
+  potency: number;
+  sourcePlayerId?: string;
+  nextTickAt?: number;
 }
 
 export interface WikiSkillEntry {
@@ -652,6 +738,11 @@ export interface PlayerState {
   skillPoints?: number;
   skillLevels?: Record<string, number>;
   hotbarBindings?: Array<HotbarEntry | null>;
+  hotbarBindingsPage2?: Array<HotbarEntry | null>;
+  c3UnlockedJobs?: JobId[];
+  c3DyeByJob?: Partial<Record<JobId, number>>;
+  casting?: CastingState | null;
+  invulnUntil?: number;
   title?: string;
   unlockedTitles?: string[];
   guildId?: string | null;
@@ -679,6 +770,8 @@ export interface PlayerState {
   extractedFusionOptions?: GearBonusOption[];
   activeEmote?: { kind: 'emotion' | 'sticker'; id: number; expiresAt: number } | null;
   mutedUntil?: number;
+  activityStats?: PlayerActivityStats;
+  activeDuelId?: string | null;
 }
 
 export interface PublicPlayer {
@@ -705,6 +798,10 @@ export interface PublicPlayer {
   lastAttackVfx?: SkillVfxStyle;
   buffActive: boolean;
   buffProfile?: BuffProfileId | null;
+  c3Awakened?: boolean;
+  c3DyeRow?: number;
+  casting?: CastingState | null;
+  invulnUntil?: number;
   activePet?: { petId: number; name: string; imgUrl: string; level: number; morphName?: string } | null;
   mountRank?: number;
   rebirthCount?: number;
@@ -738,6 +835,13 @@ export interface MonsterEntity {
   windupKind: 'charge' | 'aoe' | 'orb' | 'melee';
   lastHitAt: number;
   koAt: number;
+  statusEffects?: MonsterStatusInstance[];
+  bossPhase?: 1 | 2 | 3;
+  bossShieldHp?: number;
+  bossEnragedUntil?: number;
+  towerOwnerId?: string;
+  towerFloor?: number;
+  mvpTop?: Array<{ playerName: string; damage: number }>;
 }
 
 export interface LootDrop {
@@ -827,6 +931,188 @@ export interface BossStatusEntry {
   alive: boolean;
   respawnRemainingMs: number;
   mvpDrops?: string[];
+  currentHp?: number;
+  maxHp?: number;
+  bossPhase?: 1 | 2 | 3;
+}
+
+export interface PlayerActivityStats {
+  dailyDateKey: string;
+  dailyKills: number;
+  dailyBossKills: number;
+  dailyCrafts: number;
+  dailyEnhances: number;
+  dailyMarketTrades: number;
+  dailyTowerClears: number;
+  dailyPvpWins: number;
+  totalBossKills: number;
+  totalCrafts: number;
+  totalEnhances: number;
+  totalMarketSales: number;
+  pvpWins: number;
+  pvpLosses: number;
+  honorPoints: number;
+  highestTowerFloor: number;
+  claimedMissionIds: string[];
+}
+
+export interface TowerFloorDef {
+  floor: number;
+  title: string;
+  recommendedLevel: number;
+  isBossFloor: boolean;
+  timeLimitSec: number;
+  monsterIds: string[];
+  hpScale: number;
+  atkScale: number;
+  rewardGold: number;
+  rewardExp: number;
+  rewardCashGems: number;
+  milestoneItemId?: string;
+  milestoneItemQty?: number;
+}
+
+export interface TowerRunView {
+  floor: number;
+  title: string;
+  isBossFloor: boolean;
+  totalMobs: number;
+  remainingMobs: number;
+  startedAt: number;
+  expiresAt: number;
+  status: 'fighting' | 'cleared' | 'failed';
+  highestCleared: number;
+}
+
+export interface PvpDuelView {
+  duelId: string;
+  opponentId: string;
+  opponentName: string;
+  opponentClassId: JobId;
+  opponentLevel: number;
+  opponentHp: number;
+  opponentMaxHp: number;
+  startedAt: number;
+  countdownUntil: number;
+  expiresAt: number;
+}
+
+export interface GuildSiegeDamageEntry {
+  guildId: string;
+  guildName: string;
+  guildTag: string;
+  damage: number;
+}
+
+export interface GuildSiegeStateView {
+  castleName: string;
+  ownerGuildId: string | null;
+  ownerGuildName: string | null;
+  ownerGuildTag: string | null;
+  crystalHp: number;
+  crystalMaxHp: number;
+  crystalX: number;
+  crystalY: number;
+  capturedAt: number;
+  shieldUntil: number;
+  totalCaptures: number;
+  damageByGuild: GuildSiegeDamageEntry[];
+}
+
+export interface MarketListing {
+  id: string;
+  sellerAccountKey: string;
+  sellerCharacterId: string;
+  sellerName: string;
+  item: InventoryItem;
+  itemName: string;
+  category: ItemCategory;
+  plusLevel: number;
+  priceGold: number;
+  listedAt: number;
+  expiresAt: number;
+}
+
+export interface MailAttachment {
+  gold?: number;
+  cashGems?: number;
+  items?: InventoryItem[];
+}
+
+export interface MailMessage {
+  id: string;
+  toCharacterId: string;
+  toName: string;
+  fromName: string;
+  subject: string;
+  body: string;
+  attachments: MailAttachment;
+  createdAt: number;
+  read: boolean;
+  claimed: boolean;
+  kind: 'system' | 'market' | 'mvp' | 'tower' | 'siege' | 'player';
+}
+
+export interface MissionDef {
+  id: string;
+  scope: 'daily' | 'achievement';
+  title: string;
+  description: string;
+  metric:
+    | 'dailyKills'
+    | 'dailyBossKills'
+    | 'dailyCrafts'
+    | 'dailyEnhances'
+    | 'dailyTowerClears'
+    | 'dailyPvpWins'
+    | 'killsTotal'
+    | 'totalBossKills'
+    | 'totalCrafts'
+    | 'totalEnhances'
+    | 'totalMarketSales'
+    | 'pvpWins'
+    | 'highestTowerFloor'
+    | 'level'
+    | 'rebirthCount';
+  target: number;
+  rewardGold: number;
+  rewardExp: number;
+  rewardCashGems: number;
+  rewardHonor?: number;
+  rewardItemId?: string;
+  rewardItemQty?: number;
+}
+
+export interface RankingEntry {
+  rank: number;
+  characterId: string;
+  name: string;
+  classId: JobId;
+  race: RaceId;
+  level: number;
+  rebirthCount: number;
+  guildName?: string | null;
+  guildTag?: string | null;
+  score: number;
+  extraLabel: string;
+}
+
+export interface ServerRankingsView {
+  updatedAt: number;
+  byLevel: RankingEntry[];
+  byTower: RankingEntry[];
+  byPvp: RankingEntry[];
+  byGuild: Array<{
+    rank: number;
+    guildId: string;
+    guildName: string;
+    guildTag: string;
+    level: number;
+    treasuryGold: number;
+    memberCount: number;
+    siegeCaptures: number;
+    isCastleOwner: boolean;
+  }>;
 }
 
 export interface GmPlayerOverview {
@@ -859,6 +1145,12 @@ export interface WorldSnapshot {
   storage?: StorageVaultView;
   trade?: TradeSessionView | null;
   gmPlayers?: GmPlayerOverview[];
+  towerRun?: TowerRunView | null;
+  duel?: PvpDuelView | null;
+  siege?: GuildSiegeStateView;
+  marketListings?: MarketListing[];
+  mailbox?: MailMessage[];
+  rankings?: ServerRankingsView;
 }
 
 export type ClientMessage =
@@ -868,6 +1160,7 @@ export type ClientMessage =
       classId: JobId;
       race?: RaceId;
       fashion?: Partial<FashionLoadout>;
+      starterStatAlloc?: Partial<BaseStats>;
       trialLv45?: boolean;
       savedPlayer?: Partial<PlayerState>;
       accountKey?: string;
@@ -881,7 +1174,10 @@ export type ClientMessage =
   | { type: 'craft_recipe'; recipeId: number; count?: number }
   | { type: 'allocate_stat'; stat: StatKey }
   | { type: 'upgrade_skill'; skillId: string }
-  | { type: 'set_hotbar'; slotIndex: number; entry: HotbarEntry | null }
+  | { type: 'set_hotbar'; slotIndex: number; page?: 1 | 2; entry: HotbarEntry | null }
+  | { type: 'awaken_c3'; jobId: JobId }
+  | { type: 'set_c3_dye'; jobId: JobId; dyeRow: number }
+  | { type: 'trial_boost_c3' }
   | { type: 'set_title'; title: string }
   | { type: 'save_character' }
   | { type: 'use_item'; itemUid: string }
@@ -972,6 +1268,28 @@ export type ClientMessage =
       goldAmount?: number;
     }
   | { type: 'gm_command'; command: string }
+  | { type: 'tower_action'; action: 'enter' | 'next_floor' | 'leave'; floor?: number }
+  | { type: 'pvp_action'; action: 'challenge' | 'accept' | 'decline' | 'forfeit'; targetPlayerId?: string }
+  | { type: 'siege_action'; action: 'enter' | 'leave' | 'claim_tribute' }
+  | {
+      type: 'market_action';
+      action: 'list' | 'buy' | 'cancel';
+      itemUid?: string;
+      priceGold?: number;
+      quantity?: number;
+      listingId?: string;
+    }
+  | {
+      type: 'mail_action';
+      action: 'claim' | 'claim_all' | 'delete' | 'mark_read' | 'send';
+      mailId?: string;
+      toName?: string;
+      subject?: string;
+      body?: string;
+      goldAmount?: number;
+      itemUid?: string;
+    }
+  | { type: 'claim_mission'; missionId: string }
   | { type: 'respawn' }
   | { type: 'emote'; kind: 'emotion' | 'sticker'; id: number }
   | { type: 'chat'; channel: 'world' | 'map' | 'party' | 'guild'; text: string };
@@ -987,6 +1305,8 @@ export type ServerMessage =
   | { type: 'party_invite'; partyId: string; inviterId: string; inviterName: string }
   | { type: 'guild_invite'; guildId: string; guildName: string; inviterName: string }
   | { type: 'trade_invite'; fromPlayerId: string; fromPlayerName: string }
+  | { type: 'pvp_invite'; fromPlayerId: string; fromPlayerName: string; fromLevel: number; fromClassId: JobId }
   | { type: 'saved_ack'; characterId: string; savedAt: number }
   | { type: 'kicked'; reason: string };
+
 

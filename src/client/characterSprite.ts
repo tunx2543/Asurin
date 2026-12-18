@@ -34,6 +34,7 @@ export interface CharacterSpriteParams {
   dirX: number;
   dirY: number;
   isMoving?: boolean;
+  inCombat?: boolean;
   maxMountHeight?: number;
   race: RaceId;
   classId: JobId;
@@ -50,6 +51,9 @@ export interface CharacterSpriteParams {
   lastAttackVfx?: SkillVfxStyle;
   buffActive?: boolean;
   buffProfile?: BuffProfileId | null;
+  c3Awakened?: boolean;
+  c3DyeRow?: number;
+  isInvuln?: boolean;
   rebirthCount?: number;
   nowEpoch: number;
   nowPerf: number;
@@ -199,6 +203,32 @@ function drawBuffAuraBack(
       ctx.lineWidth = 2.2;
       ctx.beginPath();
       ctx.ellipse(0, groundY + 1, 26, 10.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    }
+    case 'time_stop': {
+      ctx.strokeStyle = `rgba(56, 189, 248, ${0.72 + pulse * 0.25})`;
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.ellipse(0, groundY + 1, 27, 11, 0, rot * 1.4, rot * 1.4 + Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      break;
+    }
+    case 'c3_overdrive': {
+      const grad = ctx.createRadialGradient(0, groundY - 14, 4, 0, groundY - 14, 36);
+      grad.addColorStop(0, 'rgba(251, 191, 36, 0.26)');
+      grad.addColorStop(0.65, 'rgba(244, 63, 94, 0.16)');
+      grad.addColorStop(1, 'rgba(244, 63, 94, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, groundY - 14, 36, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(251, 191, 36, ${0.75 + pulse * 0.25})`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.ellipse(0, groundY + 1, 28, 11.5, 0, 0, Math.PI * 2);
       ctx.stroke();
       break;
     }
@@ -410,7 +440,7 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
   const scale = p.scale ?? 1;
   const isMoving = Boolean(p.isMoving);
   const swingElapsed = p.nowEpoch - (p.lastSwingAt ?? 0);
-  const inCombat = swingElapsed >= 0 && swingElapsed < 2200;
+  const inCombat = Boolean(p.inCombat) || (swingElapsed >= 0 && swingElapsed < 2200);
 
   const mount = getFashionItem('mount', p.fashion.mountId);
   const aura = getFashionItem('aura', p.fashion.auraId);
@@ -426,6 +456,7 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     maskId: p.fashion.maskId,
     wingId: p.fashion.wingId,
     mountRideName: rideName,
+    c3DyeRow: p.c3DyeRow,
     dirX: p.dirX,
     dirY: p.dirY,
     isMoving,
@@ -515,6 +546,26 @@ export function drawCharacterSprite(ctx: CanvasRenderingContext2D, p: CharacterS
     ctx.ellipse(0, groundY + 1, 22, 8.5, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.globalAlpha = 1;
+  }
+  if (p.c3Awakened && !isDead) {
+    const pulse = 0.5 + 0.5 * Math.sin(p.nowPerf * 0.006);
+    ctx.save();
+    ctx.strokeStyle = `rgba(251, 191, 36, ${0.42 + pulse * 0.28})`;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(0, groundY + 1.5, 22, 8.8, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (p.isInvuln && !isDead) {
+    const pulse = 0.5 + 0.5 * Math.sin(p.nowPerf * 0.012);
+    ctx.save();
+    ctx.strokeStyle = `rgba(125, 211, 252, ${0.65 + pulse * 0.3})`;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, groundY - 22, 26, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
   if (p.buffActive) {
     drawBuffAuraBack(ctx, p.buffProfile, groundY, p.nowPerf);

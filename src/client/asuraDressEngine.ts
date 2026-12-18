@@ -1,4 +1,5 @@
 import { ASURA_DRESS_JOBS } from '../shared/asuraAssetsCatalog';
+import { C3_JOB_CONFIGS } from '../shared/class3AndSkillsData';
 import { HAIR_COLORS } from '../shared/fashionData';
 import type { JobId } from '../shared/types';
 import {
@@ -611,11 +612,15 @@ function hexToRgb(hex: string): [number, number, number] {
 
 function findBestHairPalRowIndex(pal: DressPaletteSet | undefined, hairColorHex: string): number {
   if (!pal?.rows?.length) return 0;
-  const idxInColors = HAIR_COLORS.findIndex((c) => c.hex.toLowerCase() === hairColorHex.toLowerCase());
-  if (idxInColors === 0) return 0; // dark / default? Wait: check closest color dynamically!
+  const matchedOption = HAIR_COLORS.find((c) => c.hex.toLowerCase() === hairColorHex.toLowerCase());
+  if (matchedOption?.palName) {
+    const byNameIdx = pal.rows.findIndex(
+      (r) => (r.name || '').trim().toLowerCase() === matchedOption.palName.toLowerCase(),
+    );
+    if (byNameIdx >= 0) return byNameIdx;
+  }
   const [tr, tg, tb] = hexToRgb(hairColorHex);
 
-  // Dark colors (#1f2430) match dark blue/black row best; match by perceptual RGB distance against mid-tone color[1] or color[0]
   let bestIdx = 0;
   let bestDist = Infinity;
   for (let i = 0; i < pal.rows.length; i += 1) {
@@ -653,6 +658,60 @@ function getSuitDyeSwap(
   return { from: baseRow, to: targetRow };
 }
 
+function getC3BodyDyeSwap(
+  core: DressCoreData,
+  classId: JobId,
+  gender: 'm' | 'f',
+  bodyRec: AtlasRecWithAnchor,
+  dyeRow?: number,
+): { from: number[]; to: number[] } | null {
+  if (!dyeRow || dyeRow <= 0) return null;
+  const cfg = C3_JOB_CONFIGS[classId];
+  if (!cfg) return null;
+  const candidates =
+    gender === 'm' ? [cfg.suitPalMale, cfg.suitPalFemale] : [cfg.suitPalFemale, cfg.suitPalMale];
+
+  const px = ensureSheetPixels(bodyRec.sheet);
+  if (px && bodyRec.w > 0 && bodyRec.h > 0) {
+    let bestPal: DressPaletteSet | null = null;
+    let bestHits = 0;
+    for (const pid of candidates) {
+      const pal = core.meta.palettes?.suit?.[String(pid)];
+      const baseColors = pal?.rows?.[0]?.colors;
+      const targetColors = pal?.rows?.[dyeRow]?.colors;
+      if (!pal || !baseColors?.length || !targetColors?.length) continue;
+      const baseSet = new Set(baseColors);
+      let hits = 0;
+      for (let y = 0; y < bodyRec.h; y += 1) {
+        const rowOff = ((bodyRec.y + y) * px.w + bodyRec.x) * 4;
+        for (let x = 0; x < bodyRec.w; x += 1) {
+          const idx = rowOff + x * 4;
+          if (px.data[idx + 3] < 128) continue;
+          const rgb = (px.data[idx] << 16) | (px.data[idx + 1] << 8) | px.data[idx + 2];
+          if (baseSet.has(rgb)) hits += 1;
+        }
+      }
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestPal = pal;
+      }
+    }
+    if (bestPal && bestHits > 0) {
+      const from = bestPal.rows[0]?.colors;
+      const to = bestPal.rows[dyeRow]?.colors;
+      if (from?.length && to?.length) return { from, to };
+    }
+  }
+
+  for (const pid of candidates) {
+    const pal = core.meta.palettes?.suit?.[String(pid)];
+    const from = pal?.rows?.[0]?.colors;
+    const to = pal?.rows?.[dyeRow]?.colors;
+    if (from?.length && to?.length) return { from, to };
+  }
+  return null;
+}
+
 export interface BuildCharacterPlanInput {
   classId: JobId;
   gender: 'm' | 'f';
@@ -663,6 +722,7 @@ export interface BuildCharacterPlanInput {
   maskId: number | string | null;
   wingId: number | string | null;
   mountRideName: string | null;
+  c3DyeRow?: number;
   dirX: number;
   dirY: number;
   isMoving: boolean;
@@ -846,6 +906,11 @@ export function buildCharacterRenderPlan(input: BuildCharacterPlanInput): Charac
     }
   }
 
+  const c3BodySwap = !costumeVec?.[fashionPos]
+    ? getC3BodyDyeSwap(core, input.classId, input.gender, bodyRec, input.c3DyeRow)
+    : null;
+  const activeBodySwap = suitSwap ?? c3BodySwap;
+
   rawDraws.push({
     kind: 'body',
     rec: bodyRec,
@@ -854,7 +919,7 @@ export function buildCharacterRenderPlan(input: BuildCharacterPlanInput): Charac
     mirror: false,
     layer: 2,
     tie: tieMap.body,
-    palSwap: suitSwap ? { from: suitSwap.from, to: suitSwap.to, maxShades: 999 } : null,
+    palSwap: activeBodySwap ? { from: activeBodySwap.from, to: activeBodySwap.to, maxShades: 999 } : null,
   });
 
   // Compute hair palette swap
