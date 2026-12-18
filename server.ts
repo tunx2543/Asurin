@@ -61,7 +61,10 @@ import { ASURA_PETS, ASURA_RENTAL_PETS, getPetSkillDef } from './src/shared/pets
 import { ASURA_CRAFT_RECIPES, ASURA_GATHER_TABLE, ASURA_PROFESSIONS } from './src/shared/professionsData';
 import { C3_AWAKEN_COST_GOLD, C3_JOB_CONFIGS } from './src/shared/class3AndSkillsData';
 import {
+  ALL_EQUIP_SLOTS,
+  AMMO_KIND_LABELS,
   ELEMENT_OPTIONS,
+  UPGRADEABLE_EQUIP_SLOTS,
   applyExpAndLevelUp,
   applyPetExp,
   applyProfessionExp,
@@ -80,6 +83,7 @@ import {
   createDefaultHotbar,
   createDefaultHotbarPage2,
   createDefaultProfessions,
+  createEmptyEquippedGear,
   createStarterPlayer,
   ensurePetSkillsForLevel,
   executeCharacterRebirth,
@@ -91,21 +95,27 @@ import {
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
+  getEffectiveAttackElement,
   getEffectiveCastTimeMs,
   getEffectiveSkillLevel,
   getElementAccentColor,
   getElementMultiplier,
   getEquipmentStatTotals,
+  getEquippedAmmoAtkBonus,
   getGatherItemsForNode,
   getItemDef,
+  getItemUnitWeight,
   getJobActiveSkills,
   getJobPassiveSkills,
   getPetBonusSummary,
   getPetUnlockedSlotCount,
   getPowderForSnackItemId,
+  getRequiredAmmoKind,
   getSkillEffectiveStats,
   getTakoSnackIdsByTier,
+  getWeaponTwoHandedConflict,
   getWeaponVisualKind,
+  getWeightStatus,
   inferSkillElement,
   resolveMapPosition,
   resolveTakoMorphTarget,
@@ -150,6 +160,7 @@ import type {
   GuildSiegeDamageEntry,
   GuildSiegeStateView,
   InventoryItem,
+  ItemDef,
   LootDrop,
   MailMessage,
   MapId,
@@ -949,11 +960,23 @@ function consumeDebiumStone(player: PlayerState, stoneItemId: string, qty: numbe
   return consumeInventoryItem(player, stoneItemId, qty);
 }
 
+function isStackableCategory(category: ItemDef['category']): boolean {
+  return category === 'consumable' || category === 'material' || category === 'scroll' || category === 'ammo';
+}
+
+function wouldExceedMaxWeight(player: PlayerState, entries: Array<{ itemId: string; qty: number }>): boolean {
+  const status = getWeightStatus(player);
+  let addedWeight = 0;
+  for (const { itemId, qty } of entries) {
+    addedWeight += getItemUnitWeight(itemId) * Math.max(1, qty || 1);
+  }
+  return status.currentWeight + addedWeight > status.maxWeight;
+}
+
 function addItemToInventory(player: PlayerState, itemId: string, quantity = 1, plusLevel = 0): boolean {
   const itemDef = getItemDef(itemId);
   if (!itemDef) return false;
-  const stackable =
-    itemDef.category === 'consumable' || itemDef.category === 'material' || itemDef.category === 'scroll';
+  const stackable = isStackableCategory(itemDef.category);
 
   if (stackable) {
     const existing = player.inventory.find((it) => it.itemId === itemId && !it.wrappedItem);
@@ -982,11 +1005,10 @@ function canAddItemsToInventory(player: PlayerState, entries: Array<{ itemId: st
   for (const { itemId } of entries) {
     const itemDef = getItemDef(itemId);
     if (!itemDef) return false;
-    const stackable =
-      itemDef.category === 'consumable' || itemDef.category === 'material' || itemDef.category === 'scroll';
+    const stackable = isStackableCategory(itemDef.category);
     if (stackable) {
       const hasExisting =
-        player.inventory.some((it) => it.itemId === itemId) || virtualStackIds.has(itemId);
+        player.inventory.some((it) => it.itemId === itemId && !it.wrappedItem) || virtualStackIds.has(itemId);
       if (!hasExisting) {
         neededSlots += 1;
         virtualStackIds.add(itemId);
@@ -996,6 +1018,59 @@ function canAddItemsToInventory(player: PlayerState, entries: Array<{ itemId: st
     }
   }
   return player.inventory.length + neededSlots <= 80;
+}
+
+function ensureAndConsumeAmmo(
+  ws: WebSocket,
+  player: PlayerState,
+  reqAmmoKind: ReturnType<typeof getRequiredAmmoKind>,
+  consumeCount = 1,
+): boolean {
+  if (!reqAmmoKind) return true;
+  const matchesReq = (itemId: string) => {
+    const def = getItemDef(itemId);
+    return Boolean(def && def.category === 'ammo' && def.ammoKind === reqAmmoKind);
+  };
+
+  if (!player.equipped.ammo || player.equipped.ammo.quantity <= 0 || !matchesReq(player.equipped.ammo.itemId)) {
+    const bagIdx = player.inventory.findIndex((it) => it.quantity > 0 && matchesReq(it.itemId));
+    if (bagIdx === -1) {
+      const label = AMMO_KIND_LABELS[reqAmmoKind] ?? 'กระสุน';
+      sendTo(ws, {
+        type: 'notice',
+        text: `ไม่มี${label}เหลืออยู่! กรุณาสวมใส่หรือซื้อ${label}จากร้านอาวุธ`,
+        tone: 'warning',
+      });
+      return false;
+    }
+    const prevAmmo = player.equipped.ammo;
+    const nextAmmo = player.inventory.splice(bagIdx, 1)[0];
+    player.equipped.ammo = nextAmmo;
+    if (prevAmmo && prevAmmo.quantity > 0) {
+      addItemToInventory(player, prevAmmo.itemId, prevAmmo.quantity, 0);
+    }
+    const loadedName = getItemDef(nextAmmo.itemId)?.name ?? 'กระสุน';
+    sendTo(ws, { type: 'notice', text: `ใส่ ${loadedName} (×${nextAmmo.quantity}) อัตโนมัติ`, tone: 'info' });
+  }
+
+  if (consumeCount > 0 && player.equipped.ammo) {
+    const spent = Math.min(player.equipped.ammo.quantity, consumeCount);
+    player.equipped.ammo.quantity -= spent;
+    if (player.equipped.ammo.quantity <= 0) {
+      const emptyName = getItemDef(player.equipped.ammo.itemId)?.name ?? 'ลูกธนู/กระสุน';
+      player.equipped.ammo = null;
+      const refillIdx = player.inventory.findIndex((it) => it.quantity > 0 && matchesReq(it.itemId));
+      if (refillIdx !== -1) {
+        const refill = player.inventory.splice(refillIdx, 1)[0];
+        player.equipped.ammo = refill;
+        const refillName = getItemDef(refill.itemId)?.name ?? 'กระสุน';
+        sendTo(ws, { type: 'notice', text: `${emptyName} หมด — เติม ${refillName} (×${refill.quantity}) แล้ว`, tone: 'info' });
+      } else {
+        sendTo(ws, { type: 'notice', text: `${emptyName} หมดแล้ว!`, tone: 'warning' });
+      }
+    }
+  }
+  return true;
 }
 
 function refreshPlayerVitals(player: PlayerState) {
@@ -1981,14 +2056,15 @@ function hydrateSavedPlayer(
   }
 
   if (saved.equipped) {
-    if (saved.equipped.weapon && getItemDef(saved.equipped.weapon.itemId)) {
-      base.equipped.weapon = { ...sanitizeGearItem(saved.equipped.weapon, 'eq'), quantity: 1 };
-    }
-    if (saved.equipped.armor && getItemDef(saved.equipped.armor.itemId)) {
-      base.equipped.armor = { ...sanitizeGearItem(saved.equipped.armor, 'eq'), quantity: 1 };
-    }
-    if (saved.equipped.accessory && getItemDef(saved.equipped.accessory.itemId)) {
-      base.equipped.accessory = { ...sanitizeGearItem(saved.equipped.accessory, 'eq'), quantity: 1 };
+    base.equipped = createEmptyEquippedGear();
+    for (const eqSlot of ALL_EQUIP_SLOTS) {
+      const raw = saved.equipped[eqSlot];
+      if (!raw || !getItemDef(raw.itemId)) continue;
+      if (eqSlot === 'ammo') {
+        base.equipped.ammo = sanitizeGearItem(raw, 'eq');
+      } else {
+        base.equipped[eqSlot] = { ...sanitizeGearItem(raw, 'eq'), quantity: 1 };
+      }
     }
   }
   if (Array.isArray(saved.inventory)) {
@@ -2291,6 +2367,15 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       if (player.casting) {
         player.casting = null;
       }
+      const weightStatus = getWeightStatus(player);
+      if (weightStatus.heavyPenalty90) {
+        sendTo(ws, {
+          type: 'notice',
+          text: 'น้ำหนักกระเป๋าเกิน 90%! ไม่สามารถโจมตีได้ กรุณาลดน้ำหนักในกระเป๋าก่อน',
+          tone: 'warning',
+        });
+        return;
+      }
       const cls = CLASSES[player.classId];
       const derived = calculateDerivedStats(
         player.baseStats,
@@ -2307,15 +2392,23 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         player.c3UnlockedJobs,
       );
       if (now - player.lastAttackAt < derived.attackCooldownMs) return;
+
+      const reqAmmoKind = getRequiredAmmoKind(player.equipped.weapon?.itemId);
+      if (reqAmmoKind && !ensureAndConsumeAmmo(ws, player, reqAmmoKind, 1)) {
+        return;
+      }
+
       player.lastAttackAt = now;
       session.lastSwingAt = now;
       player.dirX = msg.dirX;
       player.dirY = msg.dirY;
 
+      const ammoAtkBonus = cls.isMagicBasic ? 0 : getEquippedAmmoAtkBonus(player);
+      const effectiveAttackElement = getEffectiveAttackElement(player);
       const wepKind = getWeaponVisualKind(player.equipped.weapon?.itemId, player.classId);
       const atkVfx: SkillVfxStyle = getBasicAttackVfxStyle(wepKind, player.classId);
       const atkAsuraEffect = getBasicAttackAsuraEffect(wepKind, player.classId);
-      const atkColor = getElementAccentColor(player.activeElement, cls.accentColor);
+      const atkColor = getElementAccentColor(effectiveAttackElement, cls.accentColor);
       const isRangedVisual =
         cls.isMagicBasic ||
         cls.attackRange >= 180 ||
@@ -2359,7 +2452,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         });
         applyPvpAndSiegeHit(
           player,
-          cls.isMagicBasic ? derived.matk : derived.atk,
+          (cls.isMagicBasic ? derived.matk : derived.atk + ammoAtkBonus),
           cls.attackRange + 42,
           player.x + msg.dirX * 55,
           player.y + msg.dirY * 55,
@@ -2403,7 +2496,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
       const wasStealthed = player.buffUntil > now && player.activeBuffProfile === 'stealth';
       const res = calculateDamage({
-        atkPower: cls.isMagicBasic ? derived.matk : derived.atk,
+        atkPower: cls.isMagicBasic ? derived.matk : derived.atk + ammoAtkBonus,
         targetDef: mDef.def,
         attackerHit: derived.hit,
         targetFlee: mDef.flee,
@@ -2411,7 +2504,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         critMultiplier: derived.critMultiplier,
         skillMultiplier: wasStealthed ? 1.35 : 1,
         isMagic: cls.isMagicBasic,
-        attackerElement: player.activeElement ?? 'ปกติ',
+        attackerElement: effectiveAttackElement,
         targetElement: mDef.element,
       });
 
@@ -2444,6 +2537,15 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const baseSkill = findJobSkillById(player.classId, msg.skillId);
       if (!baseSkill) return;
 
+      if ((baseSkill.kind === 'damage' || baseSkill.kind === 'dash') && getWeightStatus(player).heavyPenalty90) {
+        sendTo(ws, {
+          type: 'notice',
+          text: 'น้ำหนักกระเป๋าเกิน 90%! ไม่สามารถใช้สกิลโจมตีได้ กรุณาลดน้ำหนักในกระเป๋าก่อน',
+          tone: 'warning',
+        });
+        return;
+      }
+
       if (baseSkill.isC3 && !player.c3UnlockedJobs?.includes(player.classId)) {
         sendTo(ws, { type: 'notice', text: 'ต้องปลุกพลัง คลาส 3 ของอาชีพนี้ก่อนจึงจะใช้สกิลนี้ได้', tone: 'warning' });
         return;
@@ -2466,6 +2568,18 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       if (player.mp < eff.mpCost) {
         sendTo(ws, { type: 'notice', text: 'MP ไม่เพียงพอสำหรับใช้สกิลนี้', tone: 'warning' });
         return;
+      }
+
+      if (
+        (baseSkill.kind === 'damage' || baseSkill.kind === 'dash') &&
+        !baseSkill.isMagic &&
+        baseSkill.vfxStyle !== 'rock_throw' &&
+        baseSkill.vfxStyle !== 'coin_toss'
+      ) {
+        const reqAmmoKind = getRequiredAmmoKind(player.equipped.weapon?.itemId);
+        if (reqAmmoKind && !ensureAndConsumeAmmo(ws, player, reqAmmoKind, 0)) {
+          return;
+        }
       }
 
       const derived = calculateDerivedStats(
@@ -2529,6 +2643,10 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
             });
             drops.splice(i, 1);
           } else if (drop.itemId) {
+            if (wouldExceedMaxWeight(player, [{ itemId: drop.itemId, qty: 1 }])) {
+              sendTo(ws, { type: 'notice', text: 'น้ำหนักกระเป๋าเกิน 100%! ไม่สามารถเก็บไอเทมเพิ่มได้', tone: 'warning' });
+              continue;
+            }
             const added = addItemToInventory(player, drop.itemId, 1, drop.plusLevel ?? 0);
             if (added) {
               const itemName = getItemDef(drop.itemId)?.name ?? drop.itemId;
@@ -2578,6 +2696,10 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       };
       const pickId = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : (fallbackByProf[node.profId] ?? 'wiki_5200');
       const qty = Math.random() < 0.35 ? 2 : 1;
+      if (wouldExceedMaxWeight(player, [{ itemId: pickId, qty }])) {
+        sendTo(ws, { type: 'notice', text: 'น้ำหนักกระเป๋าเกิน 100%! กรุณาลดน้ำหนักก่อนเก็บวัตถุดิบ', tone: 'warning' });
+        return;
+      }
       if (!addItemToInventory(player, pickId, qty, 0)) {
         sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็มแล้ว!', tone: 'warning' });
         return;
@@ -2685,6 +2807,37 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const invItem = player.inventory[idx];
       const def = getItemDef(invItem.itemId);
       if (!def) return;
+
+      if (invItem.itemId === 'wiki_40508' || invItem.itemId === 'wiki_40509') {
+        const reqAmmo = getRequiredAmmoKind(player.equipped.weapon?.itemId);
+        const isPistol = reqAmmo === 'pistol_bullet';
+        const bulletId =
+          invItem.itemId === 'wiki_40509'
+            ? isPistol
+              ? 'wiki_50999'
+              : 'wiki_50991'
+            : isPistol
+              ? 'wiki_50992'
+              : 'wiki_50990';
+        const bulletQty = 200;
+        if (!canAddItemsToInventory(player, [{ itemId: bulletId, qty: bulletQty }])) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดซองกระสุน', tone: 'warning' });
+          return;
+        }
+        const netAddedWeight =
+          getItemUnitWeight(bulletId) * bulletQty - getItemUnitWeight(invItem.itemId);
+        const wSt = getWeightStatus(player);
+        if (wSt.currentWeight + netAddedWeight > wSt.maxWeight) {
+          sendTo(ws, { type: 'notice', text: 'น้ำหนักกระเป๋าเกิน 100%! ไม่สามารถเปิดซองกระสุนได้', tone: 'warning' });
+          return;
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        addItemToInventory(player, bulletId, bulletQty, 0);
+        const bulletName = getItemDef(bulletId)?.name ?? 'กระสุน';
+        sendTo(ws, { type: 'notice', text: `เปิด ${def.name} ได้รับ ${bulletName} ×${bulletQty} นัด!`, tone: 'success' });
+        break;
+      }
 
       if (invItem.wrappedItem) {
         const wrapped = invItem.wrappedItem;
@@ -3540,7 +3693,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         return;
       }
 
-      if (def.equipSlot && !canEquipItemForJob(def, player.classId, rebCount, player.level)) {
+      if (!canEquipItemForJob(def, player.classId, rebCount, player.level)) {
         sendTo(ws, {
           type: 'notice',
           text: `อาชีพ ${CLASSES[player.classId].name} ไม่สามารถสวมใส่ ${def.name} ได้`,
@@ -3549,15 +3702,85 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         return;
       }
 
-      const slot: EquipSlot = def.equipSlot;
-      const prev = player.equipped[slot];
+      let slot: EquipSlot = def.equipSlot;
+      if (def.equipSlot === 'accessory') {
+        if (msg.targetSlot === 'accessory2') slot = 'accessory2';
+        else if (msg.targetSlot === 'accessory') slot = 'accessory';
+        else if (!player.equipped.accessory) slot = 'accessory';
+        else if (!player.equipped.accessory2) slot = 'accessory2';
+        else slot = 'accessory';
+      }
+
+      const conflictSlot = getWeaponTwoHandedConflict(player.equipped, def);
+      const conflictItem = conflictSlot ? player.equipped[conflictSlot] ?? null : null;
+      const prev = player.equipped[slot] ?? null;
+
+      // Ammo stack swap / merge cleanly
+      if (slot === 'ammo') {
+        if (prev && prev.itemId === invItem.itemId) {
+          prev.quantity += invItem.quantity;
+          player.inventory.splice(idx, 1);
+        } else {
+          player.equipped.ammo = { ...invItem };
+          player.inventory.splice(idx, 1);
+          if (prev && prev.quantity > 0) {
+            addItemToInventory(player, prev.itemId, prev.quantity, 0);
+          }
+        }
+        refreshPlayerVitals(player);
+        sendTo(ws, {
+          type: 'notice',
+          text: `สวมใส่ ${def.name} (×${player.equipped.ammo?.quantity ?? invItem.quantity}) แล้ว`,
+          tone: 'success',
+        });
+        break;
+      }
+
+      const returnedItemsCount = (prev ? 1 : 0) + (conflictItem ? 1 : 0);
+      if (player.inventory.length - 1 + returnedItemsCount > 80) {
+        sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนสวมใส่อุปกรณ์นี้', tone: 'warning' });
+        return;
+      }
+
       player.equipped[slot] = { ...invItem, quantity: 1 };
       player.inventory.splice(idx, 1);
       if (prev) {
         player.inventory.push(prev);
       }
+      let conflictMsg = '';
+      if (conflictSlot && conflictItem) {
+        player.equipped[conflictSlot] = null;
+        player.inventory.push(conflictItem);
+        const cName = getItemDef(conflictItem.itemId)?.name ?? 'อุปกรณ์';
+        conflictMsg = ` (ปลด ${cName} อัตโนมัติเนื่องจากอาวุธ 2 มือ)`;
+      }
       refreshPlayerVitals(player);
-      sendTo(ws, { type: 'notice', text: `สวมใส่ ${def.name} แล้ว`, tone: 'success' });
+      sendTo(ws, { type: 'notice', text: `สวมใส่ ${def.name} แล้ว${conflictMsg}`, tone: 'success' });
+      break;
+    }
+
+    case 'unequip_item': {
+      if (!ALL_EQUIP_SLOTS.includes(msg.slot)) return;
+      const eqItem = player.equipped[msg.slot];
+      if (!eqItem) return;
+      const def = getItemDef(eqItem.itemId);
+      if (msg.slot === 'ammo') {
+        if (!canAddItemsToInventory(player, [{ itemId: eqItem.itemId, qty: eqItem.quantity }])) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนถอดกระสุน', tone: 'warning' });
+          return;
+        }
+        player.equipped.ammo = null;
+        addItemToInventory(player, eqItem.itemId, eqItem.quantity, 0);
+      } else {
+        if (player.inventory.length >= 80) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนถอดอุปกรณ์', tone: 'warning' });
+          return;
+        }
+        player.equipped[msg.slot] = null;
+        player.inventory.push(eqItem);
+      }
+      refreshPlayerVitals(player);
+      sendTo(ws, { type: 'notice', text: `ถอด ${def?.name ?? 'อุปกรณ์'} เข้ากระเป๋าแล้ว`, tone: 'info' });
       break;
     }
 
@@ -3568,17 +3791,28 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         sendTo(ws, { type: 'notice', text: 'ไอเทมนี้ไม่ได้วางจำหน่ายในร้านค้า NPC (ต้องดรอปจากบอส กล่องสุ่ม หรือแลกแต้มโซล)', tone: 'warning' });
         return;
       }
-      if (player.gold < def.buyPrice) {
-        sendTo(ws, { type: 'notice', text: 'เหรียญทองไม่เพียงพอ', tone: 'warning' });
+      const stackable = isStackableCategory(def.category);
+      const qty = stackable ? Math.max(1, Math.min(200, Math.floor(msg.quantity ?? 1))) : 1;
+      const totalPrice = def.buyPrice * qty;
+      if (player.gold < totalPrice) {
+        sendTo(ws, { type: 'notice', text: `เหรียญทองไม่เพียงพอ (ต้องการ ${totalPrice.toLocaleString()} G)`, tone: 'warning' });
         return;
       }
-      const added = addItemToInventory(player, def.id, 1, 0);
+      if (wouldExceedMaxWeight(player, [{ itemId: def.id, qty }])) {
+        sendTo(ws, { type: 'notice', text: 'น้ำหนักกระเป๋าเกิน 100%! ไม่สามารถซื้อไอเทมเพิ่มได้', tone: 'warning' });
+        return;
+      }
+      const added = addItemToInventory(player, def.id, qty, 0);
       if (!added) {
         sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็มแล้ว', tone: 'warning' });
         return;
       }
-      player.gold -= def.buyPrice;
-      sendTo(ws, { type: 'notice', text: `ซื้อ ${def.name} สำเร็จ (-${def.buyPrice.toLocaleString()} G)`, tone: 'success' });
+      player.gold -= totalPrice;
+      sendTo(ws, {
+        type: 'notice',
+        text: `ซื้อ ${def.name}${qty > 1 ? ` ×${qty}` : ''} สำเร็จ (-${totalPrice.toLocaleString()} G)`,
+        tone: 'success',
+      });
       break;
     }
 
@@ -3610,6 +3844,10 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
 
     case 'upgrade_equip': {
+      if (!UPGRADEABLE_EQUIP_SLOTS.includes(msg.slot)) {
+        sendTo(ws, { type: 'notice', text: 'ช่องกระสุน/ลูกธนูไม่สามารถตีบวกได้', tone: 'warning' });
+        return;
+      }
       const targetItem = player.equipped[msg.slot];
       if (!targetItem) {
         sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
@@ -3730,6 +3968,10 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
 
     case 'enhance_slot': {
+      if (!UPGRADEABLE_EQUIP_SLOTS.includes(msg.slot)) {
+        sendTo(ws, { type: 'notice', text: 'ช่องกระสุน/ลูกธนูไม่สามารถยกระดับได้', tone: 'warning' });
+        return;
+      }
       const targetItem = player.equipped[msg.slot];
       if (!targetItem) {
         sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
@@ -3779,6 +4021,10 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
 
     case 'fuse_slot': {
+      if (!UPGRADEABLE_EQUIP_SLOTS.includes(msg.slot)) {
+        sendTo(ws, { type: 'notice', text: 'ช่องกระสุน/ลูกธนูไม่สามารถฟิวชันได้', tone: 'warning' });
+        return;
+      }
       const targetItem = player.equipped[msg.slot];
       if (!targetItem) {
         sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
@@ -3943,6 +4189,10 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
 
     case 'reset_slot': {
+      if (!UPGRADEABLE_EQUIP_SLOTS.includes(msg.slot)) {
+        sendTo(ws, { type: 'notice', text: 'ช่องกระสุน/ลูกธนูไม่สามารถลบล้างได้', tone: 'warning' });
+        return;
+      }
       const targetItem = player.equipped[msg.slot];
       if (!targetItem) {
         sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
@@ -4012,6 +4262,10 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
 
     case 'rebirth_slot': {
+      if (!UPGRADEABLE_EQUIP_SLOTS.includes(msg.slot)) {
+        sendTo(ws, { type: 'notice', text: 'ช่องกระสุน/ลูกธนูไม่สามารถจุติอุปกรณ์ได้', tone: 'warning' });
+        return;
+      }
       const targetItem = player.equipped[msg.slot];
       if (!targetItem) {
         sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
@@ -4053,6 +4307,10 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     }
 
     case 'gem_slot': {
+      if (!UPGRADEABLE_EQUIP_SLOTS.includes(msg.slot)) {
+        sendTo(ws, { type: 'notice', text: 'ช่องกระสุน/ลูกธนูไม่สามารถฝังมณีได้', tone: 'warning' });
+        return;
+      }
       const targetItem = player.equipped[msg.slot];
       if (!targetItem) {
         sendTo(ws, { type: 'notice', text: 'ยังไม่ได้สวมใส่อุปกรณ์ในช่องนี้', tone: 'warning' });
@@ -4931,6 +5189,31 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
           if (!alreadyHas) {
             addItemToInventory(player, nextJob.starterWeaponId, 1, 0);
           }
+          const reqAmmo = getRequiredAmmoKind(nextJob.starterWeaponId);
+          if (reqAmmo) {
+            const starterAmmoByKind: Record<string, string> = {
+              arrow: 'wiki_50590',
+              bolt: 'wiki_50594',
+              pistol_bullet: 'wiki_50992',
+              rifle_bullet: 'wiki_50990',
+              shuriken: 'wiki_29005',
+            };
+            const ammoId = starterAmmoByKind[reqAmmo];
+            const hasMatchingEquipped =
+              player.equipped.ammo &&
+              player.equipped.ammo.quantity > 0 &&
+              getItemDef(player.equipped.ammo.itemId)?.ammoKind === reqAmmo;
+            const hasMatchingBag = player.inventory.some(
+              (it) => getItemDef(it.itemId)?.ammoKind === reqAmmo && it.quantity > 0,
+            );
+            if (ammoId && getItemDef(ammoId) && !hasMatchingEquipped && !hasMatchingBag) {
+              if (!player.equipped.ammo) {
+                player.equipped.ammo = { uid: nextUid('eq'), itemId: ammoId, quantity: 200, plusLevel: 0 };
+              } else {
+                addItemToInventory(player, ammoId, 200, 0);
+              }
+            }
+          }
         }
       }
       // Refresh hotbar pages if slots held another job's skills
@@ -5278,9 +5561,8 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         if (idx === -1) return;
         const item = player.inventory[idx];
         const def = getItemDef(item.itemId);
-        const stackable =
-          def && (def.category === 'consumable' || def.category === 'material' || def.category === 'scroll');
-        const existing = stackable ? vault.items.find((it) => it.itemId === item.itemId) : undefined;
+        const stackable = Boolean(def && isStackableCategory(def.category) && !item.wrappedItem);
+        const existing = stackable ? vault.items.find((it) => it.itemId === item.itemId && !it.wrappedItem) : undefined;
         if (existing) {
           existing.quantity += item.quantity;
         } else {
@@ -5300,9 +5582,12 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         if (idx === -1) return;
         const vItem = vault.items[idx];
         const def = getItemDef(vItem.itemId);
-        const stackable =
-          def && (def.category === 'consumable' || def.category === 'material' || def.category === 'scroll');
-        const existingInv = stackable ? player.inventory.find((it) => it.itemId === vItem.itemId) : undefined;
+        if (wouldExceedMaxWeight(player, [{ itemId: vItem.itemId, qty: vItem.quantity }])) {
+          sendTo(ws, { type: 'notice', text: 'น้ำหนักกระเป๋าเกิน 100%! ไม่สามารถถอนไอเทมออกจากคลังได้', tone: 'warning' });
+          return;
+        }
+        const stackable = Boolean(def && isStackableCategory(def.category) && !vItem.wrappedItem);
+        const existingInv = stackable ? player.inventory.find((it) => it.itemId === vItem.itemId && !it.wrappedItem) : undefined;
         if (existingInv) {
           existingInv.quantity += vItem.quantity;
         } else {
@@ -6102,7 +6387,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         const def = getItemDef(boughtItem.itemId);
         const canStack =
           def &&
-          (def.category === 'consumable' || def.category === 'material' || def.category === 'scroll') &&
+          isStackableCategory(def.category) &&
           !boughtItem.wrappedItem &&
           !boughtItem.debiumColor;
         let deliveredToBag = false;
@@ -6940,6 +7225,23 @@ function executeResolvedSkill(
     return;
   }
 
+  let skillAmmoBonus = 0;
+  const usesWeaponAmmo =
+    (skill.kind === 'damage' || skill.kind === 'dash') &&
+    !skill.isMagic &&
+    skill.vfxStyle !== 'rock_throw' &&
+    skill.vfxStyle !== 'coin_toss';
+  if (usesWeaponAmmo) {
+    const reqAmmoKind = getRequiredAmmoKind(player.equipped.weapon?.itemId);
+    if (reqAmmoKind) {
+      skillAmmoBonus = getEquippedAmmoAtkBonus(player);
+      const ammoSpend = skill.aoeRadius > 100 ? 2 : 1;
+      if (!ensureAndConsumeAmmo(ws, player, reqAmmoKind, ammoSpend)) {
+        return;
+      }
+    }
+  }
+
   player.mp -= skill.mpCost;
   player.skillCooldowns[skill.id] = now + skill.cooldownMs;
   session.lastSwingAt = now;
@@ -6960,6 +7262,7 @@ function executeResolvedSkill(
     player.skillLevels,
     player.c3UnlockedJobs,
   );
+  const effectiveAttackElement = getEffectiveAttackElement(player);
 
   let bloodSacrificeBonus = 1;
   if (skill.specialMechanic === 'blood_sacrifice' && player.hp > player.maxHp * 0.15) {
@@ -7158,7 +7461,7 @@ function executeResolvedSkill(
       refreshPlayerVitals(player);
     }
     const dashRadius = Math.max(85, skill.aoeRadius);
-    const dashElement = skill.element ?? inferSkillElement(skill.name, player.activeElement ?? 'ปกติ');
+    const dashElement = skill.element ?? inferSkillElement(skill.name, effectiveAttackElement);
     for (const mob of monstersByMap[player.mapId]) {
       if (!isMobVisibleToPlayer(mob, player)) continue;
       const mDef = MONSTERS[mob.monsterId];
@@ -7166,7 +7469,7 @@ function executeResolvedSkill(
       if (Math.hypot(mob.x - resolved.x, mob.y - resolved.y) <= dashRadius + (mDef.radius ?? 20)) {
         const effTargetDef = skill.specialMechanic === 'armor_pierce' ? Math.round(mDef.def * 0.45) : mDef.def;
         const res = calculateDamage({
-          atkPower: skill.isMagic ? derived.matk : derived.atk,
+          atkPower: skill.isMagic ? derived.matk : derived.atk + skillAmmoBonus,
           targetDef: effTargetDef,
           attackerHit: derived.hit + 24,
           targetFlee: mDef.flee,
@@ -7256,7 +7559,7 @@ function executeResolvedSkill(
     color: skill.color,
   });
 
-  const skillElement = skill.element ?? inferSkillElement(skill.name, player.activeElement ?? 'ปกติ');
+  const skillElement = skill.element ?? inferSkillElement(skill.name, effectiveAttackElement);
   const mobs = monstersByMap[player.mapId];
   const targets: MonsterEntity[] = [];
 
@@ -7330,7 +7633,7 @@ function executeResolvedSkill(
 
     for (let h = 0; h < hits; h += 1) {
       const res = calculateDamage({
-        atkPower: skill.isMagic ? derived.matk : derived.atk,
+        atkPower: skill.isMagic ? derived.matk : derived.atk + skillAmmoBonus,
         targetDef: effDef,
         attackerHit: derived.hit + 18,
         targetFlee: mDef.flee,
@@ -7418,7 +7721,7 @@ setInterval(() => {
     }
   }
 
-  // Passive HP/MP regen once per second (every 20 ticks, including Soul Gem/Fusion HP/MP regen)
+  // Passive HP/MP regen once per second (disabled when bag weight >= 50%)
   if (tickCount % 20 === 0) {
     for (const s of sessions.values()) {
       const p = s.player;
@@ -7427,6 +7730,9 @@ setInterval(() => {
         p.buffUntil = 0;
         p.activeBuffProfile = null;
         refreshPlayerVitals(p);
+      }
+      if (getWeightStatus(p).stopRegen50) {
+        continue;
       }
       const inTown = p.mapId === 'town';
       const derived = calculateDerivedStats(
@@ -7487,8 +7793,8 @@ setInterval(() => {
     for (const [duelId, duel] of Array.from(duelsById.entries())) {
       if (now >= duel.expiresAt) {
         duelsById.delete(duelId);
-        const sA = findSessionByPlayerId(duel.challengerId);
-        const sB = findSessionByPlayerId(duel.opponentId);
+        const sA = findSessionByPlayerId(duel.playerA);
+        const sB = findSessionByPlayerId(duel.playerB);
         for (const s of [sA, sB]) {
           if (!s?.player) continue;
           s.player.activeDuelId = null;
@@ -8067,6 +8373,11 @@ function applyMonsterHit(
     return;
   }
   let finalDamage = res.damage;
+  let blockedHit = false;
+  if (derived.blockChancePct && derived.blockChancePct > 0 && Math.random() * 100 < derived.blockChancePct) {
+    finalDamage = Math.max(1, Math.round(finalDamage * 0.35));
+    blockedHit = true;
+  }
   if (buffProfile === 'guard') {
     finalDamage = Math.max(1, Math.round(finalDamage * 0.75));
   } else if (buffProfile === 'holy_ward') {
@@ -8081,8 +8392,8 @@ function applyMonsterHit(
   addFloatingText(mapId, {
     x: player.x + (Math.random() - 0.5) * 14,
     y: player.y - 34,
-    text: `-${finalDamage}`,
-    tone: 'player_hurt',
+    text: blockedHit ? `BLOCK! -${finalDamage}` : `-${finalDamage}`,
+    tone: blockedHit ? 'miss' : 'player_hurt',
   });
 }
 
@@ -8111,7 +8422,7 @@ async function startServer() {
         if (s.player.activeDuelId) {
           const duel = duelsById.get(s.player.activeDuelId);
           if (duel) {
-            const oppId = duel.challengerId === s.player.id ? duel.opponentId : duel.challengerId;
+            const oppId = duel.playerA === s.player.id ? duel.playerB : duel.playerA;
             const oppSess = findSessionByPlayerId(oppId);
             if (oppSess?.player) {
               endDuelWithWinner(duel, oppSess.player, s.player, 'ฝ่ายตรงข้ามออกจากเกม', now);

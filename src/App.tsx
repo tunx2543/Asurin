@@ -20,6 +20,7 @@ import {
   getEffectiveSkillLevel,
   getJobActiveSkills,
   getWeaponVisualKind,
+  getWeightStatus,
   resolveMapPosition,
 } from './shared/rules';
 import type {
@@ -471,8 +472,9 @@ export default function App() {
               prevSnap.self.activeElement !== snap.self.activeElement ||
               prevSnap.self.buffUntil !== snap.self.buffUntil ||
               prevSnap.self.activeBuffProfile !== snap.self.activeBuffProfile ||
-              prevSnap.self.equipped.weapon?.itemId !== snap.self.equipped.weapon?.itemId ||
-              prevSnap.self.equipped.weapon?.plusLevel !== snap.self.equipped.weapon?.plusLevel ||
+              JSON.stringify(prevSnap.self.equipped) !== JSON.stringify(snap.self.equipped) ||
+              prevSnap.self.inventory.reduce((s, it) => s + it.quantity, 0) !==
+                snap.self.inventory.reduce((s, it) => s + it.quantity, 0) ||
               prevSnap.self.mountRank !== snap.self.mountRank ||
               prevSnap.self.rebirthCount !== snap.self.rebirthCount ||
               prevSnap.self.rebirthBonusPoints !== snap.self.rebirthBonusPoints ||
@@ -1439,8 +1441,9 @@ export default function App() {
         if (isMoving) {
           const prevX = localPosRef.current.x;
           const prevY = localPosRef.current.y;
-          const nextX = prevX + vx * derived.moveSpeed * dt;
-          const nextY = prevY + vy * derived.moveSpeed * dt;
+          const effectiveMoveSpeed = derived.moveSpeed * getWeightStatus(snap.self).speedMult;
+          const nextX = prevX + vx * effectiveMoveSpeed * dt;
+          const nextY = prevY + vy * effectiveMoveSpeed * dt;
           const resolved = resolveMapPosition(snap.mapId, nextX, nextY, 18, prevX, prevY);
           localPosRef.current.x = resolved.x;
           localPosRef.current.y = resolved.y;
@@ -1952,17 +1955,21 @@ export default function App() {
               soundEngine.playHeal();
               sendMsg({ type: 'use_item', itemUid: uid });
             }}
-            onEquipItem={(uid: string) => {
+            onEquipItem={(uid: string, targetSlot?: 'accessory' | 'accessory2') => {
               soundEngine.playPickup();
-              sendMsg({ type: 'equip_item', itemUid: uid });
+              sendMsg({ type: 'equip_item', itemUid: uid, targetSlot });
+            }}
+            onUnequipItem={(slot: EquipSlot) => {
+              soundEngine.playPickup();
+              sendMsg({ type: 'unequip_item', slot });
             }}
             onSellItem={(uid: string, npcId?: string) => {
               soundEngine.playPickup();
               sendMsg({ type: 'sell_item', itemUid: uid, npcId });
             }}
-            onBuyItem={(itemId: string) => {
+            onBuyItem={(itemId: string, quantity = 1) => {
               soundEngine.playPickup();
-              sendMsg({ type: 'buy_item', itemId });
+              sendMsg({ type: 'buy_item', itemId, quantity });
             }}
             onNpcAction={(npcId: string, action, param?: string, message?: string) => {
               soundEngine.playPickup();

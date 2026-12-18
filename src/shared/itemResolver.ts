@@ -1,6 +1,6 @@
 import { ASURA_PETS } from './petsData';
 import { ASURA_CRAFT_ITEMS } from './professionsData';
-import type { FashionCategory, ItemDef, JobId, MapId, WeaponArchetype } from './types';
+import type { AmmoKind, EquipSlot, FashionCategory, ItemDef, JobId, MapId, WeaponArchetype, WeaponElement } from './types';
 import type { WikiItemEntry } from './wikiCatalog';
 import { WIKI_ITEMS_FULL } from './wikiItemsCatalog';
 
@@ -99,6 +99,55 @@ function inferWeaponArchetype(itemType: string): WeaponArchetype {
   if (t.includes('ธนู') || t.includes('หน้าไม้') || t.includes('ปืน')) return 'ranged';
   if (t.includes('ค้อน') || t.includes('คมแฝก')) return 'hybrid';
   return 'melee';
+}
+
+const TWO_HANDED_WEAPON_TYPES = new Set([
+  'ดาบใหญ่',
+  'ขวานใหญ่',
+  'หอก',
+  'ไม้เท้า',
+  'ธนู',
+  'หน้าไม้',
+  'ปืนไรเฟิล',
+]);
+
+function inferRequiredAmmoKind(weaponType: string): AmmoKind | undefined {
+  const t = weaponType.trim();
+  if (t === 'ธนู') return 'arrow';
+  if (t === 'หน้าไม้') return 'bolt';
+  if (t === 'ปืนพก') return 'pistol_bullet';
+  if (t === 'ปืนไรเฟิล') return 'rifle_bullet';
+  return undefined;
+}
+
+function inferAmmoKindFromName(name: string): AmmoKind | undefined {
+  const n = name.trim();
+  if (n.startsWith('ลูกธนู')) return 'arrow';
+  if (n.startsWith('หมุด')) return 'bolt';
+  if (n.startsWith('กระสุนไรเฟิล')) return 'rifle_bullet';
+  if (n.startsWith('กระสุน')) return 'pistol_bullet';
+  if (n.startsWith('ดาวกระจาย')) return 'shuriken';
+  return undefined;
+}
+
+function inferAmmoElement(name: string): WeaponElement {
+  if (name.includes('ธาตุไฟ') || name.includes('อัคคี') || name.includes('เพลิง')) return 'ธาตุไฟ';
+  if (name.includes('ธาตุน้ำ') || name.includes('วารี') || name.includes('น้ำแข็ง')) return 'ธาตุน้ำ';
+  if (name.includes('ธาตุดิน') || name.includes('ปฐพี')) return 'ธาตุดิน';
+  if (name.includes('ธาตุลม') || name.includes('วายุ')) return 'ธาตุลม';
+  if (name.includes('ธาตุแสง') || name.includes('ศักดิ์สิทธิ์')) return 'ธาตุแสง';
+  if (name.includes('ธาตุมืด') || name.includes('เงา') || name.includes('พิษ')) return 'ธาตุมืด';
+  return 'ปกติ';
+}
+
+function resolveArmorEquipSlot(itemType: string): EquipSlot {
+  const t = itemType.trim();
+  if (t === 'โล่') return 'shield';
+  if (t === 'หมวก') return 'helmet';
+  if (t === 'ผ้าคลุม') return 'cloak';
+  if (t === 'รองเท้า') return 'shoes';
+  if (t === 'หน้ากาก') return 'mask';
+  return 'armor';
 }
 
 function inferWarpMap(name: string): MapId {
@@ -306,6 +355,9 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
   const lv = Math.max(1, wikiEntry?.level ?? 15);
   const jobsLabel = wikiEntry?.jobs && wikiEntry.jobs !== 'ทุกอาชีพ' ? ` (${wikiEntry.jobs})` : '';
 
+  const rawWeight = wikiEntry?.weight != null ? Number(wikiEntry.weight) : NaN;
+  const parsedWeight = Number.isFinite(rawWeight) && rawWeight >= 0 ? Number(rawWeight.toFixed(2)) : undefined;
+
   let def: ItemDef;
   const pet = PET_BY_ID.get(wikiId);
   const rebMatch = /\(\s*จุติ\s*(\d+)\s*\)/.exec(name);
@@ -319,6 +371,7 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
       name,
       category: 'consumable',
       petId: pet.id,
+      weight: parsedWeight ?? 1,
       description: `คู่หู (${pet.line}) — กดใช้เพื่ออัญเชิญ ${pet.name} ร่วมต่อสู้และเก็บเลเวล (อาหาร: ${pet.food || 'อาหารคู่หู'})`,
       buyPrice: 2800,
       sellPrice: 900,
@@ -329,6 +382,8 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
     const arch = inferWeaponArchetype(t);
     const reqLv = Math.min(99, Math.max(1, wikiEntry?.level ?? 15));
     const allowedClasses = parseWikiAllowedClasses(wikiEntry?.jobs ?? '', wikiCat, t) ?? WEAPON_TYPE_JOBS[t];
+    const isTwoHanded = TWO_HANDED_WEAPON_TYPES.has(t);
+    const requiredAmmoKind = inferRequiredAmmoKind(t);
     const baseOffense = 12 + reqLv * 1.48;
     const typeScale =
       t === 'ดาบใหญ่' || t === 'ขวานใหญ่'
@@ -388,6 +443,7 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
       : isHybrid && matkBonus > 0
         ? `+${atkBonus} ATK / +${matkBonus} MATK`
         : `+${atkBonus} ATK`;
+    const handTag = isTwoHanded ? ' (2 มือ)' : '';
     def = {
       id: itemId,
       wikiId,
@@ -396,9 +452,12 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
       equipSlot: 'weapon',
       weaponArchetype: isOrb ? 'hybrid' : arch,
       allowedClasses,
+      isTwoHanded,
+      requiredAmmoKind,
+      weight: parsedWeight ?? (isTwoHanded ? 18 : 10),
       minLevel: reqLv,
       requiredRebirth,
-      description: `${t} Lv.${reqLv}${requiredRebirth ? ` · ต้องจุติ ${requiredRebirth}` : ''}${jobsLabel} · ${statLabel}`,
+      description: `${t}${handTag} Lv.${reqLv}${requiredRebirth ? ` · ต้องจุติ ${requiredRebirth}` : ''}${jobsLabel} · ${statLabel}`,
       buyPrice: eqBuy,
       sellPrice: eqSell,
       atkBonus,
@@ -408,46 +467,99 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
     };
   } else if (wikiCat === 'เกราะ') {
     const t = itemType.trim();
-    const reqLv = Math.min(99, Math.max(1, wikiEntry?.level ?? 1));
-    const allowedClasses = parseWikiAllowedClasses(wikiEntry?.jobs ?? '', wikiCat, t);
-    const defBase =
-      t === 'เกราะ'
-        ? 10 + reqLv * 1.15
-        : t === 'โล่'
-          ? 6 + reqLv * 0.72
-          : t === 'หมวก'
-            ? 4 + reqLv * 0.48
-            : t === 'ผ้าคลุม' || t === 'รองเท้า'
-              ? 3 + reqLv * 0.4
-              : 2 + reqLv * 0.35;
-    const defPower = Math.round(defBase * rebPowerMult);
-    const mainBonus = Math.max(1, Math.floor(reqLv / 12));
-    const subBonus = Math.floor(reqLv / 24);
-    const statBonuses =
-      t === 'ผ้าคลุม' || t === 'รองเท้า'
-        ? { agi: mainBonus, dex: subBonus, luk: subBonus }
-        : t === 'หน้ากาก'
-          ? { dex: mainBonus, luk: Math.max(1, subBonus) }
-          : { vit: mainBonus, str: subBonus, int: subBonus };
-    const priceScale = t === 'เกราะ' ? 1.0 : t === 'โล่' ? 0.8 : 0.65;
-    const armBuy = Math.round((160 + reqLv * 32 + (reqLv >= 50 ? (reqLv - 45) * 75 : 0)) * priceScale * rebPowerMult);
-    const armSell = Math.max(35, Math.round(armBuy * 0.32));
-    def = {
-      id: itemId,
-      wikiId,
-      name,
-      category: 'armor',
-      equipSlot: 'armor',
-      allowedClasses,
-      minLevel: reqLv,
-      requiredRebirth,
-      description: `${t} Lv.${reqLv}${requiredRebirth ? ` · ต้องจุติ ${requiredRebirth}` : ''}${jobsLabel} · +${defPower} DEF`,
-      buyPrice: armBuy,
-      sellPrice: armSell,
-      defBonus: defPower,
-      statBonuses,
-      color: categoryColor(wikiCat, itemType),
-    };
+    const ammoKind = t === 'โล่' && (parsedWeight ?? 0) <= 1 ? inferAmmoKindFromName(name) : undefined;
+    if (ammoKind) {
+      const reqLv = Math.min(99, Math.max(1, wikiEntry?.level ?? 1));
+      const element = inferAmmoElement(name);
+      const isSpecialMat = /เงิน|ทอง|มิทริล|อะดาแมน|เจาะเกราะ|พิษ|มรณะ/.test(name);
+      const ammoAtk = Math.round(
+        4 + reqLv * 0.35 + (element !== 'ปกติ' ? 6 : 0) + (isSpecialMat ? 5 : 0) + (ammoKind === 'rifle_bullet' ? 4 : 0),
+      );
+      const ammoBuy = Math.max(
+        4,
+        Math.round(3 + reqLv * 0.3 + (element !== 'ปกติ' ? 5 : 0) + (isSpecialMat ? 4 : 0)),
+      );
+      const ammoSell = Math.max(1, Math.min(ammoBuy - 1, Math.floor(ammoBuy * 0.35)));
+      const ammoTypeLabel =
+        ammoKind === 'arrow'
+          ? 'ลูกธนู'
+          : ammoKind === 'bolt'
+            ? 'หมุดหน้าไม้'
+            : ammoKind === 'rifle_bullet'
+              ? 'กระสุนปืนไรเฟิล'
+              : ammoKind === 'pistol_bullet'
+                ? 'กระสุนปืนพก'
+                : 'ดาวกระจาย';
+      def = {
+        id: itemId,
+        wikiId,
+        name,
+        category: 'ammo',
+        equipSlot: 'ammo',
+        ammoKind,
+        element,
+        weight: parsedWeight ?? 0.1,
+        minLevel: reqLv,
+        requiredRebirth,
+        atkBonus: ammoAtk,
+        description: `${ammoTypeLabel}${element !== 'ปกติ' ? ` (${element})` : ''} · +${ammoAtk} ATK · น้ำหนัก ${parsedWeight ?? 0.1}`,
+        buyPrice: ammoBuy,
+        sellPrice: ammoSell,
+        color: element !== 'ปกติ' ? '#fbbf24' : '#38bdf8',
+      };
+    } else {
+      const reqLv = Math.min(99, Math.max(1, wikiEntry?.level ?? 1));
+      const equipSlot = resolveArmorEquipSlot(t);
+      const allowedClasses = parseWikiAllowedClasses(wikiEntry?.jobs ?? '', wikiCat, t);
+      const defBase =
+        t === 'เกราะ'
+          ? 10 + reqLv * 1.15
+          : t === 'โล่'
+            ? 6 + reqLv * 0.72
+            : t === 'หมวก'
+              ? 4 + reqLv * 0.48
+              : t === 'ผ้าคลุม' || t === 'รองเท้า'
+                ? 3 + reqLv * 0.4
+                : 2 + reqLv * 0.35;
+      const defPower = Math.round(defBase * rebPowerMult);
+      const mainBonus = Math.max(1, Math.floor(reqLv / 12));
+      const subBonus = Math.floor(reqLv / 24);
+      const statBonuses =
+        t === 'ผ้าคลุม' || t === 'รองเท้า'
+          ? { agi: mainBonus, dex: subBonus, luk: subBonus }
+          : t === 'หน้ากาก'
+            ? { dex: mainBonus, luk: Math.max(1, subBonus) }
+            : { vit: mainBonus, str: subBonus, int: subBonus };
+      const blockChancePct = t === 'โล่' ? Math.min(28, 8 + Math.floor(reqLv / 6)) : undefined;
+      const moveSpeedBonus = t === 'รองเท้า' ? Math.min(26, 4 + Math.floor(reqLv / 4)) : undefined;
+      const priceScale = t === 'เกราะ' ? 1.0 : t === 'โล่' ? 0.8 : 0.65;
+      const armBuy = Math.round((160 + reqLv * 32 + (reqLv >= 50 ? (reqLv - 45) * 75 : 0)) * priceScale * rebPowerMult);
+      const armSell = Math.max(35, Math.round(armBuy * 0.32));
+      const extraTag = blockChancePct
+        ? ` · บล็อก ${blockChancePct}%`
+        : moveSpeedBonus
+          ? ` · วิ่งไว +${moveSpeedBonus}`
+          : '';
+      def = {
+        id: itemId,
+        wikiId,
+        name,
+        category: 'armor',
+        equipSlot,
+        allowedClasses,
+        blockChancePct,
+        moveSpeedBonus,
+        weight: parsedWeight ?? (t === 'เกราะ' ? 12 : t === 'โล่' ? 8 : 3),
+        minLevel: reqLv,
+        requiredRebirth,
+        description: `${t} Lv.${reqLv}${requiredRebirth ? ` · ต้องจุติ ${requiredRebirth}` : ''}${jobsLabel} · +${defPower} DEF${extraTag}`,
+        buyPrice: armBuy,
+        sellPrice: armSell,
+        defBonus: defPower,
+        statBonuses,
+        color: categoryColor(wikiCat, itemType),
+      };
+    }
   } else if (wikiCat === 'เครื่องประดับ') {
     const reqLv = Math.min(99, Math.max(1, wikiEntry?.level ?? 1));
     const allowedClasses = parseWikiAllowedClasses(wikiEntry?.jobs ?? '', wikiCat, itemType.trim());
@@ -462,6 +574,7 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
       category: 'accessory',
       equipSlot: 'accessory',
       allowedClasses,
+      weight: parsedWeight ?? 1,
       minLevel: reqLv,
       requiredRebirth,
       description: `${itemType} Lv.${reqLv}${requiredRebirth ? ` · ต้องจุติ ${requiredRebirth}` : ''}${jobsLabel} · +${defPower} DEF, +${bonus} All Stats`,
@@ -481,21 +594,24 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
       category: 'consumable',
       fashionCategory: fCat,
       fashionId: wikiId,
+      weight: parsedWeight ?? 0,
       description: `${wikiCat} (${itemType}) — กดใช้เพื่อปลดล็อกแฟชั่นเข้าสู่ห้องลองชุดทันที`,
       buyPrice: 1200,
       sellPrice: 300,
       color: '#ec4899',
     };
   } else if (wikiCat === 'ของใช้') {
+    const isAmmoPack = wikiId === 40508 || wikiId === 40509;
     const isTakoSnack = name.includes('ขนมตะโก้') || name.includes('ขนมจำแลง');
     const isSkillWarp = name.includes('คาถาพาไปยังสถานที่ฝึกทักษะ');
     const isSuicideScroll = wikiId === 40001 || wikiId === 40002 || name.includes('คาถาพาไปตาย');
     const isRemoteStorage = wikiId === 1202 || name.includes('คาถาถอนของทางไกล');
     const isReturnWarp = wikiId === 40000 || name.includes('คาถาพากลับ');
-    const isWarp = !isTakoSnack && !isSuicideScroll && !isRemoteStorage && (name.includes('คาถาพาไป') || isSkillWarp || isReturnWarp);
+    const isWarp = !isAmmoPack && !isTakoSnack && !isSuicideScroll && !isRemoteStorage && (name.includes('คาถาพาไป') || isSkillWarp || isReturnWarp);
     const isLipo = /^ลิโปรส\s+/i.test(name);
     const isTitleReset = wikiId === 1064 || name.includes('ใบแจ้งลบฉายา');
     const isBox =
+      !isAmmoPack &&
       !isTakoSnack &&
       !isWarp &&
       !isSuicideScroll &&
@@ -506,9 +622,9 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
         name.includes('ตั๋วสุ่ม') ||
         name.startsWith('แพค'));
     const boxRange = name.match(/(\d+)\s*-\s*(\d+)/);
-    const isMp = /MP|เวท|มานา|ชา|กาแฟ/.test(name);
-    const isBuff = /เพิ่มพลัง|ฮึดสู้|ซุปเปอร์|แรร์|สลัด|สเต็ก|แกง|ต้ม|ผัด|ยำ|EXP|Boost|ลิโปรส|ลิโป/i.test(name);
-    const noHeal = isTakoSnack || isBox || isWarp || isSuicideScroll || isRemoteStorage || isLipo || isTitleReset;
+    const isMp = !isAmmoPack && /MP|เวท|มานา|ชา|กาแฟ/.test(name);
+    const isBuff = !isAmmoPack && /เพิ่มพลัง|ฮึดสู้|ซุปเปอร์|แรร์|สลัด|สเต็ก|แกง|ต้ม|ผัด|ยำ|EXP|Boost|ลิโปรส|ลิโป/i.test(name);
+    const noHeal = isAmmoPack || isTakoSnack || isBox || isWarp || isSuicideScroll || isRemoteStorage || isLipo || isTitleReset;
     const healOverride = WIKI_HEAL_OVERRIDES[wikiId];
     const hpRestore = noHeal
       ? undefined
@@ -544,52 +660,62 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
     const priceOverride = WIKI_PRICE_OVERRIDES[wikiId];
     const computedBuy =
       priceOverride?.buyPrice ??
-      (isBox
-        ? defaultBoxBuy
-        : isTakoSnack
-          ? 2800
-          : isSkillWarp
-            ? 100
-            : isWarp
-              ? 150
-              : Math.round(45 + lv * 5));
+      (isAmmoPack
+        ? wikiId === 40509
+          ? 1200
+          : 650
+        : isBox
+          ? defaultBoxBuy
+          : isTakoSnack
+            ? 2800
+            : isSkillWarp
+              ? 100
+              : isWarp
+                ? 150
+                : Math.round(45 + lv * 5));
     const computedSell =
       priceOverride?.sellPrice ??
-      (isBox
-        ? Math.round(defaultBoxBuy * 0.25)
-        : isTakoSnack
-          ? 700
-          : Math.max(12, Math.round(computedBuy * 0.3)));
+      (isAmmoPack
+        ? Math.round(computedBuy * 0.35)
+        : isBox
+          ? Math.round(defaultBoxBuy * 0.25)
+          : isTakoSnack
+            ? 700
+            : Math.max(12, Math.round(computedBuy * 0.3)));
 
     def = {
       id: itemId,
       wikiId,
       name,
       category: isWarp || isSuicideScroll ? 'scroll' : 'consumable',
+      weight: parsedWeight ?? (isAmmoPack ? 25 : 1),
       isMysteryBox: isBox,
+      ...(isAmmoPack ? { isAmmoPack: true } : {}),
       boxMinLevel: minBoxLv,
       boxMaxLevel: boxRange ? Number(boxRange[2]) : 99,
       warpMapId: isWarp && !isReturnWarp ? inferWarpMap(name) : undefined,
       hpRestore,
       mpRestore,
       buffDurationMs: isBuff ? 60000 : undefined,
-      description: isTakoSnack
-        ? 'ขนมตะโก้จำแลงคู่หู — กดใช้ขณะเรียกผอบคู่หูอยู่เพื่อจำแลงรูปลักษณ์คู่หู หรือนำไปย่อยเป็นผงตะโก้ B/A/S'
-        : isBox
-          ? boxDesc
-          : isSuicideScroll
-            ? 'คาถาพาไปตายอันนี้กดใช้แล้วตายชัวร์ (ใช้เพื่อเสียชีวิตทันทีและกลับจุดเซฟ)'
-            : isRemoteStorage
-              ? 'คาถาถอนของทางไกล — กดใช้เพื่อส่งข้อมูลคลังฝากของทันทีโดยไม่ต้องเดินไปหาโกดัง'
-              : isReturnWarp
-                ? 'กดใช้เพื่อวาร์ปกลับไปยังจุดเซฟที่บันทึกไว้ทันที'
-                : isWarp
-                  ? 'กดใช้เพื่อวาร์ปไปยังจุดหมายทันที'
-                  : isLipo
-                    ? `${name} — กดใช้เพื่อรับบัฟเพิ่มค่าพลัง 5 นาที`
-                    : isTitleReset
-                      ? 'กดใช้เพื่อล้างฉายาที่กำลังสวมใส่อยู่กลับเป็นฉายาเริ่มต้น'
-                      : `ของใช้ (${itemType}) · ฟื้นฟู ${hpRestore ? `HP +${hpRestore}` : ''}${mpRestore ? ` MP +${mpRestore}` : ''}${isBuff ? ' พร้อมบัฟพลัง 60 วิ' : ''}`,
+      description: isAmmoPack
+        ? `${name} — กดใช้เพื่อเปิดรับกระสุน 200 นัดเข้ากระเป๋า`
+        : isTakoSnack
+          ? 'ขนมตะโก้จำแลงคู่หู — กดใช้ขณะเรียกผอบคู่หูอยู่เพื่อจำแลงรูปลักษณ์คู่หู หรือนำไปย่อยเป็นผงตะโก้ B/A/S'
+          : isBox
+            ? boxDesc
+            : isSuicideScroll
+              ? 'คาถาพาไปตายอันนี้กดใช้แล้วตายชัวร์ (ใช้เพื่อเสียชีวิตทันทีและกลับจุดเซฟ)'
+              : isRemoteStorage
+                ? 'คาถาถอนของทางไกล — กดใช้เพื่อส่งข้อมูลคลังฝากของทันทีโดยไม่ต้องเดินไปหาโกดัง'
+                : isReturnWarp
+                  ? 'กดใช้เพื่อวาร์ปกลับไปยังจุดเซฟที่บันทึกไว้ทันที'
+                  : isWarp
+                    ? 'กดใช้เพื่อวาร์ปไปยังจุดหมายทันที'
+                    : isLipo
+                      ? `${name} — กดใช้เพื่อรับบัฟเพิ่มค่าพลัง 5 นาที`
+                      : isTitleReset
+                        ? 'กดใช้เพื่อล้างฉายาที่กำลังสวมใส่อยู่กลับเป็นฉายาเริ่มต้น'
+                        : `ของใช้ (${itemType}) · ฟื้นฟู ${hpRestore ? `HP +${hpRestore}` : ''}${mpRestore ? ` MP +${mpRestore}` : ''}${isBuff ? ' พร้อมบัฟพลัง 60 วิ' : ''}`,
       buyPrice: computedBuy,
       sellPrice: computedSell,
       color: isTakoSnack ? '#f472b6' : categoryColor(wikiCat, itemType),
@@ -606,6 +732,7 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
       wikiId,
       name,
       category: 'scroll',
+      weight: parsedWeight ?? 0.5,
       description:
         wikiId === 1108 || name.includes('หาเพื่อน')
           ? 'กดใช้เพื่อวาร์ปไปหาหัวหน้า/สมาชิกปาร์ตี้ที่ออนไลน์ (หรือเมืองหลวงหากไม่มีปาร์ตี้)'
@@ -620,6 +747,7 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
       wikiId,
       name,
       category: 'consumable',
+      weight: parsedWeight ?? 1,
       description: 'กดใช้เพื่อรีเซ็ตแต้มสกิลที่อัปไว้ทั้งหมดกลับคืนเป็นแต้มทักษะอิสระทันที',
       buyPrice: 15000,
       sellPrice: 3500,
@@ -640,6 +768,7 @@ export function resolveWikiItemDef(itemId: string): ItemDef | undefined {
       wikiId,
       name,
       category: 'material',
+      weight: parsedWeight ?? 1,
       description: `${itemType} — วัตถุดิบ/ของสะสมจาก Asura Wiki (#${wikiId}) ใช้คราฟต์หรือแลกของได้`,
       buyPrice: matBuy,
       sellPrice: matSell,

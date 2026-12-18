@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ALL_EQUIP_SLOTS,
   applyExpAndLevelUp,
   applyPetExp,
   attemptGearEnhance,
@@ -11,6 +12,7 @@ import {
   attemptUpgrade,
   calculateDamage,
   calculateDerivedStats,
+  calculateMaxWeight,
   calculateSpiritBonuses,
   canAdvanceJob,
   canAwakenC3,
@@ -32,19 +34,26 @@ import {
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
+  getEffectiveAttackElement,
   getEffectiveCastTimeMs,
   getEffectiveSkillLevel,
   getElementAccentColor,
   getElementMultiplier,
+  getEquipmentStatTotals,
+  getEquippedAmmoAtkBonus,
   getGatherItemsForNode,
   getItemDef,
+  getItemUnitWeight,
   getJobActiveSkills,
   getJobPassiveSkills,
   getPetBonusSummary,
   getPetUnlockedSlotCount,
   getPowderForSnackItemId,
+  getRequiredAmmoKind,
   getSkillEffectiveStats,
+  getWeaponTwoHandedConflict,
   getWeaponVisualKind,
+  getWeightStatus,
   inferSkillElement,
   isoToWorld,
   petExpRequired,
@@ -54,6 +63,7 @@ import {
   screenDirToWorldDir,
   TILE_LOGICAL,
   upgradeFusionValues,
+  UPGRADEABLE_EQUIP_SLOTS,
   worldDirToScreenDir,
   worldToIso,
 } from './rules';
@@ -1818,6 +1828,112 @@ test('Class 3 awakening, 15 T2 dye configs, passive skill trees, cast time scali
   assert.ok(getBuffProfileLabel('time_stop').length > 0);
   assert.ok(getBuffProfileLabel('c3_overdrive').length > 0);
 });
+
+test('10 equipment slots, bag weight thresholds, ammo system, 2H shield conflict, and 3-slot backward compatibility', () => {
+  assert.equal(ALL_EQUIP_SLOTS.length, 10);
+  assert.equal(UPGRADEABLE_EQUIP_SLOTS.length, 9);
+  assert.equal(UPGRADEABLE_EQUIP_SLOTS.includes('ammo'), false);
+
+  // Wiki 10-slot subtype resolution
+  assert.equal(getItemDef('wiki_52000')?.equipSlot, 'shield');
+  assert.ok((getItemDef('wiki_52000')?.blockChancePct ?? 0) > 0);
+  assert.equal(getItemDef('wiki_1009')?.equipSlot, 'helmet');
+  assert.equal(getItemDef('wiki_43200')?.equipSlot, 'cloak');
+  assert.equal(getItemDef('wiki_43100')?.equipSlot, 'shoes');
+  assert.ok((getItemDef('wiki_43100')?.moveSpeedBonus ?? 0) > 0);
+  assert.equal(getItemDef('wiki_1014')?.equipSlot, 'mask');
+
+  // Ammo items separated from 'โล่' into 'ammo'
+  const arrow = getItemDef('wiki_50590');
+  const fireArrow = getItemDef('wiki_29029');
+  const bolt = getItemDef('wiki_50594');
+  const rifleBullet = getItemDef('wiki_50990');
+  const pistolBullet = getItemDef('wiki_50992');
+  const shuriken = getItemDef('wiki_29005');
+  const ammoPack = getItemDef('wiki_40508');
+  assert.equal(arrow?.category, 'ammo');
+  assert.equal(arrow?.equipSlot, 'ammo');
+  assert.equal(arrow?.ammoKind, 'arrow');
+  assert.equal(getItemUnitWeight('wiki_50590'), 0.1);
+  assert.equal(fireArrow?.element, 'ธาตุไฟ');
+  assert.equal(bolt?.ammoKind, 'bolt');
+  assert.equal(rifleBullet?.ammoKind, 'rifle_bullet');
+  assert.equal(pistolBullet?.ammoKind, 'pistol_bullet');
+  assert.equal(shuriken?.ammoKind, 'shuriken');
+  assert.equal(ammoPack?.isAmmoPack, true);
+
+  // Starter ranged job receives matching ammo equipped
+  const ranger = createStarterPlayer('rng_1', 'พรานธนู', 'ranger');
+  assert.ok(ranger.equipped.weapon);
+  assert.equal(getRequiredAmmoKind(ranger.equipped.weapon?.itemId), 'arrow');
+  assert.ok(ranger.equipped.ammo && ranger.equipped.ammo.quantity >= 200);
+  assert.ok(getEquippedAmmoAtkBonus(ranger) > 0);
+
+  // Elemental ammo overrides normal weapon element
+  ranger.activeElement = 'ปกติ';
+  ranger.equipped.ammo = { uid: 'a_fire', itemId: 'wiki_29029', quantity: 50, plusLevel: 0 };
+  assert.equal(getEffectiveAttackElement(ranger), 'ธาตุไฟ');
+  ranger.activeElement = 'ธาตุน้ำ';
+  assert.equal(getEffectiveAttackElement(ranger), 'ธาตุน้ำ');
+
+  // 2-Handed weapon vs shield conflict detection
+  const twoHandBow = getItemDef('wp_hunter_bow')!;
+  const shieldDef = getItemDef('wiki_52000')!;
+  assert.equal(twoHandBow.isTwoHanded, true);
+  assert.equal(
+    getWeaponTwoHandedConflict({ weapon: null, shield: { uid: 'sh1', itemId: 'wiki_52000', quantity: 1, plusLevel: 0 }, armor: null, accessory: null }, twoHandBow),
+    'shield',
+  );
+  assert.equal(
+    getWeaponTwoHandedConflict({ weapon: { uid: 'w1', itemId: 'wp_hunter_bow', quantity: 1, plusLevel: 0 }, armor: null, accessory: null }, shieldDef),
+    'weapon',
+  );
+
+  // Bag weight & pet carry weight wiring + 50% / 90% / 100% thresholds
+  const mule = createStarterPlayer('w_test', 'แบกของ', 'fighter');
+  mule.inventory = [];
+  mule.equipped = { weapon: null, armor: null, accessory: null }; // Legacy 3-slot shape compatibility
+  const eqLegacy = getEquipmentStatTotals(mule.equipped);
+  assert.equal(eqLegacy.atk, 0);
+  const derivedLegacy = calculateDerivedStats(mule.baseStats, mule.level, mule.equipped, mule.classId);
+  assert.ok(derivedLegacy.maxHp > 0);
+
+  const baseMaxW = calculateMaxWeight(mule.baseStats, mule.level, null, 0);
+  const petMaxW = calculateMaxWeight(
+    mule.baseStats,
+    mule.level,
+    { petId: 9001, name: 'ผอบแบกของ', line: 'ผอบ', imgUrl: '', level: 21, exp: 0, hunger: 100, controlMode: 'assist', skills: [9403] },
+    1,
+  );
+  assert.equal(petMaxW, baseMaxW + 250 + 60);
+
+  // Test weight thresholds using heavy ammo packs (weight 25 each)
+  const w0 = getWeightStatus(mule);
+  assert.equal(w0.stopRegen50, false);
+  assert.equal(w0.heavyPenalty90, false);
+  assert.equal(w0.overMax100, false);
+  assert.equal(w0.speedMult, 1);
+
+  const neededFor60 = Math.ceil((w0.maxWeight * 0.6) / 25);
+  mule.inventory = [{ uid: 'pack1', itemId: 'wiki_40508', quantity: neededFor60, plusLevel: 0 }];
+  const w50 = getWeightStatus(mule);
+  assert.equal(w50.stopRegen50, true);
+  assert.equal(w50.heavyPenalty90, false);
+
+  const neededFor95 = Math.ceil((w0.maxWeight * 0.95) / 25);
+  mule.inventory = [{ uid: 'pack2', itemId: 'wiki_40508', quantity: neededFor95, plusLevel: 0 }];
+  const w90 = getWeightStatus(mule);
+  assert.equal(w90.stopRegen50, true);
+  assert.equal(w90.heavyPenalty90, true);
+  assert.equal(w90.speedMult, 0.5);
+
+  const neededFor105 = Math.ceil((w0.maxWeight * 1.05) / 25);
+  mule.inventory = [{ uid: 'pack3', itemId: 'wiki_40508', quantity: neededFor105, plusLevel: 0 }];
+  const w100 = getWeightStatus(mule);
+  assert.equal(w100.overMax100, true);
+  assert.equal(w100.speedMult, 0.35);
+});
+
 
 
 

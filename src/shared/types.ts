@@ -91,6 +91,8 @@ export interface DerivedStats {
   critMultiplier: number; // 1.65+
   attackCooldownMs: number;
   moveSpeed: number; // px/sec
+  maxWeight?: number;
+  blockChancePct?: number;
   hpRegenBonus?: number;
   mpRegenBonus?: number;
   expRatePct?: number;
@@ -315,9 +317,21 @@ export interface JobDef {
 
 export type ClassDef = JobDef;
 
-export type ItemCategory = 'consumable' | 'weapon' | 'armor' | 'accessory' | 'material' | 'scroll';
+export type ItemCategory = 'consumable' | 'weapon' | 'armor' | 'accessory' | 'ammo' | 'material' | 'scroll';
 
-export type EquipSlot = 'weapon' | 'armor' | 'accessory';
+export type AmmoKind = 'arrow' | 'bolt' | 'pistol_bullet' | 'rifle_bullet' | 'shuriken';
+
+export type EquipSlot =
+  | 'weapon'
+  | 'shield'
+  | 'helmet'
+  | 'armor'
+  | 'cloak'
+  | 'shoes'
+  | 'mask'
+  | 'accessory'
+  | 'accessory2'
+  | 'ammo';
 
 export type WeaponArchetype = 'melee' | 'ranged' | 'magic' | 'hybrid';
 
@@ -332,10 +346,18 @@ export interface ItemDef {
   description: string;
   buyPrice: number;
   sellPrice: number;
+  weight?: number;
+  isTwoHanded?: boolean;
+  ammoKind?: AmmoKind;
+  requiredAmmoKind?: AmmoKind;
+  element?: WeaponElement;
+  blockChancePct?: number;
+  moveSpeedBonus?: number;
   hpRestore?: number;
   mpRestore?: number;
   buffDurationMs?: number;
   isMysteryBox?: boolean;
+  isAmmoPack?: boolean;
   boxMinLevel?: number;
   boxMaxLevel?: number;
   warpMapId?: MapId;
@@ -411,8 +433,15 @@ export interface InventoryItem {
 
 export interface EquippedGear {
   weapon: InventoryItem | null;
+  shield?: InventoryItem | null;
+  helmet?: InventoryItem | null;
   armor: InventoryItem | null;
+  cloak?: InventoryItem | null;
+  shoes?: InventoryItem | null;
+  mask?: InventoryItem | null;
   accessory: InventoryItem | null;
+  accessory2?: InventoryItem | null;
+  ammo?: InventoryItem | null;
 }
 
 export type FashionCategory = 'costume' | 'helmet' | 'mask' | 'wing' | 'mount' | 'aura';
@@ -1181,8 +1210,9 @@ export type ClientMessage =
   | { type: 'set_title'; title: string }
   | { type: 'save_character' }
   | { type: 'use_item'; itemUid: string }
-  | { type: 'equip_item'; itemUid: string }
-  | { type: 'buy_item'; itemId: string }
+  | { type: 'equip_item'; itemUid: string; targetSlot?: 'accessory' | 'accessory2' }
+  | { type: 'unequip_item'; slot: EquipSlot }
+  | { type: 'buy_item'; itemId: string; quantity?: number }
   | { type: 'sell_item'; itemUid: string; npcId?: string }
   | {
       type: 'npc_action';

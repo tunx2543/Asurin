@@ -36,6 +36,7 @@ import { toProxiedMinimapUrl, toProxiedMonsterUrl } from '../shared/asuraAssetsC
 import { CLASSES, JOB_ORDER, JOBS, MAPS, MONSTERS, NPCS } from '../shared/gameData';
 import { resolveNpcProfile } from '../shared/npcCatalog';
 import {
+  AMMO_KIND_LABELS,
   canAdvanceJob,
   canDrawSpirit,
   createDefaultHotbar,
@@ -46,7 +47,9 @@ import {
   getEffectiveSkillLevel,
   getItemDef,
   getJobActiveSkills,
+  getRequiredAmmoKind,
   getSkillEffectiveStats,
+  getWeightStatus,
   TILE_LOGICAL,
 } from '../shared/rules';
 import type {
@@ -278,6 +281,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
   const isC3Active = Boolean(self.c3UnlockedJobs?.includes(self.classId));
   const activeDyeRow = self.c3DyeByJob?.[self.classId] ?? 0;
+  const weightStatus = getWeightStatus(self);
+  const reqAmmoKind = getRequiredAmmoKind(self.equipped.weapon?.itemId);
+  const equippedAmmo = self.equipped.ammo;
+  const equippedAmmoDef = equippedAmmo ? getItemDef(equippedAmmo.itemId) : null;
+  const ammoMismatch = Boolean(reqAmmoKind && equippedAmmoDef?.ammoKind !== reqAmmoKind);
+  const ammoQty = ammoMismatch ? 0 : (equippedAmmo?.quantity ?? 0);
+  const showAmmoBadge = Boolean(reqAmmoKind || (equippedAmmo && equippedAmmo.quantity > 0));
   const casting = self.casting && self.casting.completesAt > nowTick ? self.casting : null;
   const castProgress = casting
     ? Math.max(
@@ -489,10 +499,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
           </div>
 
-          {/* Compact Inline Chips: Buff, Pet, Guild/Title (hidden in cleanHud) */}
-          {!cleanHud && (self.buffUntil > nowTick || self.activePet || (self.statPoints > 0 && !showExpandedVitals)) && (
+          {/* Compact Inline Chips: Buff, Pet, Weight, Ammo (hidden in cleanHud unless critical) */}
+          {(!cleanHud || weightStatus.heavyPenalty90 || (reqAmmoKind && ammoQty <= 0)) && (
             <div className="flex flex-wrap items-center gap-1">
-              {!showExpandedVitals && (self.statPoints > 0 || (self.skillPoints ?? 0) > 0) && (
+              {!cleanHud && !showExpandedVitals && (self.statPoints > 0 || (self.skillPoints ?? 0) > 0) && (
                 <button
                   type="button"
                   tabIndex={-1}
@@ -502,7 +512,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   อัปแต้ม +{self.statPoints + (self.skillPoints ?? 0)}
                 </button>
               )}
-              {self.buffUntil > nowTick && (
+              {!cleanHud && self.buffUntil > nowTick && (
                 <div className="flex items-center gap-1 text-[9px] text-amber-200 bg-[#0d111a]/75 border border-amber-500/45 rounded px-1.5 py-0.5">
                   <Sparkles className="w-2.5 h-2.5 text-amber-300 shrink-0" />
                   <span className="truncate max-w-[96px]">{getBuffProfileLabel(self.activeBuffProfile)}</span>
@@ -511,7 +521,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   </span>
                 </div>
               )}
-              {self.activePet && showExpandedVitals && (
+              {!cleanHud && self.activePet && showExpandedVitals && (
                 <button
                   type="button"
                   tabIndex={-1}
@@ -524,6 +534,64 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   {(self.activePet.skills ?? []).slice(0, 2).map((sid) => (
                     <AsuraSkillIcon key={sid} skillId={String(sid)} size={11} className="rounded" />
                   ))}
+                </button>
+              )}
+              {(showExpandedVitals || weightStatus.stopRegen50) && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  title={`น้ำหนักกระเป๋า ${weightStatus.currentWeight}/${weightStatus.maxWeight} (${weightStatus.pct}%) — คลิกเพื่อเปิดกระเป๋า [I]`}
+                  onClick={() => onToggleModal('inventory')}
+                  className={`flex items-center gap-1 text-[9px] font-mono-num rounded px-1.5 py-0.5 border cursor-pointer ${
+                    weightStatus.overMax100
+                      ? 'bg-red-950/90 border-red-400 text-red-200 font-bold'
+                      : weightStatus.heavyPenalty90
+                        ? 'bg-rose-950/85 border-rose-400 text-rose-200 font-bold'
+                        : weightStatus.stopRegen50
+                          ? 'bg-amber-950/80 border-amber-500/70 text-amber-200 font-semibold'
+                          : 'bg-[#0d111a]/75 border-stone-700/70 text-stone-300 hover:border-amber-500/60'
+                  }`}
+                >
+                  <Backpack className="w-2.5 h-2.5 shrink-0" />
+                  <span>
+                    {weightStatus.overMax100
+                      ? `หนักเต็ม ${weightStatus.pct}%`
+                      : weightStatus.heavyPenalty90
+                        ? `หนัก ${weightStatus.pct}% · ตีไม่ได้`
+                        : weightStatus.stopRegen50
+                          ? `หนัก ${weightStatus.pct}% · หยุดรีเจน`
+                          : `${weightStatus.currentWeight}/${weightStatus.maxWeight} (${weightStatus.pct}%)`}
+                  </span>
+                </button>
+              )}
+              {showAmmoBadge && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  title="กระสุน / ลูกธนูที่สวมใส่ — คลิกเพื่อเปิดกระเป๋า [I]"
+                  onClick={() => onToggleModal('inventory')}
+                  className={`flex items-center gap-1 text-[9px] font-mono-num rounded px-1.5 py-0.5 border cursor-pointer ${
+                    reqAmmoKind && ammoQty <= 0
+                      ? 'bg-red-950/90 border-red-400 text-red-200 font-bold'
+                      : ammoQty <= 20
+                        ? 'bg-amber-950/80 border-amber-500/70 text-amber-200'
+                        : 'bg-[#0d111a]/75 border-sky-600/50 text-sky-200 hover:border-sky-400'
+                  }`}
+                >
+                  {equippedAmmoDef && !ammoMismatch && (
+                    <AsuraItemIcon
+                      itemId={equippedAmmoDef.id}
+                      wikiId={equippedAmmoDef.wikiId}
+                      size={11}
+                      alt={equippedAmmoDef.name}
+                      className="rounded"
+                    />
+                  )}
+                  <span>
+                    {reqAmmoKind && ammoQty <= 0
+                      ? `หมด${AMMO_KIND_LABELS[reqAmmoKind]}!`
+                      : `${equippedAmmoDef?.name ?? (reqAmmoKind ? AMMO_KIND_LABELS[reqAmmoKind] : 'กระสุน')} ×${ammoQty}`}
+                  </span>
                 </button>
               )}
             </div>

@@ -25,10 +25,12 @@ import {
 } from './class3AndSkillsData';
 import type {
   ActivePetState,
+  AmmoKind,
   BaseStats,
   BuffProfileId,
   ClassId,
   DerivedStats,
+  EquipSlot,
   EquippedGear,
   FashionLoadout,
   GearBonusOption,
@@ -50,6 +52,197 @@ import type {
 
 export function getItemDef(itemId: string): ItemDef | undefined {
   return ITEMS[itemId] ?? resolveWikiItemDef(itemId);
+}
+
+export const ALL_EQUIP_SLOTS: EquipSlot[] = [
+  'weapon',
+  'shield',
+  'helmet',
+  'armor',
+  'cloak',
+  'shoes',
+  'mask',
+  'accessory',
+  'accessory2',
+  'ammo',
+];
+
+export const UPGRADEABLE_EQUIP_SLOTS: EquipSlot[] = [
+  'weapon',
+  'shield',
+  'helmet',
+  'armor',
+  'cloak',
+  'shoes',
+  'mask',
+  'accessory',
+  'accessory2',
+];
+
+export const EQUIP_SLOT_LABELS: Record<EquipSlot, string> = {
+  weapon: 'อาวุธ',
+  shield: 'โล่ / แขนซ้าย',
+  helmet: 'หมวก',
+  armor: 'ชุดเกราะ',
+  cloak: 'ผ้าคลุม',
+  shoes: 'รองเท้า',
+  mask: 'หน้ากาก',
+  accessory: 'เครื่องประดับ 1',
+  accessory2: 'เครื่องประดับ 2',
+  ammo: 'ลูกธนู / กระสุน',
+};
+
+export const AMMO_KIND_LABELS: Record<AmmoKind, string> = {
+  arrow: 'ลูกธนู',
+  bolt: 'หมุดหน้าไม้',
+  pistol_bullet: 'กระสุนปืนพก',
+  rifle_bullet: 'กระสุนปืนไรเฟิล',
+  shuriken: 'ดาวกระจาย',
+};
+
+export function createEmptyEquippedGear(): EquippedGear {
+  return {
+    weapon: null,
+    shield: null,
+    helmet: null,
+    armor: null,
+    cloak: null,
+    shoes: null,
+    mask: null,
+    accessory: null,
+    accessory2: null,
+    ammo: null,
+  };
+}
+
+export function getItemUnitWeight(itemId: string): number {
+  const def = getItemDef(itemId);
+  if (!def) return 1;
+  if (typeof def.weight === 'number' && Number.isFinite(def.weight) && def.weight >= 0) {
+    return def.weight;
+  }
+  if (def.category === 'ammo') return 0.1;
+  if (def.category === 'weapon') return def.isTwoHanded ? 18 : 10;
+  if (def.category === 'armor') return def.equipSlot === 'armor' ? 10 : def.equipSlot === 'shield' ? 8 : 3;
+  if (def.category === 'accessory') return 1;
+  if (def.category === 'scroll') return 0.5;
+  return 1;
+}
+
+export function getRequiredAmmoKind(weaponItemId?: string): AmmoKind | undefined {
+  if (!weaponItemId) return undefined;
+  const def = getItemDef(weaponItemId);
+  if (!def) return undefined;
+  if (def.requiredAmmoKind) return def.requiredAmmoKind;
+  const name = def.name || '';
+  if (name.includes('หน้าไม้')) return 'bolt';
+  if (name.includes('ธนู') || name.includes('คันศร')) return 'arrow';
+  if (name.includes('ปืนไรเฟิล')) return 'rifle_bullet';
+  if (name.includes('ปืนพก')) return 'pistol_bullet';
+  return undefined;
+}
+
+export function getWeaponTwoHandedConflict(equipped: EquippedGear, incomingDef: ItemDef): EquipSlot | null {
+  if (incomingDef.equipSlot === 'weapon' && incomingDef.isTwoHanded && equipped.shield) {
+    return 'shield';
+  }
+  if (incomingDef.equipSlot === 'shield' && equipped.weapon) {
+    const wpDef = getItemDef(equipped.weapon.itemId);
+    if (wpDef?.isTwoHanded) return 'weapon';
+  }
+  return null;
+}
+
+export function getEquippedAmmoAtkBonus(player: Pick<PlayerState, 'equipped' | 'classId'>): number {
+  const ammoInv = player.equipped.ammo;
+  if (!ammoInv || ammoInv.quantity <= 0) return 0;
+  const ammoDef = getItemDef(ammoInv.itemId);
+  if (!ammoDef || ammoDef.category !== 'ammo') return 0;
+  const reqAmmo = getRequiredAmmoKind(player.equipped.weapon?.itemId);
+  if (reqAmmo) {
+    return ammoDef.ammoKind === reqAmmo ? ammoDef.atkBonus ?? 0 : 0;
+  }
+  if (ammoDef.ammoKind === 'shuriken' && (player.classId === 'assassin' || player.classId === 'ranger')) {
+    return ammoDef.atkBonus ?? 0;
+  }
+  return 0;
+}
+
+export function getEffectiveAttackElement(player: Pick<PlayerState, 'activeElement' | 'equipped'>): WeaponElement {
+  if (player.activeElement && player.activeElement !== 'ปกติ') {
+    return player.activeElement;
+  }
+  const ammoInv = player.equipped.ammo;
+  if (ammoInv && ammoInv.quantity > 0) {
+    const ammoDef = getItemDef(ammoInv.itemId);
+    const reqAmmo = getRequiredAmmoKind(player.equipped.weapon?.itemId);
+    if (ammoDef?.element && ammoDef.element !== 'ปกติ' && (!reqAmmo || ammoDef.ammoKind === reqAmmo)) {
+      return ammoDef.element;
+    }
+  }
+  return 'ปกติ';
+}
+
+export interface BagWeightStatus {
+  currentWeight: number;
+  maxWeight: number;
+  pct: number;
+  stopRegen50: boolean;
+  heavyPenalty90: boolean;
+  overMax100: boolean;
+  speedMult: number;
+}
+
+export function calculateMaxWeight(
+  baseStats: BaseStats,
+  level: number,
+  activePet?: ActivePetState | null,
+  rebirthCount = 0,
+): number {
+  const petBonus = getPetBonusSummary(activePet, level);
+  return Math.round(
+    220 + (baseStats.str ?? 5) * 12 + Math.max(1, level) * 6 + Math.max(0, rebirthCount) * 60 + petBonus.maxWeight,
+  );
+}
+
+export function calculateEquippedWeight(equipped: EquippedGear): number {
+  let total = 0;
+  for (const slot of ALL_EQUIP_SLOTS) {
+    const inv = equipped[slot];
+    if (!inv) continue;
+    const qty = slot === 'ammo' ? Math.max(1, inv.quantity || 1) : 1;
+    total += getItemUnitWeight(inv.itemId) * qty;
+  }
+  return Number(total.toFixed(1));
+}
+
+export function calculateInventoryWeight(player: Pick<PlayerState, 'inventory' | 'equipped'>): number {
+  let total = calculateEquippedWeight(player.equipped);
+  for (const item of player.inventory) {
+    total += getItemUnitWeight(item.itemId) * Math.max(1, item.quantity || 1);
+  }
+  return Number(total.toFixed(1));
+}
+
+export function getWeightStatus(
+  player: Pick<PlayerState, 'baseStats' | 'level' | 'activePet' | 'rebirthCount' | 'inventory' | 'equipped'>,
+): BagWeightStatus {
+  const maxWeight = calculateMaxWeight(player.baseStats, player.level, player.activePet, player.rebirthCount ?? 0);
+  const currentWeight = calculateInventoryWeight(player);
+  const pct = maxWeight > 0 ? Math.min(999, Math.round((currentWeight / maxWeight) * 1000) / 10) : 0;
+  const stopRegen50 = pct >= 50;
+  const heavyPenalty90 = pct >= 90;
+  const overMax100 = pct >= 100;
+  const speedMult = overMax100 ? 0.35 : heavyPenalty90 ? 0.5 : 1;
+  return {
+    currentWeight,
+    maxWeight,
+    pct,
+    stopRegen50,
+    heavyPenalty90,
+    overMax100,
+    speedMult,
+  };
 }
 
 export function getWeaponVisualKind(weaponItemId?: string, classId?: JobId): WeaponVisualKind {
@@ -689,6 +882,8 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
   atk: number;
   matk: number;
   def: number;
+  moveSpeedBonus: number;
+  blockChancePct: number;
   bonusStats: BaseStats;
   extraDerived: Record<GearBonusOption['stat'], number>;
 } {
@@ -711,9 +906,11 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
   let atk = 0;
   let matk = 0;
   let def = 0;
+  let moveSpeedBonus = 0;
+  let blockChancePct = 0;
 
-  const slots: Array<InventoryItem | null> = [equipped.weapon, equipped.armor, equipped.accessory];
-  for (const invItem of slots) {
+  for (const slot of UPGRADEABLE_EQUIP_SLOTS) {
+    const invItem = equipped[slot] ?? null;
     if (!invItem) continue;
     const itemDef = getItemDef(invItem.itemId);
     if (!itemDef) continue;
@@ -722,8 +919,8 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
     const enhanceSteps = Math.max(0, (invItem.enhanceTier ?? 0) * 10 + (invItem.enhanceStep ?? 0));
     const rebirthMult = 1 + Math.max(0, invItem.rebirthLevel ?? 0) * 0.15;
 
-    // +N upgrade scaling: +5 ATK/MATK per +1 on weapon, +3 DEF per +1 on armor/acc
-    if (itemDef.equipSlot === 'weapon') {
+    // +N upgrade scaling: +5 ATK/MATK per +1 on weapon, +3 DEF per +1 on armor/shield/helmet/cloak/shoes/mask/acc
+    if (slot === 'weapon' || itemDef.equipSlot === 'weapon') {
       const baseAtk = (itemDef.atkBonus ?? 0) * rebirthMult;
       const baseMatk = (itemDef.matkBonus ?? 0) * rebirthMult;
       atk += Math.round(baseAtk) + (itemDef.atkBonus ? plus * 5 : 0) + enhanceSteps * 3;
@@ -732,6 +929,13 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
     } else {
       const baseDef = (itemDef.defBonus ?? 0) * rebirthMult;
       def += Math.round(baseDef) + plus * 3 + enhanceSteps * 2;
+    }
+
+    if (itemDef.moveSpeedBonus) {
+      moveSpeedBonus += itemDef.moveSpeedBonus + Math.floor(plus / 4);
+    }
+    if (itemDef.blockChancePct) {
+      blockChancePct = Math.min(38, blockChancePct + itemDef.blockChancePct + Math.floor(plus / 3));
     }
 
     if (itemDef.statBonuses) {
@@ -756,7 +960,7 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
     }
   }
 
-  return { atk, matk, def, bonusStats, extraDerived };
+  return { atk, matk, def, moveSpeedBonus, blockChancePct, bonusStats, extraDerived };
 }
 
 export function getPetUnlockedSlotCount(level: number): number {
@@ -1099,8 +1303,9 @@ export function calculateDerivedStats(
   const mountBonus = fashion?.mountId ? 44 + (mountTier?.speedBonus ?? 0) : 0;
   const moveSpeed = Math.min(
     480,
-    Math.round((192 + agi * 1.9 + mountBonus) * speedScale * (1 + passive.moveSpeedPct / 100)),
+    Math.round((192 + agi * 1.9 + mountBonus + eq.moveSpeedBonus) * speedScale * (1 + passive.moveSpeedPct / 100)),
   );
+  const maxWeight = calculateMaxWeight(baseStats, level, activePet, 0);
 
   return {
     maxHp,
@@ -1115,6 +1320,8 @@ export function calculateDerivedStats(
     critMultiplier,
     attackCooldownMs,
     moveSpeed,
+    maxWeight,
+    blockChancePct: eq.blockChancePct,
     hpRegenBonus: eq.extraDerived.hpRegen + petBonus.hpRegen + passive.hpRegenFlat + extraHpRegen,
     mpRegenBonus: eq.extraDerived.mpRegen + petBonus.mpRegen + passive.mpRegenFlat + extraMpRegen,
     expRatePct: eq.extraDerived.expRate,
@@ -1693,12 +1900,14 @@ export function executeCharacterRebirth(
   player.statPoints = 3 + player.rebirthBonusPoints;
   player.skillCooldowns = {};
 
-  // Unequip weapon if starter job cannot wield it (keeping inventory safe)
-  if (player.equipped.weapon) {
-    const wpDef = getItemDef(player.equipped.weapon.itemId);
-    if (wpDef && !canEquipItemForJob(wpDef, starterClass, nextRebirth) && player.inventory.length < 80) {
-      player.inventory.push(player.equipped.weapon);
-      player.equipped.weapon = null;
+  // Unequip weapon or shield if starter job cannot wield it (keeping inventory safe)
+  for (const checkSlot of ['weapon', 'shield'] as const) {
+    const slotted = player.equipped[checkSlot];
+    if (!slotted) continue;
+    const eqDef = getItemDef(slotted.itemId);
+    if (eqDef && !canEquipItemForJob(eqDef, starterClass, nextRebirth) && player.inventory.length < 80) {
+      player.inventory.push(slotted);
+      player.equipped[checkSlot] = null;
     }
   }
 
@@ -1743,10 +1952,28 @@ export function createStarterPlayer(
     quantity: 1,
     plusLevel: 0,
   };
+  const reqAmmoKind = getRequiredAmmoKind(cls.starterWeaponId);
+  const starterAmmoId =
+    reqAmmoKind === 'arrow'
+      ? 'wiki_50590'
+      : reqAmmoKind === 'bolt'
+        ? 'wiki_50594'
+        : reqAmmoKind === 'rifle_bullet'
+          ? 'wiki_50990'
+          : reqAmmoKind === 'pistol_bullet'
+            ? 'wiki_50992'
+            : null;
   const equipped: EquippedGear = {
+    ...createEmptyEquippedGear(),
     weapon: starterWeapon,
-    armor: null,
-    accessory: null,
+    ammo: starterAmmoId
+      ? {
+          uid: `${id}_ammo_start`,
+          itemId: starterAmmoId,
+          quantity: 200,
+          plusLevel: 0,
+        }
+      : null,
   };
   const fashion = createDefaultFashion(fashionOverride);
   const unlockedJobs: JobId[] = [cls.id];

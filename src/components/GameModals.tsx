@@ -11,7 +11,11 @@ import {
 } from '../shared/npcCatalog';
 import { C3_JOB_CONFIGS } from '../shared/class3AndSkillsData';
 import {
+  ALL_EQUIP_SLOTS,
+  AMMO_KIND_LABELS,
   ELEMENT_OPTIONS,
+  EQUIP_SLOT_LABELS,
+  UPGRADEABLE_EQUIP_SLOTS,
   calculateDerivedStats,
   calculateSpiritBonuses,
   canEquipItemForJob,
@@ -25,10 +29,13 @@ import {
   getEffectiveCastTimeMs,
   getEffectiveSkillLevel,
   getItemDef,
+  getItemUnitWeight,
   getJobActiveSkills,
   getJobPassiveSkills,
+  getRequiredAmmoKind,
   getSkillEffectiveStats,
   getUpgradeSuccessRate,
+  getWeightStatus,
 } from '../shared/rules';
 import type {
   BossStatusEntry,
@@ -87,9 +94,10 @@ interface GameModalsProps {
   onSetHotbar: (slotIndex: number, entry: HotbarEntry | null, page?: 1 | 2) => void;
   onSetTitle: (title: string) => void;
   onUseItem: (uid: string) => void;
-  onEquipItem: (uid: string) => void;
+  onEquipItem: (uid: string, targetSlot?: 'accessory' | 'accessory2') => void;
+  onUnequipItem?: (slot: EquipSlot) => void;
   onSellItem: (uid: string, npcId?: string) => void;
-  onBuyItem: (itemId: string) => void;
+  onBuyItem: (itemId: string, quantity?: number) => void;
   onNpcAction: (
     npcId: string,
     action: 'buffy_buff' | 'bind_respawn' | 'sell_all_materials' | 'fortune_element' | 'gift_wrap',
@@ -203,6 +211,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onSetTitle,
   onUseItem,
   onEquipItem,
+  onUnequipItem,
   onSellItem,
   onBuyItem,
   onNpcAction,
@@ -652,17 +661,25 @@ export const GameModals: React.FC<GameModalsProps> = ({
       );
     };
 
+    const shopWeightStatus = getWeightStatus(self);
     const renderShopGrid = (buyTitle: string) => (
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
-          <div className="flex items-center justify-between mb-2">
+          <div className="flex items-center justify-between gap-2 mb-2">
             <h3 className="text-xs font-bold text-amber-200">{buyTitle}</h3>
-            <span className="text-xs font-mono-num text-amber-300">ทองของคุณ: {self.gold.toLocaleString()} G</span>
+            <div className="flex items-center gap-2 text-xs font-mono-num">
+              <span className={shopWeightStatus.overMax100 ? 'text-red-400 font-bold' : shopWeightStatus.stopRegen50 ? 'text-amber-300' : 'text-stone-400'}>
+                น้ำหนัก {shopWeightStatus.currentWeight}/{shopWeightStatus.maxWeight}
+              </span>
+              <span className="text-amber-300 font-bold">{self.gold.toLocaleString()} G</span>
+            </div>
           </div>
           <div className="space-y-2 max-h-[340px] overflow-y-auto rpg-scroll pr-1">
             {shopIds.map((id) => {
               const item = getItemDef(id);
               if (!item) return null;
+              const unitWeight = getItemUnitWeight(item.id);
+              const bulkQty = item.category === 'ammo' ? 100 : item.category === 'consumable' || item.category === 'material' || item.category === 'scroll' ? 10 : 1;
               return (
                 <div
                   key={id}
@@ -677,18 +694,34 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       className="rounded border border-stone-700 bg-[#141824]"
                     />
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-stone-100 truncate">{item.name}</div>
+                      <div className="text-xs font-semibold text-stone-100 truncate">
+                        {item.name}{' '}
+                        <span className="text-[10px] font-mono-num text-stone-400">(หนัก {unitWeight})</span>
+                      </div>
                       <div className="text-[11px] text-stone-400 truncate">{item.description}</div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={self.gold < item.buyPrice}
-                    onClick={() => onBuyItem(item.id)}
-                    className="px-2.5 py-1.5 rounded bg-amber-600 hover:bg-amber-500 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs shrink-0 cursor-pointer tabular-nums"
-                  >
-                    ซื้อ {item.buyPrice}G
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={self.gold < item.buyPrice || shopWeightStatus.overMax100}
+                      onClick={() => onBuyItem(item.id, 1)}
+                      className="px-2.5 py-1.5 rounded bg-amber-600 hover:bg-amber-500 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer tabular-nums"
+                    >
+                      ซื้อ {item.buyPrice}G
+                    </button>
+                    {bulkQty > 1 && (
+                      <button
+                        type="button"
+                        disabled={self.gold < item.buyPrice * bulkQty || shopWeightStatus.overMax100}
+                        title={`ซื้อ ${bulkQty} ชิ้น (${(item.buyPrice * bulkQty).toLocaleString()} G)`}
+                        onClick={() => onBuyItem(item.id, bulkQty)}
+                        className="px-2 py-1.5 rounded bg-amber-500/85 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-[11px] cursor-pointer tabular-nums"
+                      >
+                        ×{bulkQty}
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -1284,7 +1317,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   />
                 </label>
 
-                {(['weapon', 'armor', 'accessory'] as EquipSlot[]).map((slot) => {
+                {UPGRADEABLE_EQUIP_SLOTS.map((slot) => {
                   const eq = self.equipped[slot];
                   const def = eq ? getItemDef(eq.itemId) : null;
                   const plus = eq?.plusLevel ?? 0;
@@ -1293,7 +1326,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   const amberCost = getDebiumAmberCount(plus);
                   const needAmber = useAmber && amberCost > 0;
                   const currentRank = plus > 0 ? getDebiumRankName(plus) : null;
-                  const slotLabel = slot === 'weapon' ? 'อาวุธ' : slot === 'armor' ? 'ชุดเกราะ' : 'เครื่องประดับ';
+                  const slotLabel = EQUIP_SLOT_LABELS[slot];
 
                   return (
                     <div
@@ -1800,8 +1833,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     <div>FLEE: <strong className="text-stone-100">{derived.flee}</strong></div>
                     <div>CRIT: <strong className="text-amber-300">{Math.round(derived.critChance * 100)}%</strong></div>
                     <div>CRIT DMG: <strong className="text-rose-300">{Math.round(derived.critMultiplier * 100)}%</strong></div>
+                    <div>BLOCK โล่: <strong className="text-sky-300">{derived.blockChancePct ?? 0}%</strong></div>
+                    <div>ความเร็ว: <strong className="text-stone-100">{Math.round(derived.moveSpeed * getWeightStatus(self).speedMult)}</strong></div>
+                    <div className="col-span-2">น้ำหนัก: <strong className="text-amber-200">{getWeightStatus(self).currentWeight}/{getWeightStatus(self).maxWeight}</strong></div>
                     {(derived.castSpeedPct ?? 0) > 0 && (
-                      <div className="col-span-2 sm:col-span-4 text-sky-300">
+                      <div className="col-span-3 sm:col-span-4 text-sky-300">
                         ลดเวลาร่ายเวท: <strong>-{Math.min(50, Math.round(derived.castSpeedPct ?? 0))}%</strong>
                       </div>
                     )}
@@ -2140,143 +2176,293 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </>
           )}
 
-          {activeModal === 'inventory' && (
-            <>
-              <div className="grid grid-cols-3 gap-2.5">
-                {(['weapon', 'armor', 'accessory'] as EquipSlot[]).map((slot) => {
-                  const eq = self.equipped[slot];
-                  const def = eq ? getItemDef(eq.itemId) : null;
-                  const label = slot === 'weapon' ? 'อาวุธ' : slot === 'armor' ? 'ชุดเกราะ' : 'ประดับ';
-                  const hasEnhance = Boolean(eq && ((eq.enhanceTier ?? 0) > 0 || (eq.enhanceStep ?? 0) > 0));
-                  return (
-                    <div key={slot} className="p-2.5 rounded bg-[#0e1119] border border-stone-700 space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px] text-stone-400">
-                        <span>{label}</span>
-                        {eq?.rebirthLevel ? (
-                          <span className="text-amber-300 font-bold">★{eq.rebirthLevel}</span>
-                        ) : null}
-                      </div>
-                      <div className="flex items-center gap-2 min-w-0">
-                        <AsuraItemIcon
-                          itemId={eq?.itemId}
-                          wikiId={def?.wikiId}
-                          size={30}
-                          alt={def?.name ?? label}
-                          className="rounded border border-stone-700 bg-[#141824]"
-                        />
-                        <div className="text-xs font-bold text-amber-200 truncate">
-                          {def ? `${def.name}${eq && eq.plusLevel > 0 ? ` +${eq.plusLevel}` : ''}` : 'ว่าง'}
-                        </div>
-                      </div>
-                      {eq && (hasEnhance || eq.fusionOptions?.length || eq.socketedGem) && (
-                        <div className="flex flex-wrap gap-1 text-[10px]">
-                          {hasEnhance && (
-                            <span className="px-1 rounded bg-sky-950 text-sky-300 border border-sky-700/60">
-                              ขั้น {eq.enhanceTier ?? 0}.{eq.enhanceStep ?? 0}
-                            </span>
-                          )}
-                          {eq.fusionOptions && eq.fusionOptions.length > 0 && (
-                            <span className="px-1 rounded bg-violet-950 text-violet-300 border border-violet-700/60">
-                              ฟิวชัน {eq.fusionOptions.length}
-                            </span>
-                          )}
-                          {eq.socketedGem && (
-                            <span className="px-1 rounded bg-emerald-950 text-emerald-300 border border-emerald-700/60">
-                              มณี R{eq.socketedGem.rank}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs text-stone-300">
-                  <span>ไอเทมในกระเป๋า ({self.inventory.length}/80)</span>
-                  <span className="font-mono-num text-amber-300 font-bold">{self.gold.toLocaleString()} G</span>
+          {activeModal === 'inventory' && (() => {
+            const weightStatus = getWeightStatus(self);
+            const weaponDef = self.equipped.weapon ? getItemDef(self.equipped.weapon.itemId) : null;
+            const holdingTwoHanded = Boolean(weaponDef?.isTwoHanded);
+            const reqAmmoKind = getRequiredAmmoKind(self.equipped.weapon?.itemId);
+            return (
+              <>
+                {/* Bag Weight & Threshold Bar */}
+                <div className="p-3 rounded-md bg-[#0e1119] border border-stone-700/80 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-stone-200">
+                      น้ำหนักสัมภาระ (Bag Weight):{' '}
+                      <span
+                        className={`font-mono-num ${
+                          weightStatus.overMax100
+                            ? 'text-red-400'
+                            : weightStatus.heavyPenalty90
+                              ? 'text-rose-300'
+                              : weightStatus.stopRegen50
+                                ? 'text-amber-300'
+                                : 'text-emerald-300'
+                        }`}
+                      >
+                        {weightStatus.currentWeight} / {weightStatus.maxWeight} ({weightStatus.pct}%)
+                      </span>
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        weightStatus.overMax100
+                          ? 'bg-red-950 text-red-200 border border-red-500/70'
+                          : weightStatus.heavyPenalty90
+                            ? 'bg-rose-950 text-rose-200 border border-rose-500/70'
+                            : weightStatus.stopRegen50
+                              ? 'bg-amber-950 text-amber-200 border border-amber-500/60'
+                              : 'bg-emerald-950 text-emerald-300 border border-emerald-700/60'
+                      }`}
+                    >
+                      {weightStatus.overMax100
+                        ? 'เกิน 100% — เก็บ/ซื้อของเพิ่มไม่ได้'
+                        : weightStatus.heavyPenalty90
+                          ? 'เกิน 90% — เดินช้าลง & โจมตีไม่ได้'
+                          : weightStatus.stopRegen50
+                            ? 'เกิน 50% — หยุดฟื้นฟู HP/MP อัตโนมัติ'
+                            : 'น้ำหนักปกติ'}
+                    </span>
+                  </div>
+                  <div className="relative h-2 bg-stone-950 rounded overflow-hidden border border-stone-800">
+                    <div
+                      className={`h-full transition-all duration-200 ${
+                        weightStatus.heavyPenalty90
+                          ? 'bg-red-500'
+                          : weightStatus.stopRegen50
+                            ? 'bg-amber-400'
+                            : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${Math.min(100, weightStatus.pct)}%` }}
+                    />
+                    <div className="absolute inset-y-0 left-1/2 w-px bg-stone-500/70" title="50% หยุดรีเจน" />
+                    <div className="absolute inset-y-0 left-[90%] w-px bg-red-400/80" title="90% โจมตีไม่ได้" />
+                  </div>
+                  <div className="text-[10px] text-stone-400 flex flex-wrap justify-between gap-1">
+                    <span>เพิ่มขีดจำกัดได้จากการอัป STR, เลเวล, จุติ และสกิลคู่หูแบกน้ำหนัก</span>
+                    <span>50% หยุดรีเจน · 90% ห้ามโจมตี · 100% ห้ามรับของเพิ่ม</span>
+                  </div>
                 </div>
-                {self.inventory.length === 0 ? (
-                  <p className="text-xs text-stone-500 text-center py-6">กระเป๋ายังว่างเปล่า</p>
-                ) : (
-                  self.inventory.map((inv) => {
-                    const def = getItemDef(inv.itemId);
-                    if (!def) return null;
-                    const wrappedDef = inv.wrappedItem ? getItemDef(inv.wrappedItem.itemId) : null;
-                    const curRebirth = self.rebirthCount ?? 0;
-                    const equipAllowed = def.equipSlot ? canEquipItemForJob(def, self.classId, curRebirth, self.level) : false;
-                    const needsRebirth = Boolean(def.requiredRebirth && curRebirth < def.requiredRebirth);
-                    const needsLevel = Boolean(def.minLevel && self.level < def.minLevel);
+
+                {/* 10 Authentic Asura Equipment Slots */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {ALL_EQUIP_SLOTS.map((slot) => {
+                    const eq = self.equipped[slot];
+                    const def = eq ? getItemDef(eq.itemId) : null;
+                    const label = EQUIP_SLOT_LABELS[slot];
+                    const hasEnhance = Boolean(eq && ((eq.enhanceTier ?? 0) > 0 || (eq.enhanceStep ?? 0) > 0));
+                    const isShieldBlocked = slot === 'shield' && holdingTwoHanded && !eq;
+                    const isAmmoNeeded = slot === 'ammo' && reqAmmoKind && (!eq || eq.quantity <= 0 || def?.ammoKind !== reqAmmoKind);
                     return (
                       <div
-                        key={inv.uid}
-                        className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
+                        key={slot}
+                        className={`p-2 rounded bg-[#0e1119] border space-y-1 ${
+                          isAmmoNeeded
+                            ? 'border-red-500/70'
+                            : isShieldBlocked
+                              ? 'border-stone-800/70 opacity-75'
+                              : 'border-stone-700'
+                        }`}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <AsuraItemIcon
-                            itemId={inv.itemId}
-                            wikiId={def.wikiId}
-                            size={32}
-                            alt={def.name}
-                            className="rounded border border-stone-700 bg-[#141824]"
-                          />
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-stone-100">
-                              {inv.wrappedItem && wrappedDef
-                                ? `กล่องของขวัญ (${wrappedDef.name}${inv.wrappedItem.plusLevel > 0 ? ` +${inv.wrappedItem.plusLevel}` : ''})`
-                                : `${def.name}${inv.plusLevel > 0 ? ` +${inv.plusLevel}` : ''}${inv.quantity > 1 ? ` (x${inv.quantity})` : ''}`}
-                            </div>
-                            <div className="text-[11px] text-stone-400 truncate">
-                              {inv.wrappedItem
-                                ? `ห่อโดย ${inv.wrappedItem.wrappedBy ?? 'นักผจญภัย'}${inv.wrappedItem.message ? ` · "${inv.wrappedItem.message}"` : ' · กดเปิดเพื่อรับไอเทมข้างใน'}`
-                                : def.description}
-                            </div>
+                        <div className="flex items-center justify-between gap-1 text-[10px] text-stone-400">
+                          <span className="truncate">{label}</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {eq?.rebirthLevel ? (
+                              <span className="text-amber-300 font-bold">★{eq.rebirthLevel}</span>
+                            ) : null}
+                            {eq && onUnequipItem && (
+                              <button
+                                type="button"
+                                onClick={() => onUnequipItem(slot)}
+                                className="px-1 py-0.2 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 text-[9px] cursor-pointer"
+                              >
+                                ถอด
+                              </button>
+                            )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {(def.category === 'consumable' || def.category === 'scroll' || Boolean(inv.wrappedItem)) && (
-                            <button
-                              type="button"
-                              onClick={() => onUseItem(inv.uid)}
-                              className="px-3 py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs cursor-pointer"
-                            >
-                              {inv.wrappedItem ? 'เปิดกล่อง' : 'ใช้'}
-                            </button>
-                          )}
-                          {def.equipSlot && (
-                            <button
-                              type="button"
-                              disabled={!equipAllowed}
-                              title={
-                                equipAllowed
-                                  ? 'สวมใส่อุปกรณ์นี้'
-                                  : needsRebirth
-                                    ? `ต้องจุติตัวละครอย่างน้อยรอบที่ ${def.requiredRebirth}`
-                                    : needsLevel
-                                      ? `ต้องมีเลเวลอย่างน้อย Lv.${def.minLevel}`
-                                      : `อาชีพ ${cls.name} ไม่สามารถสวมใส่อุปกรณ์ชิ้นนี้`
-                              }
-                              onClick={() => onEquipItem(inv.uid)}
-                              className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
-                            >
-                              {equipAllowed
-                                ? 'สวมใส่'
-                                : needsRebirth
-                                  ? `จุติ ${def.requiredRebirth}`
-                                  : needsLevel
-                                    ? `Lv.${def.minLevel}`
-                                    : 'ต่างสาย'}
-                            </button>
-                          )}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <AsuraItemIcon
+                            itemId={eq?.itemId}
+                            wikiId={def?.wikiId}
+                            size={26}
+                            alt={def?.name ?? label}
+                            className="rounded border border-stone-700 bg-[#141824] shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-bold text-amber-200 truncate">
+                              {def
+                                ? `${def.name}${eq && eq.plusLevel > 0 ? ` +${eq.plusLevel}` : ''}`
+                                : isShieldBlocked
+                                  ? 'มือสองถูกใช้ (อาวุธ 2 มือ)'
+                                  : isAmmoNeeded && reqAmmoKind
+                                    ? `ต้องใช้${AMMO_KIND_LABELS[reqAmmoKind]}`
+                                    : 'ว่าง'}
+                            </div>
+                            {eq && slot === 'ammo' && (
+                              <div className="text-[10px] font-mono-num text-sky-300 font-semibold">
+                                คงเหลือ ×{eq.quantity} นัด
+                              </div>
+                            )}
+                          </div>
                         </div>
+                        {eq && (hasEnhance || eq.fusionOptions?.length || eq.socketedGem) && (
+                          <div className="flex flex-wrap gap-1 text-[9px]">
+                            {hasEnhance && (
+                              <span className="px-1 rounded bg-sky-950 text-sky-300 border border-sky-700/60">
+                                {eq.enhanceTier ?? 0}.{eq.enhanceStep ?? 0}
+                              </span>
+                            )}
+                            {eq.fusionOptions && eq.fusionOptions.length > 0 && (
+                              <span className="px-1 rounded bg-violet-950 text-violet-300 border border-violet-700/60">
+                                ฟิว {eq.fusionOptions.length}
+                              </span>
+                            )}
+                            {eq.socketedGem && (
+                              <span className="px-1 rounded bg-emerald-950 text-emerald-300 border border-emerald-700/60">
+                                R{eq.socketedGem.rank}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
-                  })
-                )}
-              </div>
-            </>
-          )}
+                  })}
+                </div>
+
+                {/* Quick Combat Summary */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded bg-[#0e1119] border border-stone-800 text-[11px] font-mono-num text-stone-300">
+                  <span>ATK <strong className="text-amber-200">{derived.atk}</strong></span>
+                  <span>MATK <strong className="text-violet-300">{derived.matk}</strong></span>
+                  <span>DEF <strong className="text-emerald-300">{derived.def}</strong></span>
+                  <span>บล็อกโล่ <strong className="text-sky-300">{derived.blockChancePct ?? 0}%</strong></span>
+                  <span>ความเร็ว <strong className="text-stone-100">{Math.round(derived.moveSpeed * weightStatus.speedMult)}</strong></span>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs text-stone-300">
+                    <span>ไอเทมในกระเป๋า ({self.inventory.length}/80 ช่อง)</span>
+                    <span className="font-mono-num text-amber-300 font-bold">{self.gold.toLocaleString()} G</span>
+                  </div>
+                  {self.inventory.length === 0 ? (
+                    <p className="text-xs text-stone-500 text-center py-6">กระเป๋ายังว่างเปล่า</p>
+                  ) : (
+                    self.inventory.map((inv) => {
+                      const def = getItemDef(inv.itemId);
+                      if (!def) return null;
+                      const wrappedDef = inv.wrappedItem ? getItemDef(inv.wrappedItem.itemId) : null;
+                      const curRebirth = self.rebirthCount ?? 0;
+                      const equipAllowed = def.equipSlot ? canEquipItemForJob(def, self.classId, curRebirth, self.level) : false;
+                      const needsRebirth = Boolean(def.requiredRebirth && curRebirth < def.requiredRebirth);
+                      const needsLevel = Boolean(def.minLevel && self.level < def.minLevel);
+                      const stackWeight = Number((getItemUnitWeight(def.id) * Math.max(1, inv.quantity)).toFixed(1));
+                      return (
+                        <div
+                          key={inv.uid}
+                          className="flex items-center justify-between gap-2 p-2.5 rounded bg-[#0e1119] border border-stone-800"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <AsuraItemIcon
+                              itemId={inv.itemId}
+                              wikiId={def.wikiId}
+                              size={32}
+                              alt={def.name}
+                              className="rounded border border-stone-700 bg-[#141824]"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-stone-100 flex flex-wrap items-center gap-1.5">
+                                <span>
+                                  {inv.wrappedItem && wrappedDef
+                                    ? `กล่องของขวัญ (${wrappedDef.name}${inv.wrappedItem.plusLevel > 0 ? ` +${inv.wrappedItem.plusLevel}` : ''})`
+                                    : `${def.name}${inv.plusLevel > 0 ? ` +${inv.plusLevel}` : ''}${inv.quantity > 1 ? ` (x${inv.quantity})` : ''}`}
+                                </span>
+                                {def.isTwoHanded && (
+                                  <span className="px-1 py-0.2 rounded bg-stone-800 text-amber-300 text-[9px] border border-stone-700">
+                                    2 มือ
+                                  </span>
+                                )}
+                                {def.equipSlot && (
+                                  <span className="px-1 py-0.2 rounded bg-stone-900 text-stone-400 text-[9px]">
+                                    {EQUIP_SLOT_LABELS[def.equipSlot]}
+                                  </span>
+                                )}
+                                <span className="text-[10px] font-mono-num text-stone-400">
+                                  หนัก {stackWeight}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-stone-400 truncate">
+                                {inv.wrappedItem
+                                  ? `ห่อโดย ${inv.wrappedItem.wrappedBy ?? 'นักผจญภัย'}${inv.wrappedItem.message ? ` · "${inv.wrappedItem.message}"` : ' · กดเปิดเพื่อรับไอเทมข้างใน'}`
+                                  : def.description}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {(def.category === 'consumable' || def.category === 'scroll' || Boolean(inv.wrappedItem)) && (
+                              <button
+                                type="button"
+                                onClick={() => onUseItem(inv.uid)}
+                                className="px-3 py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-stone-950 font-bold text-xs cursor-pointer"
+                              >
+                                {inv.wrappedItem ? 'เปิดกล่อง' : def.isAmmoPack ? 'แกะซอง' : 'ใช้'}
+                              </button>
+                            )}
+                            {def.equipSlot === 'accessory' ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={!equipAllowed}
+                                  title={equipAllowed ? 'สวมใส่ช่องเครื่องประดับ 1' : needsRebirth ? `ต้องจุติ ${def.requiredRebirth}` : needsLevel ? `ต้อง Lv.${def.minLevel}` : `อาชีพ ${cls.name} ใส่ไม่ได้`}
+                                  onClick={() => onEquipItem(inv.uid, 'accessory')}
+                                  className="px-2.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                                >
+                                  {equipAllowed ? 'ใส่ 1' : needsRebirth ? `จุติ ${def.requiredRebirth}` : needsLevel ? `Lv.${def.minLevel}` : 'ต่างสาย'}
+                                </button>
+                                {equipAllowed && (
+                                  <button
+                                    type="button"
+                                    title="สวมใส่ช่องเครื่องประดับ 2"
+                                    onClick={() => onEquipItem(inv.uid, 'accessory2')}
+                                    className="px-2.5 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold text-xs cursor-pointer"
+                                  >
+                                    ใส่ 2
+                                  </button>
+                                )}
+                              </div>
+                            ) : def.equipSlot ? (
+                              <button
+                                type="button"
+                                disabled={!equipAllowed}
+                                title={
+                                  equipAllowed
+                                    ? 'สวมใส่อุปกรณ์นี้'
+                                    : needsRebirth
+                                      ? `ต้องจุติตัวละครอย่างน้อยรอบที่ ${def.requiredRebirth}`
+                                      : needsLevel
+                                        ? `ต้องมีเลเวลอย่างน้อย Lv.${def.minLevel}`
+                                        : `อาชีพ ${cls.name} ไม่สามารถสวมใส่อุปกรณ์ชิ้นนี้`
+                                }
+                                onClick={() => onEquipItem(inv.uid)}
+                                className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 disabled:bg-stone-800 disabled:text-stone-500 text-stone-950 font-bold text-xs cursor-pointer"
+                              >
+                                {equipAllowed
+                                  ? def.equipSlot === 'ammo'
+                                    ? 'บรรจุ'
+                                    : 'สวมใส่'
+                                  : needsRebirth
+                                    ? `จุติ ${def.requiredRebirth}`
+                                    : needsLevel
+                                      ? `Lv.${def.minLevel}`
+                                      : 'ต่างสาย'}
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            );
+          })()}
 
           {activeModal === 'quests' && (
             <div className="space-y-3">

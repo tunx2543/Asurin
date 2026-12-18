@@ -43,6 +43,7 @@ import {
   getPetSkillDef,
 } from '../shared/petsData';
 import {
+  EQUIP_SLOT_LABELS,
   getCharacterRebirthCheck,
   getDebiumAmberCount,
   getDebiumRankName,
@@ -52,6 +53,7 @@ import {
   getPowderForSnackItemId,
   getUpgradeSuccessRate,
   petExpRequired,
+  UPGRADEABLE_EQUIP_SLOTS,
 } from '../shared/rules';
 import { toProxiedMonsterUrl } from '../shared/asuraAssetsCatalog';
 import { getFashionItem } from '../shared/fashionData';
@@ -121,11 +123,7 @@ interface SystemsModalProps {
   onExchangeItem: (offerId: string) => void;
 }
 
-const SLOT_LABELS: Record<EquipSlot, string> = {
-  weapon: 'อาวุธ',
-  armor: 'ชุดเกราะ',
-  accessory: 'เครื่องประดับ',
-};
+const SLOT_LABELS = EQUIP_SLOT_LABELS;
 
 export const SystemsModal: React.FC<SystemsModalProps> = ({
   self,
@@ -251,8 +249,8 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
   ];
 
   const slotSelector = (
-    <div className="grid grid-cols-3 gap-2">
-      {(['weapon', 'armor', 'accessory'] as EquipSlot[]).map((slot) => {
+    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+      {UPGRADEABLE_EQUIP_SLOTS.map((slot) => {
         const eq = self.equipped[slot];
         const def = eq ? getItemDef(eq.itemId) : null;
         const selected = selectedSlot === slot;
