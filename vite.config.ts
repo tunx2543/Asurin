@@ -80,6 +80,21 @@ export default defineConfig(() => {
             },
             {
               urlPattern: ({url}) =>
+                url.origin === 'https://asura-wiki.online' && url.pathname.startsWith('/assets/img/'),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'asurin-wiki-images-cache',
+                expiration: {
+                  maxEntries: 300,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({url}) =>
                 url.pathname.startsWith('/assets/') ||
                 url.pathname.startsWith('/api/asura-dress/') ||
                 url.pathname.startsWith('/api/asura-pack/preview/'),
