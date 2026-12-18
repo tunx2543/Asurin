@@ -464,6 +464,8 @@ export default function App() {
               prevSnap.self.rebirthCount !== snap.self.rebirthCount ||
               prevSnap.self.rebirthBonusPoints !== snap.self.rebirthBonusPoints ||
               prevSnap.self.activePet?.petId !== snap.self.activePet?.petId ||
+              prevSnap.self.activePet?.imgUrl !== snap.self.activePet?.imgUrl ||
+              prevSnap.self.activePet?.morphName !== snap.self.activePet?.morphName ||
               prevSnap.self.activePet?.level !== snap.self.activePet?.level ||
               prevSnap.self.activePet?.exp !== snap.self.activePet?.exp ||
               prevSnap.self.activePet?.controlMode !== snap.self.activePet?.controlMode ||

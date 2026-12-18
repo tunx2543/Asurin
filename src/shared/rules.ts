@@ -14,7 +14,8 @@ import { resolveWikiItemDef } from './itemResolver';
 import { resolveGridMovement } from './mapCollision';
 import { LEARNABLE_PET_SKILLS, PET_SKILL_UNLOCK_LEVELS } from './petsData';
 import { ASURA_GATHER_TABLE, ASURA_PROFESSIONS } from './professionsData';
-import { DEBIUM_UPGRADE_TABLE } from './wikiCatalog';
+import { DEBIUM_UPGRADE_TABLE, WIKI_MONSTERS } from './wikiCatalog';
+import { WIKI_ITEMS_FULL } from './wikiItemsCatalog';
 import type {
   ActivePetState,
   BaseStats,
@@ -1197,6 +1198,7 @@ const SNACK_POWDER_GRADES: Record<number, 4 | 5 | 6> = {
   2772: 6, 2773: 5, 2774: 6, 2775: 5, 2776: 5, 2777: 5, 2778: 6, 2779: 6, 2780: 6, 2781: 6,
   2782: 6, 2783: 6, 2784: 6, 2785: 6, 2786: 6, 2787: 6, 2789: 6, 2790: 4, 2793: 6, 2795: 6,
   20122: 6, 20123: 6, 20124: 6, 20125: 6, 20126: 6, 20128: 6, 20129: 6, 20130: 6, 20131: 6, 20133: 6,
+  20134: 6, 20149: 6, 20150: 6, 20151: 6, 20152: 6, 20157: 6, 20158: 6, 20159: 6, 20160: 6, 20161: 6, 20162: 6, 20176: 6, 20192: 5,
 };
 
 export function getPowderForSnackItemId(
@@ -1214,6 +1216,77 @@ export function getPowderForSnackItemId(
     return { powderItemId: 'wiki_10941', grade: 'B', qty: 2 };
   }
   return null;
+}
+
+const TAKO_BOSS_ONLY_IDS = new Set<number>([
+  2337, 2338, 2349, 2350, 2749, 2751, 2752, 2753, 2754, 2761,
+  2784, 2785, 20122, 20123, 20125, 20126, 20134,
+]);
+
+export function getTakoSnackIdsByTier(tier: 'boss' | 'S' | 'A' | 'B'): string[] {
+  const targetGrade = tier === 'B' ? 4 : tier === 'A' ? 5 : 6;
+  const results: string[] = [];
+  for (const entry of WIKI_ITEMS_FULL) {
+    if (!entry.name.includes('ขนมตะโก้')) continue;
+    if (tier === 'boss') {
+      if (TAKO_BOSS_ONLY_IDS.has(entry.id) || entry.name.includes('(บอส')) {
+        results.push(`wiki_${entry.id}`);
+      }
+      continue;
+    }
+    const g = SNACK_POWDER_GRADES[entry.id] ?? 4;
+    if (g === targetGrade) {
+      results.push(`wiki_${entry.id}`);
+    }
+  }
+  return results;
+}
+
+const TAKO_MONSTER_ALIAS: Record<string, string> = {
+  'บอสราชินีแห่งป่าไม้': 'ราชินีแห่งป่าไม้',
+  'บอสไอซ์ซี่นางพญาน้ำแข็ง': 'ไอซ์ซี่ นางพญาน้ำแข็ง',
+  'บอสอินเฟอร์นอส': 'อินเฟอร์นอส',
+  'บอสราชินีแมงมุมอาราเนีย': 'ราชินีแมงมุม อาราเนีย',
+  'บอสราชามังกรเกเลี่ยน': 'ราชามังกร เกเลี่ยน',
+  'บอสไกเซอร์ ออกญาเขี้ยวทมิฬ': 'ไกเซอร์ ออกญาเขี้ยวทมิฬ',
+  'บอสบิวโซโลมะ เฮนซุย': 'บิวโซโลมะ เฮนซุย',
+  'บอสเกลซเซอร์': 'ราชามังกรน้ำแข็งผู้ดุร้าย เกลซเซอร์',
+  'บอสเทอร์ทอยซ์': 'เทอร์ทอยซ์ มังกรจ้าวผลึก',
+  'บอสเคออสติค': 'เคออสติค เจ้าแห่งหายนะ',
+  'บอสผู้เฒ่าเห็ดหอม': 'ผู้เฒ่าเห็ดหอม',
+  'บอสตะเคียนแรกรุ่น': 'ตะเคียน ธิดาแห่งป่าผู้วายชนม์',
+  'บอสดรากูนนักรบปฐมวัย': 'ดรากูน จอมทัพแห่งคล๊อกโคเดี้ยน',
+  'บอสแจ็คโจรสลัดน้อย': 'แจ็ค ดิ สปอย์เรอร์',
+  'ร่างอวตารสี่กร': 'เพชรพญาธร (ร่างอวตารสี่กร)',
+  'ดีเซปติโฟร ผู้รอการคืนชีพ': 'ดีเซปติโฟร',
+  'คอร์รัปเซอร์ จุดเริ่มของการล่มสลาย': 'คอร์รัปเซอร์ เจ้าแห่งการล่มสลาย',
+};
+
+export function resolveTakoMorphTarget(
+  itemId: string,
+): { formName: string; imgUrl: string; grade: 'B' | 'A' | 'S' } | null {
+  const def = getItemDef(itemId);
+  if (!def) return null;
+  if (!def.name.includes('ขนมตะโก้') && !def.name.includes('ขนมจำแลง')) return null;
+
+  const cleanName = def.name.replace(/&#039;/g, "'");
+  const match = /\(([^)]+)\)\s*$/.exec(cleanName);
+  const formName = (match ? match[1] : cleanName).trim();
+  const powderInfo = getPowderForSnackItemId(itemId);
+  const grade = powderInfo?.grade ?? 'B';
+
+  const aliasTarget = TAKO_MONSTER_ALIAS[formName] ?? formName.replace(/^บอส\s*/, '').trim();
+  const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase();
+  const needle = norm(aliasTarget);
+  const rawNeedle = norm(formName);
+
+  const mon =
+    WIKI_MONSTERS.find((m) => norm(m.name) === needle || norm(m.name) === rawNeedle) ??
+    WIKI_MONSTERS.find((m) => norm(m.name).includes(needle) || needle.includes(norm(m.name))) ??
+    WIKI_MONSTERS.find((m) => m.rank === 'บอส' && formName.includes('บอส'));
+
+  const imgUrl = mon?.imgUrl ?? 'https://asura-wiki.online/assets/img/monsters/m_401.gif?v=5';
+  return { formName, imgUrl, grade };
 }
 
 export function attemptGearRebirth(

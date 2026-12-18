@@ -495,6 +495,7 @@ export interface ActivePetState {
   controlMode?: 'assist' | 'passive';
   isRental?: boolean;
   rentalId?: string;
+  morphName?: string;
 }
 
 export interface HotbarEntry {
@@ -687,7 +688,7 @@ export interface PublicPlayer {
   lastAttackVfx?: SkillVfxStyle;
   buffActive: boolean;
   buffProfile?: BuffProfileId | null;
-  activePet?: { petId: number; name: string; imgUrl: string; level: number } | null;
+  activePet?: { petId: number; name: string; imgUrl: string; level: number; morphName?: string } | null;
   mountRank?: number;
   rebirthCount?: number;
   title?: string;

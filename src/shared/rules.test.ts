@@ -104,6 +104,7 @@ import {
 } from './fashionData';
 import {
   ACADEMY_TRAINING_RECOMMENDATIONS,
+  ALL_NPC_SHOP_ITEM_IDS,
   ASURA_SHIP_ROUTES,
   ASURA_TRAIN_ROUTES,
   ASURA_UNDERGROUND_TRAIN_ROUTES,
@@ -1461,7 +1462,10 @@ test('per-NPC specialization resolves authentic Asura Online functions, valid sh
     if (spec.shopItemIds) {
       assert.ok(spec.shopItemIds.length > 0, `Empty shopItemIds for ${npc.id}`);
       for (const itemId of spec.shopItemIds) {
-        assert.ok(getItemDef(itemId), `Unknown shop item ${itemId} on NPC ${npc.id} (${npc.name})`);
+        const def = getItemDef(itemId);
+        assert.ok(def, `Unknown shop item ${itemId} on NPC ${npc.id} (${npc.name})`);
+        assert.ok(resolveItemSpriteRect(itemId, def.wikiId), `Missing sprite for shop item ${itemId}`);
+        assert.ok(def.buyPrice > def.sellPrice && def.sellPrice > 0, `Invalid buy/sell price for ${itemId}`);
       }
     }
     if (spec.warpRoutes) {
@@ -1470,6 +1474,25 @@ test('per-NPC specialization resolves authentic Asura Online functions, valid sh
         assert.ok(MAPS[route.mapId], `Unknown warp map ${route.mapId} on NPC ${npc.id} (${npc.name})`);
       }
     }
+  }
+
+  // Ensure World Boss drops & Soul Shop exclusives are not sold in Billa NPC shops
+  for (const forbidden of [
+    'wp_kaiser_flame',
+    'wp_glacier_spear',
+    'wp_dullahan_bow',
+    'wp_jack_rifle',
+    'wp_icy_staff',
+    'arm_diamond_plate',
+    'arm_shadow_garb',
+    'acc_dragon_crown',
+    'wiki_1000',
+    'wiki_1001',
+    'wiki_1002',
+    'wiki_1003',
+    'wiki_1004',
+  ]) {
+    assert.equal(ALL_NPC_SHOP_ITEM_IDS.has(forbidden), false, `Forbidden item ${forbidden} leaked into NPC shop`);
   }
 
   // Verify diverse specializations are actively triggered across the world

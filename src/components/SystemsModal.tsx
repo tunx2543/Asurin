@@ -1613,6 +1613,11 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                             <span className="px-1.5 py-0.5 rounded bg-pink-950/70 border border-pink-500/40 text-[10px] text-pink-200">
                               {pet.line}
                             </span>
+                            {pet.morphName && (
+                              <span className="px-1.5 py-0.5 rounded bg-purple-950/70 border border-purple-400/50 text-[10px] text-purple-200">
+                                จำแลง: {pet.morphName}
+                              </span>
+                            )}
                             {pet.isRental && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-500/40 text-[10px] text-amber-300">
                                 ผอบเช่า

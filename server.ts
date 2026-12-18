@@ -43,12 +43,16 @@ import {
   FASHION_WINGS,
   getFashionItem,
 } from './src/shared/fashionData';
-import { CLASSES, JOBS, MAP_ORDER, MAPS, MONSTERS, NPCS, QUESTS } from './src/shared/gameData';
-import { getRandomRebirthGearIds, getRandomWikiEquipIdsInRange } from './src/shared/itemResolver';
+import { CLASSES, JOBS, MAP_ORDER, MAPS, MONSTERS, NPCS, QUESTS, SHOP_ITEM_IDS } from './src/shared/gameData';
+import {
+  getRandomRebirthGearIds,
+  getRandomWikiEquipIdsInRange,
+  getRandomWikiWeaponIdsInRange,
+} from './src/shared/itemResolver';
 import { isPointWalkableOnGrid, snapToWalkableGrid } from './src/shared/mapCollision';
-import { BUFFY_BLESSINGS, resolveNpcProfile } from './src/shared/npcCatalog';
+import { ALL_NPC_SHOP_ITEM_IDS, BUFFY_BLESSINGS, resolveNpcProfile } from './src/shared/npcCatalog';
 import { ASURA_PETS, ASURA_RENTAL_PETS, getPetSkillDef } from './src/shared/petsData';
-import { ASURA_CRAFT_RECIPES, ASURA_PROFESSIONS } from './src/shared/professionsData';
+import { ASURA_CRAFT_RECIPES, ASURA_GATHER_TABLE, ASURA_PROFESSIONS } from './src/shared/professionsData';
 import {
   ELEMENT_OPTIONS,
   applyExpAndLevelUp,
@@ -84,9 +88,11 @@ import {
   getPetUnlockedSlotCount,
   getPowderForSnackItemId,
   getSkillEffectiveStats,
+  getTakoSnackIdsByTier,
   getWeaponVisualKind,
   inferSkillElement,
   resolveMapPosition,
+  resolveTakoMorphTarget,
   rollFusionOptions,
   rollRandomDistinctPetSkill,
   upgradeFusionValues,
@@ -562,7 +568,13 @@ function toPublicPlayer(s: ClientSession): PublicPlayer {
     buffActive,
     buffProfile: buffActive ? (p.activeBuffProfile ?? null) : null,
     activePet: p.activePet
-      ? { petId: p.activePet.petId, name: p.activePet.name, imgUrl: p.activePet.imgUrl, level: p.activePet.level }
+      ? {
+          petId: p.activePet.petId,
+          name: p.activePet.name,
+          imgUrl: p.activePet.imgUrl,
+          level: p.activePet.level,
+          morphName: p.activePet.morphName,
+        }
       : null,
     mountRank: p.mountRank ?? 0,
     rebirthCount: p.rebirthCount ?? 0,
@@ -639,6 +651,28 @@ function addItemToInventory(player: PlayerState, itemId: string, quantity = 1, p
     plusLevel,
   });
   return true;
+}
+
+function canAddItemsToInventory(player: PlayerState, entries: Array<{ itemId: string; qty: number }>): boolean {
+  let neededSlots = 0;
+  const virtualStackIds = new Set<string>();
+  for (const { itemId } of entries) {
+    const itemDef = getItemDef(itemId);
+    if (!itemDef) return false;
+    const stackable =
+      itemDef.category === 'consumable' || itemDef.category === 'material' || itemDef.category === 'scroll';
+    if (stackable) {
+      const hasExisting =
+        player.inventory.some((it) => it.itemId === itemId) || virtualStackIds.has(itemId);
+      if (!hasExisting) {
+        neededSlots += 1;
+        virtualStackIds.add(itemId);
+      }
+    } else {
+      neededSlots += 1;
+    }
+  }
+  return player.inventory.length + neededSlots <= 80;
 }
 
 function refreshPlayerVitals(player: PlayerState) {
@@ -1106,11 +1140,12 @@ function hydrateSavedPlayer(
       const validSkills = Array.isArray(saved.activePet.skills)
         ? saved.activePet.skills.filter((sid) => Boolean(getPetSkillDef(sid)?.learnable)).slice(0, 3)
         : [];
+      const preservedMorph = saved.activePet.morphName?.trim() || undefined;
       base.activePet = {
         petId: petDef ? petDef.id : saved.activePet.petId,
         name: petDef ? petDef.name : rentalDef!.name,
         line: petDef ? petDef.line : rentalDef!.roleSummary,
-        imgUrl: petDef ? petDef.imgUrl : rentalDef!.imgUrl,
+        imgUrl: preservedMorph && saved.activePet.imgUrl ? saved.activePet.imgUrl : petDef ? petDef.imgUrl : rentalDef!.imgUrl,
         level: Math.max(1, Math.min(99, Math.floor(saved.activePet.level || 1))),
         exp: Math.max(0, Math.floor(saved.activePet.exp || 0)),
         hunger: Math.max(0, Math.min(100, Math.floor(saved.activePet.hunger ?? 100))),
@@ -1118,6 +1153,7 @@ function hydrateSavedPlayer(
         controlMode: saved.activePet.controlMode === 'passive' ? 'passive' : 'assist',
         isRental: Boolean(rentalDef || saved.activePet.isRental),
         rentalId: rentalDef ? rentalDef.id : saved.activePet.rentalId,
+        morphName: preservedMorph,
       };
       ensurePetSkillsForLevel(base.activePet);
     }
@@ -2178,7 +2214,12 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         return;
       }
 
-      if (invItem.itemId === 'wiki_1204' || def.name.includes('คาถาเคลื่อนย้าย')) {
+      if (
+        invItem.itemId === 'wiki_1204' ||
+        invItem.itemId === 'wiki_40000' ||
+        def.name.includes('คาถาเคลื่อนย้าย') ||
+        def.name.includes('คาถาพากลับ')
+      ) {
         const destId: MapId = player.respawnMapId && MAPS[player.respawnMapId] ? player.respawnMapId : 'town';
         const dest = MAPS[destId] ?? MAPS.town;
         player.mapId = dest.id;
@@ -2190,7 +2231,121 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         session.lastWarpAt = now;
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
-        sendTo(ws, { type: 'notice', text: `ใช้คาถาเคลื่อนย้ายไปยัง ${dest.name} แล้ว`, tone: 'success' });
+        sendTo(ws, { type: 'notice', text: `ใช้${def.name} วาร์ปกลับ ${dest.name} แล้ว`, tone: 'success' });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_40001' || invItem.itemId === 'wiki_40002' || def.name.includes('คาถาพาไปตาย')) {
+        player.hp = 0;
+        player.mp = 0;
+        player.isMoving = false;
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        persistPlayer(player, true);
+        addEffect(player.mapId, { kind: 'boss_slam', asuraEffectName: 'asura_gates_of_hell', x: player.x, y: player.y, radius: 75, color: '#ef4444' });
+        sendTo(ws, {
+          type: 'notice',
+          text: `ใช้ ${def.name} สำเร็จ! ตัวละครเสียชีวิตทันที (กดฟื้นคืนชีพเพื่อกลับจุดเซฟ)`,
+          tone: 'warning',
+        });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_1202' || def.name.includes('คาถาถอนของทางไกล')) {
+        refreshSessionStorageCache(player.accountKey || 'default');
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        persistPlayer(player, true);
+        sendTo(ws, {
+          type: 'notice',
+          text: 'ใช้คาถาถอนของทางไกลแล้ว! ซิงก์คลังฝากของเรียบร้อย สามารถเปิดเมนูคลังเพื่อฝาก/ถอนจากระยะไกลได้ทันที',
+          tone: 'success',
+        });
+        return;
+      }
+
+      const takoMorph = resolveTakoMorphTarget(invItem.itemId);
+      if (takoMorph) {
+        if (!player.activePet) {
+          sendTo(ws, {
+            type: 'notice',
+            text: 'ต้องเรียกผอบคู่หูออกมาก่อนจึงจะกดใช้ขนมตะโก้จำแลงคู่หูได้ (หรือนำไปย่อยเป็นผงตะโก้ในหน้าต่างคู่หู)',
+            tone: 'warning',
+          });
+          return;
+        }
+        player.activePet.imgUrl = takoMorph.imgUrl;
+        player.activePet.morphName = takoMorph.formName;
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        persistPlayer(player, true);
+        addEffect(player.mapId, {
+          kind: 'buff',
+          asuraEffectName: 'cast_buff',
+          x: player.x,
+          y: player.y,
+          radius: 75,
+          color: '#f472b6',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: `ป้อน ${def.name} ให้ ${player.activePet.name} จำแลงร่างเป็น "${takoMorph.formName}" (เกรด ${takoMorph.grade}) แล้ว!`,
+          tone: 'success',
+        });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_1064' || def.name.includes('ใบแจ้งลบฉายา')) {
+        player.title = 'นักผจญภัยฝึกหัด';
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        persistPlayer(player, true);
+        sendTo(ws, {
+          type: 'notice',
+          text: 'ใช้ใบแจ้งลบฉายาเรียบร้อย! รีเซ็ตฉายาที่แสดงกลับเป็นเริ่มต้นแล้ว',
+          tone: 'success',
+        });
+        return;
+      }
+
+      if (
+        invItem.itemId === 'wiki_2908' ||
+        invItem.itemId === 'wiki_2513' ||
+        invItem.itemId === 'wiki_2519' ||
+        invItem.itemId === 'wiki_2518' ||
+        invItem.itemId === 'wiki_31076'
+      ) {
+        let tier: 'boss' | 'S' | 'A' | 'B' = 'boss';
+        if (invItem.itemId === 'wiki_2513') tier = 'S';
+        else if (invItem.itemId === 'wiki_2519') tier = 'A';
+        else if (invItem.itemId === 'wiki_2518') tier = 'B';
+        else if (invItem.itemId === 'wiki_31076') {
+          const r = Math.random();
+          tier = r < 0.2 ? 'S' : r < 0.65 ? 'A' : 'B';
+        }
+        const pool = getTakoSnackIdsByTier(tier);
+        const pickedId = pool[Math.floor(Math.random() * pool.length)] ?? 'wiki_2337';
+        if (!addItemToInventory(player, pickedId, 1, 0)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
+          return;
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        persistPlayer(player, true);
+        const pickedName = getItemDef(pickedId)?.name ?? pickedId;
+        addEffect(player.mapId, {
+          kind: 'level_up',
+          asuraEffectName: 'cleric_m_god_decree',
+          x: player.x,
+          y: player.y,
+          radius: 85,
+          color: '#f472b6',
+        });
+        sendTo(ws, {
+          type: 'notice',
+          text: `เปิด ${def.name} ได้รับ: ${pickedName}!`,
+          tone: 'success',
+        });
         return;
       }
 
@@ -2204,23 +2359,49 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         wiki_2202: [{ itemId: 'stone_upgrade', qty: 30, label: 'หินดีเบียม x30' }],
         wiki_2060: [{ itemId: 'stone_upgrade', qty: 10, label: 'หินดีเบียม x10' }],
         wiki_2116: [{ itemId: 'wiki_2456', qty: 300, label: 'อีเทอร์ลึกลับ x300' }],
-        wiki_2908: [
-          { itemId: 'wiki_10943', qty: 2, label: 'ผงตะโก้เกรด S x2' },
-          { itemId: 'wiki_10942', qty: 3, label: 'ผงตะโก้เกรด A x3' },
+        wiki_1672: [{ itemId: 'wiki_1108', qty: 3, label: 'คาถาพาไปหาเพื่อน x3' }],
+        wiki_1678: [{ itemId: 'wiki_1060', qty: 3, label: 'ซุปเปอร์ฮึดสู้ x3' }],
+        wiki_1687: [{ itemId: 'wiki_2054', qty: 3, label: 'ยาเพิ่มกล้ามเนื้อขา (เช่า) x3' }],
+        wiki_1690: [{ itemId: 'wiki_2055', qty: 3, label: 'ยาเก็บของ (เช่า) x3' }],
+        wiki_1705: [{ itemId: 'wiki_1114', qty: 2, label: 'ยาเรียนรู้เร็วมาก(เช่า) x2' }],
+        wiki_2223: [{ itemId: 'wiki_54028', qty: 1, label: 'หน้ากากอสูรทองคำ x1' }],
+        wiki_2224: [{ itemId: 'wiki_53172', qty: 1, label: 'หมวกผู้กล้าทองคำ x1' }],
+        wiki_2381: [{ itemId: 'wiki_53234', qty: 1, label: 'หมวกอสูรแพะทองคำ x1' }],
+        wiki_2382: [{ itemId: 'wiki_54042', qty: 1, label: 'หน้ากากอสูรแพะทองคำ x1' }],
+        wiki_2909: [
+          { itemId: 'wiki_7606', qty: 1, label: 'หมวกดิจิตอลเมจ x1' },
+          { itemId: 'wiki_7607', qty: 1, label: 'ปีกผ้าคลุมดิจิตอลเมจ x1' },
+          { itemId: 'wiki_7608', qty: 1, label: 'หน้ากากดิจิตอลเมจ x1' },
         ],
-        wiki_2777: [
-          { itemId: 'wiki_10942', qty: 2, label: 'ผงตะโก้เกรด A x2' },
-          { itemId: 'pot_hp_med', qty: 5, label: 'โพชันฟื้นพลัง x5' },
-        ],
+        wiki_40063: [{ itemId: 'wiki_57065', qty: 1, label: 'แหวนเอเลเมนทัลแห่งไฟ(เช่า) x1' }],
+        wiki_40068: [{ itemId: 'wiki_57065', qty: 1, label: 'แหวนเอเลเมนทัลแห่งไฟ(เช่า) x1' }],
+        wiki_40064: [{ itemId: 'wiki_57066', qty: 1, label: 'แหวนเอเลเมนทัลแห่งน้ำ(เช่า) x1' }],
+        wiki_40069: [{ itemId: 'wiki_57066', qty: 1, label: 'แหวนเอเลเมนทัลแห่งน้ำ(เช่า) x1' }],
+        wiki_40065: [{ itemId: 'wiki_57067', qty: 1, label: 'แหวนเอเลเมนทัลแห่งลม(เช่า) x1' }],
+        wiki_40070: [{ itemId: 'wiki_57067', qty: 1, label: 'แหวนเอเลเมนทัลแห่งลม(เช่า) x1' }],
+        wiki_40066: [{ itemId: 'wiki_57068', qty: 1, label: 'แหวนเอเลเมนทัลแห่งดิน(เช่า) x1' }],
+        wiki_40071: [{ itemId: 'wiki_57068', qty: 1, label: 'แหวนเอเลเมนทัลแห่งดิน(เช่า) x1' }],
+        wiki_40072: [{ itemId: 'wiki_57069', qty: 1, label: 'แหวนเอเลเมนทัลแห่งวายุเพลิง(เช่า) x1' }],
+        wiki_40075: [{ itemId: 'wiki_57069', qty: 1, label: 'แหวนเอเลเมนทัลแห่งวายุเพลิง(เช่า) x1' }],
+        wiki_40073: [{ itemId: 'wiki_57070', qty: 1, label: 'แหวนเอเลเมนทัลแห่งหมอกพิษ(เช่า) x1' }],
+        wiki_40076: [{ itemId: 'wiki_57070', qty: 1, label: 'แหวนเอเลเมนทัลแห่งหมอกพิษ(เช่า) x1' }],
+        wiki_40074: [{ itemId: 'wiki_57071', qty: 1, label: 'แหวนแห่งวอยด์เอเลเมนทัล(เช่า) x1' }],
+        wiki_40077: [{ itemId: 'wiki_57071', qty: 1, label: 'แหวนแห่งวอยด์เอเลเมนทัล(เช่า) x1' }],
+        wiki_7077: [{ itemId: 'wiki_5878', qty: 5, label: 'แซนวิชทูน่า x5' }],
+        wiki_7078: [{ itemId: 'wiki_5879', qty: 5, label: 'ขนมปัง ไส้พริก x5' }],
+        wiki_7083: [{ itemId: 'wiki_5884', qty: 5, label: 'เค้กกล้วยหอม x5' }],
+        wiki_7084: [{ itemId: 'wiki_5885', qty: 5, label: 'แฮมเบอร์เกอร์ปู x5' }],
+        wiki_7091: [{ itemId: 'wiki_5893', qty: 5, label: 'สปาเกตตี้คาโบนารา x5' }],
       };
 
       if (fixedBundles[invItem.itemId]) {
         const bundle = fixedBundles[invItem.itemId];
+        if (!canAddItemsToInventory(player, bundle)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
+          return;
+        }
         for (const entry of bundle) {
-          if (!addItemToInventory(player, entry.itemId, entry.qty, 0)) {
-            sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
-            return;
-          }
+          addItemToInventory(player, entry.itemId, entry.qty, 0);
         }
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
@@ -2234,6 +2415,37 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         return;
       }
 
+      if (invItem.itemId === 'wiki_1221') {
+        const kit: Array<{ itemId: string; qty: number; label: string }> = [
+          { itemId: 'wiki_1114', qty: 3, label: 'ยาเรียนรู้เร็วมาก x3' },
+          { itemId: 'wiki_2054', qty: 3, label: 'ยาเพิ่มกล้ามเนื้อขา x3' },
+          { itemId: 'wiki_1108', qty: 5, label: 'คาถาพาไปหาเพื่อน x5' },
+          { itemId: 'wiki_1204', qty: 5, label: 'คาถาเคลื่อนย้าย x5' },
+        ];
+        if (!canAddItemsToInventory(player, kit)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่องเด็กเส้น', tone: 'warning' });
+          return;
+        }
+        for (const entry of kit) {
+          addItemToInventory(player, entry.itemId, entry.qty, 0);
+        }
+        player.buffUntil = Math.max(player.buffUntil, now + 30 * 60_000);
+        player.activeBuffProfile = 'holy_ward';
+        refreshPlayerVitals(player);
+        player.hp = player.maxHp;
+        player.mp = player.maxMp;
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        persistPlayer(player, true);
+        addEffect(player.mapId, { kind: 'buff', vfxStyle: 'buff_rally', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 90, color: '#fbbf24' });
+        sendTo(ws, {
+          type: 'notice',
+          text: `เปิดกล่องเด็กเส้นขั้นเทพ! รับบัฟคุ้มครอง + ${kit.map((k) => k.label).join(', ')}!`,
+          tone: 'success',
+        });
+        return;
+      }
+
       const vipConfigs: Record<string, { durationMs: number; debium: number; amber: number; hpPot: number; label: string }> = {
         wiki_2008: { durationMs: 10 * 60_000, debium: 1, amber: 0, hpPot: 3, label: 'VIP 1 วัน' },
         wiki_2009: { durationMs: 20 * 60_000, debium: 2, amber: 1, hpPot: 5, label: 'VIP 7 วัน' },
@@ -2242,12 +2454,16 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
       if (vipConfigs[invItem.itemId]) {
         const vip = vipConfigs[invItem.itemId];
-        if (!addItemToInventory(player, 'stone_upgrade', vip.debium, 0)) {
+        const vipItems: Array<{ itemId: string; qty: number }> = [{ itemId: 'stone_upgrade', qty: vip.debium }];
+        if (vip.amber > 0) vipItems.push({ itemId: 'amber_insurance', qty: vip.amber });
+        if (vip.hpPot > 0) vipItems.push({ itemId: 'pot_hp_med', qty: vip.hpPot });
+        if (!canAddItemsToInventory(player, vipItems)) {
           sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง VIP', tone: 'warning' });
           return;
         }
-        if (vip.amber > 0) addItemToInventory(player, 'amber_insurance', vip.amber, 0);
-        if (vip.hpPot > 0) addItemToInventory(player, 'pot_hp_med', vip.hpPot, 0);
+        for (const vi of vipItems) {
+          addItemToInventory(player, vi.itemId, vi.qty, 0);
+        }
         player.buffUntil = Math.max(player.buffUntil, now + vip.durationMs);
         player.activeBuffProfile = 'holy_ward';
         refreshPlayerVitals(player);
@@ -2265,16 +2481,23 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         return;
       }
 
-      if (invItem.itemId === 'wiki_1264' || invItem.itemId === 'wiki_2511' || invItem.itemId === 'wiki_2278' || invItem.itemId === 'wiki_2455') {
+      if (
+        invItem.itemId === 'wiki_1264' ||
+        invItem.itemId === 'wiki_2511' ||
+        invItem.itemId === 'wiki_2278' ||
+        invItem.itemId === 'wiki_2455' ||
+        invItem.itemId === 'wiki_31075' ||
+        invItem.itemId === 'wiki_31077'
+      ) {
         let pickedCat: 'costume' | 'wing' | 'helmet' | 'mount' = 'costume';
         let pool: Array<{ id: string | number; name: string }> = FASHION_COSTUMES;
         if (invItem.itemId === 'wiki_2511') {
           pickedCat = 'wing';
           pool = FASHION_WINGS;
-        } else if (invItem.itemId === 'wiki_2278') {
+        } else if (invItem.itemId === 'wiki_2278' || invItem.itemId === 'wiki_31077') {
           pickedCat = 'helmet';
           pool = FASHION_HELMETS;
-        } else if (invItem.itemId === 'wiki_2455') {
+        } else if (invItem.itemId === 'wiki_2455' || invItem.itemId === 'wiki_31075') {
           pickedCat = 'mount';
           pool = FASHION_MOUNTS;
         } else {
@@ -2311,10 +2534,200 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         return;
       }
 
+      if (invItem.itemId === 'wiki_2498') {
+        const lipoPool = ['wiki_2465', 'wiki_2466', 'wiki_2467', 'wiki_2468', 'wiki_2469', 'wiki_2470'];
+        const pickedId = lipoPool[Math.floor(Math.random() * lipoPool.length)];
+        if (!addItemToInventory(player, pickedId, 1, 0)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
+          return;
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        persistPlayer(player, true);
+        const pickedName = getItemDef(pickedId)?.name ?? pickedId;
+        sendTo(ws, { type: 'notice', text: `เปิด ${def.name} ได้รับ: ${pickedName}!`, tone: 'success' });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_1217') {
+        const rewardId = Math.random() < 0.2 ? 'wiki_53081' : 'wiki_53079';
+        if (!addItemToInventory(player, rewardId, 1, 0)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
+          return;
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        const rewardName = getItemDef(rewardId)?.name ?? rewardId;
+        sendTo(ws, { type: 'notice', text: `เปิด ${def.name} ได้รับ: ${rewardName}!`, tone: 'success' });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_2516' || invItem.itemId === 'wiki_2517') {
+        const goldHatPool = ['wiki_53172', 'wiki_54028', 'wiki_10912', 'wiki_10913', 'wiki_53234', 'wiki_54042'];
+        const rewardId = goldHatPool[Math.floor(Math.random() * goldHatPool.length)];
+        const rewardsToCheck: Array<{ itemId: string; qty: number }> = [{ itemId: rewardId, qty: 1 }];
+        if (invItem.itemId === 'wiki_2517') {
+          rewardsToCheck.push({ itemId: 'stone_upgrade', qty: 2 });
+        }
+        if (!canAddItemsToInventory(player, rewardsToCheck)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
+          return;
+        }
+        addItemToInventory(player, rewardId, 1, invItem.itemId === 'wiki_2517' ? 2 : 0);
+        if (invItem.itemId === 'wiki_2517') {
+          addItemToInventory(player, 'stone_upgrade', 2, 0);
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        const rewardName = getItemDef(rewardId)?.name ?? rewardId;
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 80, color: '#fbbf24' });
+        sendTo(ws, {
+          type: 'notice',
+          text: `เปิด ${def.name} ได้รับ: ${rewardName}${invItem.itemId === 'wiki_2517' ? ' +2 และหินดีเบียม x2' : ''}!`,
+          tone: 'success',
+        });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_1421') {
+        const azId = 1395 + Math.floor(Math.random() * 26); // 1395..1420 (A-Z hats)
+        const rewardId = `wiki_${azId}`;
+        if (!addItemToInventory(player, rewardId, 1, 0)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
+          return;
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        const rewardName = getItemDef(rewardId)?.name ?? rewardId;
+        sendTo(ws, { type: 'notice', text: `เปิด ${def.name} ได้รับ: ${rewardName}!`, tone: 'success' });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_40034') {
+        const basicPool = ['wiki_55028', 'wiki_56024', 'wiki_57042'];
+        const rewardId = basicPool[Math.floor(Math.random() * basicPool.length)];
+        if (!addItemToInventory(player, rewardId, 1, 0)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
+          return;
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        const rewardName = getItemDef(rewardId)?.name ?? rewardId;
+        sendTo(ws, { type: 'notice', text: `เปิด ${def.name} ได้รับ: ${rewardName}!`, tone: 'success' });
+        return;
+      }
+
+      if (
+        invItem.itemId === 'wiki_40084' ||
+        invItem.itemId === 'wiki_40085' ||
+        invItem.itemId === 'wiki_40086' ||
+        invItem.itemId === 'wiki_40079' ||
+        invItem.itemId === 'wiki_40083'
+      ) {
+        const minGatherLv = invItem.itemId === 'wiki_40084' ? 1 : invItem.itemId === 'wiki_40085' ? 3 : invItem.itemId === 'wiki_40086' ? 4 : 1;
+        const maxGatherLv = invItem.itemId === 'wiki_40084' ? 2 : invItem.itemId === 'wiki_40085' ? 4 : 5;
+        const matKeys = Object.entries(ASURA_GATHER_TABLE)
+          .filter(([, sources]) => {
+            const lv = sources[0]?.reqLevel ?? 1;
+            return lv >= minGatherLv && lv <= maxGatherLv;
+          })
+          .map(([k]) => k);
+        const chosenKey = matKeys[Math.floor(Math.random() * matKeys.length)] ?? '3806';
+        const rewardId = `wiki_${chosenKey}`;
+        const qty = invItem.itemId === 'wiki_40086' ? 3 : 4;
+        if (!addItemToInventory(player, rewardId, qty, 0)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
+          return;
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        const rewardName = getItemDef(rewardId)?.name ?? rewardId;
+        sendTo(ws, { type: 'notice', text: `เปิด ${def.name} ได้รับ: ${rewardName} x${qty}!`, tone: 'success' });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_31074') {
+        const r = Math.random();
+        let rewardId = 'stone_upgrade';
+        let qty = 2;
+        if (r < 0.28) {
+          const petItems = ['wiki_40023', 'wiki_40024', 'wiki_40025', 'wiki_40026', 'wiki_40046', 'wiki_40047', 'wiki_40048'];
+          rewardId = petItems[Math.floor(Math.random() * petItems.length)];
+          qty = 1;
+        } else if (r < 0.58) {
+          rewardId = 'amber_insurance';
+          qty = 2;
+        } else if (r < 0.82) {
+          rewardId = 'wiki_10987';
+          qty = 2;
+        }
+        if (!addItemToInventory(player, rewardId, qty, 0)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนใช้ตั๋วสุ่ม', tone: 'warning' });
+          return;
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        const rewardName = getItemDef(rewardId)?.name ?? rewardId;
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 85, color: '#fbbf24' });
+        sendTo(ws, { type: 'notice', text: `ใช้ ${def.name} ได้รับ: ${rewardName} x${qty}!`, tone: 'success' });
+        return;
+      }
+
+      if (
+        invItem.itemId === 'wiki_1061' ||
+        invItem.itemId === 'wiki_40018' ||
+        invItem.itemId === 'wiki_40022' ||
+        invItem.itemId === 'wiki_40740' ||
+        invItem.itemId === 'wiki_40741' ||
+        invItem.itemId === 'wiki_20095' ||
+        invItem.itemId === 'wiki_20142' ||
+        invItem.itemId === 'wiki_20191' ||
+        invItem.itemId === 'wiki_31062' ||
+        invItem.itemId === 'wiki_31073' ||
+        invItem.itemId === 'wiki_31086' ||
+        invItem.itemId === 'wiki_31087' ||
+        invItem.itemId === 'wiki_31088' ||
+        invItem.itemId === 'wiki_31089'
+      ) {
+        const roll = Math.random();
+        if (roll < 0.25) {
+          const billa =
+            invItem.itemId === 'wiki_40741' || invItem.itemId === 'wiki_31089'
+              ? 3500 + Math.floor(Math.random() * 2500)
+              : 750 + Math.floor(Math.random() * 900);
+          player.gold += billa;
+          invItem.quantity -= 1;
+          if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+          persistPlayer(player, true);
+          sendTo(ws, { type: 'notice', text: `เปิด ${def.name} พบเงินบิลล่า +${billa.toLocaleString()} G!`, tone: 'success' });
+          return;
+        }
+        const treasurePool =
+          invItem.itemId === 'wiki_40741' || invItem.itemId === 'wiki_31089' || invItem.itemId === 'wiki_20095'
+            ? ['amber_insurance', 'wiki_10992', 'wiki_10993', 'wiki_10994', 'wiki_2362', 'wiki_2456']
+            : ['pot_hp_med', 'stone_upgrade', 'wiki_2210', 'wiki_10987', 'wiki_2456', 'amber_insurance'];
+        const rewardId =
+          roll > 0.85
+            ? getRandomWikiEquipIdsInRange(Math.max(15, player.level - 10), Math.min(99, player.level + 10), 1)[0] ?? treasurePool[0]
+            : treasurePool[Math.floor(Math.random() * treasurePool.length)];
+        if (!addItemToInventory(player, rewardId, 1, 0)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
+          return;
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        const rewardName = getItemDef(rewardId)?.name ?? rewardId;
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 75, color: '#fbbf24' });
+        sendTo(ws, { type: 'notice', text: `เปิด ${def.name} ได้รับ: ${rewardName}!`, tone: 'success' });
+        return;
+      }
+
       if (invItem.itemId === 'wiki_2100' || invItem.itemId === 'wiki_2510') {
         const isGoldRare = invItem.itemId === 'wiki_2510';
-        const picks = getRandomWikiEquipIdsInRange(isGoldRare ? 60 : 35, isGoldRare ? 99 : 48, 1);
-        const rewardId = picks[0] ?? 'wiki_2362';
+        const weaponPool = isGoldRare
+          ? getRandomWikiWeaponIdsInRange(60, 99)
+          : getRandomWikiWeaponIdsInRange(35, 48, (wDef) => canEquipItemForJob(wDef, player.classId, player.rebirthCount ?? 0));
+        const rewardId = weaponPool[Math.floor(Math.random() * weaponPool.length)] ?? 'wp_asura_blade';
         const bonusPlus = isGoldRare ? 3 + Math.floor(Math.random() * 3) : 1;
         if (!addItemToInventory(player, rewardId, 1, bonusPlus)) {
           sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดกล่อง', tone: 'warning' });
@@ -2357,19 +2770,22 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
           wiki_1220: 3200,
         };
         const isFullRestore = invItem.itemId === 'wiki_1004' || invItem.itemId === 'wiki_1109' || invItem.itemId === 'wiki_1003';
+        const isLipo = /^ลิโปรส\s+/i.test(def.name);
         const soulBuffDurationMs =
           invItem.itemId === 'wiki_1128' || invItem.itemId === 'wiki_2463'
             ? 10 * 60_000
             : invItem.itemId === 'wiki_1332'
               ? 8 * 60_000
-              : invItem.itemId === 'wiki_1114' ||
-                  invItem.itemId === 'wiki_1220' ||
-                  invItem.itemId === 'wiki_1060' ||
-                  invItem.itemId === 'wiki_2054' ||
-                  invItem.itemId === 'wiki_2055' ||
-                  invItem.itemId === 'wiki_1004'
-                ? 4 * 60_000
-                : def.buffDurationMs;
+              : isLipo
+                ? 5 * 60_000
+                : invItem.itemId === 'wiki_1114' ||
+                    invItem.itemId === 'wiki_1220' ||
+                    invItem.itemId === 'wiki_1060' ||
+                    invItem.itemId === 'wiki_2054' ||
+                    invItem.itemId === 'wiki_2055' ||
+                    invItem.itemId === 'wiki_1004'
+                  ? 4 * 60_000
+                  : def.buffDurationMs;
 
         if (isFullRestore) {
           player.hp = player.maxHp;
@@ -2414,6 +2830,13 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
           if (!player.activeBuffProfile) player.activeBuffProfile = 'rally';
           refreshPlayerVitals(player);
           addEffect(player.mapId, { kind: 'buff', vfxStyle: 'buff_rally', asuraEffectName: 'zest_power', x: player.x, y: player.y, radius: 68, color: '#fbbf24' });
+          if (isLipo) {
+            sendTo(ws, {
+              type: 'notice',
+              text: `ดื่ม ${def.name} สำเร็จ! รับบัฟเสริมค่าพลัง 5 นาที`,
+              tone: 'success',
+            });
+          }
         }
         invItem.quantity -= 1;
         if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
@@ -2462,6 +2885,10 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     case 'buy_item': {
       const def = getItemDef(msg.itemId);
       if (!def) return;
+      if (!ALL_NPC_SHOP_ITEM_IDS.has(def.id) && !SHOP_ITEM_IDS.includes(def.id)) {
+        sendTo(ws, { type: 'notice', text: 'ไอเทมนี้ไม่ได้วางจำหน่ายในร้านค้า NPC (ต้องดรอปจากบอส กล่องสุ่ม หรือแลกแต้มโซล)', tone: 'warning' });
+        return;
+      }
       if (player.gold < def.buyPrice) {
         sendTo(ws, { type: 'notice', text: 'เหรียญทองไม่เพียงพอ', tone: 'warning' });
         return;
@@ -2472,7 +2899,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         return;
       }
       player.gold -= def.buyPrice;
-      sendTo(ws, { type: 'notice', text: `ซื้อ ${def.name} สำเร็จ (-${def.buyPrice} G)`, tone: 'success' });
+      sendTo(ws, { type: 'notice', text: `ซื้อ ${def.name} สำเร็จ (-${def.buyPrice.toLocaleString()} G)`, tone: 'success' });
       break;
     }
 
@@ -3585,7 +4012,32 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         });
       } else if (msg.action === 'sell_all_materials') {
         if (!spec.allowBulkMaterialSell) return;
-        const keepIds = new Set(['stone_upgrade', 'amber_insurance', 'mat_crystal']);
+        const keepIds = new Set([
+          'stone_upgrade',
+          'amber_insurance',
+          'mat_crystal',
+          'wiki_10214',
+          'wiki_2281',
+          'wiki_2210',
+          'wiki_2362',
+          'wiki_2456',
+          'wiki_10996',
+          'wiki_10987',
+          'wiki_10991',
+          'wiki_10992',
+          'wiki_10993',
+          'wiki_10994',
+          'wiki_10995',
+          'wiki_10941',
+          'wiki_10942',
+          'wiki_10943',
+          'wiki_3900',
+          'wiki_3901',
+          'wiki_6090',
+          'wiki_6193',
+          'wiki_3823',
+          'wiki_10020',
+        ]);
         let totalGold = 0;
         let soldQty = 0;
         const bonusMult = 1 + (spec.junkSellBonusPct ?? 0) / 100;
@@ -3601,7 +4053,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
           }
         }
         if (soldQty === 0) {
-          sendTo(ws, { type: 'notice', text: 'ไม่มีวัตถุดิบ/ของดรอปทั่วไปให้ขาย (ไม่รวมดีเบียมและอำพัน)', tone: 'info' });
+          sendTo(ws, { type: 'notice', text: 'ไม่มีวัตถุดิบ/ของดรอปทั่วไปให้ขาย (ระบบสงวนดีเบียม อำพัน มณี ผงตะโก้ และอุปกรณ์การงานไว้ให้)', tone: 'info' });
           return;
         }
         player.inventory = remaining;

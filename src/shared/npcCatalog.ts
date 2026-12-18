@@ -62,121 +62,219 @@ export interface NpcSpecialization {
 export const SHOP_ALCHEMIST_ITEMS: string[] = [
   'pot_hp_small',
   'pot_hp_med',
+  'wiki_20008',
+  'wiki_20009',
   'pot_mp_small',
-  'wiki_1000',
-  'wiki_1001',
-  'wiki_1002',
-  'wiki_1003',
-  'wiki_1004',
+  'wiki_10020',
+  'wiki_5718',
+  'wiki_5721',
   'scroll_town',
+  'wiki_1095',
+];
+
+export const SHOP_GENERAL_ITEMS: string[] = [
+  'pot_hp_small',
+  'pot_hp_med',
+  'pot_mp_small',
+  'scroll_town',
+  'wiki_1095',
+  'wiki_1008',
+  'wiki_1007',
+  'wiki_1096',
+  'wiki_2064',
+  'wiki_40000',
+  'arm_traveler',
+  'wp_iron_sword',
+  'wp_oak_staff',
+  'wp_hunter_bow',
+];
+
+export const SHOP_WEAPON_STARTER_ITEMS: string[] = [
+  'wp_iron_sword',
+  'wiki_42001',
+  'wp_oak_staff',
+  'wp_lotus_mace',
+  'wp_hunter_bow',
+  'wiki_50401',
+  'wiki_50201',
+  'wiki_50301',
+  'wiki_43616',
+  'wiki_43718',
+  'wiki_50590',
+  'stone_upgrade',
 ];
 
 export const SHOP_WEAPON_ITEMS: string[] = [
   'wp_iron_sword',
-  'wp_hunter_bow',
-  'wp_lotus_mace',
-  'wp_oak_staff',
+  'wiki_42005',
   'wp_asura_blade',
+  'wiki_50120',
+  'wiki_50702',
+  'wiki_50201',
+  'wiki_50301',
   'wp_asura_knuckle',
+  'wiki_43616',
   'wp_shadow_dagger',
-  'wp_flame_staff',
+  'wp_hunter_bow',
+  'wiki_50501',
   'wp_gale_bow',
   'wp_imperial_rifle',
+  'wiki_50950',
+  'wp_oak_staff',
+  'wp_lotus_mace',
+  'wp_flame_staff',
   'wp_celestial_rod',
-  'wp_kaiser_flame',
-  'wp_glacier_spear',
-  'wp_dullahan_bow',
-  'wp_jack_rifle',
-  'wp_icy_staff',
+  'wiki_50590',
+  'wiki_50591',
+  'stone_upgrade',
+];
+
+export const SHOP_WEAPON_FORT_ITEMS: string[] = [
+  'wiki_42005',
+  'wp_asura_blade',
+  'wiki_50120',
+  'wiki_50702',
+  'wp_asura_knuckle',
+  'wp_shadow_dagger',
+  'wp_gale_bow',
+  'wp_imperial_rifle',
+  'wiki_50950',
+  'wp_flame_staff',
+  'wp_celestial_rod',
+  'arm_asura_plate',
+  'wiki_43806',
+  'wiki_50591',
+  'pot_hp_med',
   'stone_upgrade',
 ];
 
 export const SHOP_WAND_ITEMS: string[] = [
   'wp_oak_staff',
   'wp_lotus_mace',
+  'wiki_42102',
+  'wiki_50619',
+  'wiki_50601',
   'wp_flame_staff',
   'wp_celestial_rod',
-  'wp_icy_staff',
-  'wiki_1002',
+  'wiki_50670',
+  'pot_mp_small',
+  'wiki_20008',
   'stone_upgrade',
 ];
 
 export const SHOP_ARMOR_ITEMS: string[] = [
   'arm_traveler',
+  'wiki_43800',
+  'wiki_43830',
+  'wiki_43802',
+  'wiki_43806',
   'arm_asura_plate',
-  'arm_shadow_garb',
-  'arm_diamond_plate',
-  'acc_jade_ring',
-  'acc_dragon_crown',
-  'wiki_9994',
-  'wiki_9995',
+  'wiki_43201',
+  'wiki_43204',
+  'wiki_43103',
+  'wiki_43107',
 ];
 
 export const SHOP_ACCESSORY_ITEMS: string[] = [
+  'wiki_57000',
+  'wiki_57001',
+  'wiki_57004',
+  'wiki_57010',
+  'wiki_57014',
+  'wiki_57015',
+  'wiki_57016',
+  'wiki_57008',
   'acc_jade_ring',
-  'acc_dragon_crown',
-  'wiki_10987',
-  'wiki_10992',
-  'wiki_10993',
-  'wiki_10994',
   'wiki_9994',
   'wiki_9995',
-  'amber_insurance',
+  'wiki_10987',
 ];
 
 export const SHOP_PET_ITEMS: string[] = [
-  'wiki_10941',
+  'wiki_10001',
+  'wiki_20000',
+  'wiki_28100',
+  'wiki_28101',
+  'wiki_28102',
+  'wiki_28103',
+  'wiki_28104',
+  'wiki_28105',
+  'wiki_28106',
+  'wiki_28107',
+  'wiki_28108',
+  'wiki_28109',
+  'wiki_28110',
   'wiki_2249',
   'wiki_2250',
   'wiki_2251',
   'wiki_2252',
-  'wiki_2253',
-  'wiki_2254',
-  'wiki_2255',
-  'wiki_2256',
   'pot_hp_small',
 ];
 
 export const SHOP_JUNK_ITEMS: string[] = [
-  'wiki_40056',
-  'scroll_town',
   'pot_hp_small',
   'pot_mp_small',
+  'scroll_town',
+  'wiki_10020',
   'stone_upgrade',
 ];
 
 export const SHOP_GOBLIN_ITEMS: string[] = [
   'pot_hp_small',
+  'pot_hp_med',
   'pot_mp_small',
   'scroll_town',
   'wiki_1008',
   'wiki_1007',
   'wiki_1095',
   'wiki_1096',
+  'wiki_2046',
+  'wiki_2047',
+  'wiki_2063',
   'wiki_2064',
+  'wiki_40000',
+  'wiki_40001',
+  'wiki_40034',
   'wiki_40056',
 ];
 
 export const SHOP_SEA_ITEMS: string[] = [
   'wiki_5875',
   'wiki_5878',
+  'wiki_5885',
   'wiki_5887',
-  'wiki_5758',
-  'wiki_5785',
+  'wiki_5899',
   'pot_hp_small',
   'pot_mp_small',
 ];
 
+export const SHOP_FRUIT_BAKERY_ITEMS: string[] = [
+  'wiki_20010',
+  'wiki_20011',
+  'wiki_20012',
+  'wiki_20013',
+  'wiki_5779',
+  'wiki_5783',
+  'wiki_5785',
+  'wiki_5879',
+  'wiki_5880',
+  'wiki_5884',
+  'pot_hp_small',
+];
+
 export const SHOP_TOLLUS_ITEMS: string[] = [
-  'wiki_2210',
-  'wiki_2362',
-  'wiki_2456',
-  'wiki_10996',
   'wiki_3900',
   'wiki_3901',
   'wiki_6090',
   'wiki_6193',
-  'wiki_10941',
+  'wiki_3823',
+  'wiki_10020',
+  'wiki_5718',
+  'wiki_5721',
+  'wiki_5854',
+  'wiki_5857',
+  'wiki_6058',
+  'wiki_6059',
 ];
 
 export const TRAIN_SCROLL_ITEMS: string[] = [
@@ -189,6 +287,24 @@ export const TRAIN_SCROLL_ITEMS: string[] = [
   'wiki_2046',
   'wiki_2063',
 ];
+
+export const ALL_NPC_SHOP_ITEM_IDS: Set<string> = new Set([
+  ...SHOP_ALCHEMIST_ITEMS,
+  ...SHOP_GENERAL_ITEMS,
+  ...SHOP_WEAPON_STARTER_ITEMS,
+  ...SHOP_WEAPON_ITEMS,
+  ...SHOP_WEAPON_FORT_ITEMS,
+  ...SHOP_WAND_ITEMS,
+  ...SHOP_ARMOR_ITEMS,
+  ...SHOP_ACCESSORY_ITEMS,
+  ...SHOP_PET_ITEMS,
+  ...SHOP_JUNK_ITEMS,
+  ...SHOP_GOBLIN_ITEMS,
+  ...SHOP_SEA_ITEMS,
+  ...SHOP_FRUIT_BAKERY_ITEMS,
+  ...SHOP_TOLLUS_ITEMS,
+  ...TRAIN_SCROLL_ITEMS,
+]);
 
 export const ASURA_TRAIN_ROUTES: NpcWarpRoute[] = [
   { mapId: 'town', label: 'ปราสาทเซาท์เทิร์นฟอร์ท', subtitle: 'สถานีกลางเผ่ามนุษย์ · ศูนย์รวม 22 อาชีพ' },
@@ -361,8 +477,8 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
     ) {
       return {
         kind: 'shop_pet',
-        badgeLabel: 'ร้านคู่หู & ผงตะโก้',
-        serviceSummary: 'จำหน่ายผงตะโก้ ขนมตะโก้จำแลงคู่หู และของดูแลสัตว์เลี้ยง พร้อมทางลัดหน้าต่างคู่หู/สัตว์ขี่',
+        badgeLabel: 'ร้านคู่หู & อาหารสัตว์เลี้ยง',
+        serviceSummary: 'จำหน่ายอาหารคู่หูครบทุกสาย ขนมตะโก้จำแลงคู่หู และของดูแลสัตว์เลี้ยง พร้อมทางลัดหน้าต่างคู่หู/สัตว์ขี่',
         loreNote: 'ผู้เชี่ยวชาญด้านสัตว์เลี้ยงและผอบคู่หูประจำเมือง',
         shopItemIds: SHOP_PET_ITEMS,
       };
@@ -388,8 +504,8 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
     if (name.includes('จ่ายยา') || img === 'southern_fort_alchemist_female.png') {
       return {
         kind: 'shop_alchemist',
-        badgeLabel: 'ร้านปรุงยา & ประกันชีวิต',
-        serviceSummary: 'จำหน่ายน้ำยาฟื้น HP/MP ทุกระดับ โพชั่นชั้นเลิศ ประกันชีวิต และใบวาร์ปกลับเมือง',
+        badgeLabel: 'ร้านปรุงยา & โพชั่นประจำเมือง',
+        serviceSummary: 'จำหน่ายโพชั่นฟื้น HP/MP ทุกระดับ ขวดยาเปล่า ใบผสมโพชั่น และใบวาร์ปกลับเมือง',
         loreNote: 'นักปรุงยาประจำเมือง จัดเตรียมเสบียงก่อนลุยดันเจี้ยน',
         shopItemIds: SHOP_ALCHEMIST_ITEMS,
       };
@@ -405,6 +521,31 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
       };
     }
 
+    if (name.includes('โบวี่') || img === 'southern_shire_dwarf_bovy.png') {
+      return {
+        kind: 'shop_weapon',
+        badgeLabel: 'ช่างเหล็ก โบวี่ · อาวุธผู้เริ่มต้น',
+        serviceSummary: 'จำหน่ายอาวุธมาตรฐานระดับฝึกหัดครบทุกสาย (Lv.5–20) และหินดีเบียมสีแดง',
+        loreNote: 'ช่างเหล็กคนแคระแห่งหมู่บ้านเซาท์เทิร์นไชร์ ผู้ตีอาวุธแรกให้นักผจญภัยหน้าใหม่',
+        shopItemIds: SHOP_WEAPON_STARTER_ITEMS,
+      };
+    }
+
+    if (
+      name.includes('จูเวลเล') ||
+      name.includes('โอโม่') ||
+      img === 'death_valley_soldier01_1.png' ||
+      img === 'death_valley_soldier03_2.png'
+    ) {
+      return {
+        kind: 'shop_weapon',
+        badgeLabel: 'คลังแสงกองทัพเดธวอลเลย์',
+        serviceSummary: 'จำหน่ายอาวุธศึกและเกราะแนวหน้าประจำป้อมปราการเดธวอลเลย์ พร้อมเสบียงและหินดีเบียมสีแดง',
+        loreNote: 'คลังแสงทหารประจำป้อมเดธวอลเลย์ เตรียมอาวุธก่อนบุกหุบเขามรณะ',
+        shopItemIds: SHOP_WEAPON_FORT_ITEMS,
+      };
+    }
+
     if (
       name.includes('ช่างเหล็ก') ||
       name.includes('ช่างตีเหล็ก') ||
@@ -413,13 +554,12 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
       img === 'southern_fort_godo.png' ||
       img === 'red_cliff_morgan_weapon_seller.png' ||
       img === 'asura_asura_weapon_dealer.png' ||
-      img === 'southern_shire_dwarf_bovy.png' ||
       img === 'windonesis_valley_npc_shop_bas.png'
     ) {
       return {
         kind: 'shop_weapon',
         badgeLabel: 'ร้านอาวุธ 22 อาชีพ',
-        serviceSummary: 'จำหน่ายอาวุธครบทุกสายอาชีพ (ดาบ, สนับ, มีด, คทา, ธนู, ปืน, กระบอง, หอก) และหินดีเบียมสีแดง',
+        serviceSummary: 'จำหน่ายอาวุธมาตรฐานครบทุกสายอาชีพ (ดาบ, สนับ, มีด, คทา, ธนู, ปืน, กระบอง, หอก) และหินดีเบียมสีแดง',
         loreNote: 'ช่างเหล็กท้องถิ่นผู้หลอมศาสตราสำหรับผู้เล่นทุกคลาส',
         shopItemIds: SHOP_WEAPON_ITEMS,
       };
@@ -429,7 +569,7 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
       return {
         kind: 'shop_accessory',
         badgeLabel: 'ร้านเครื่องประดับ & มณีวิญญาณ',
-        serviceSummary: 'จำหน่ายแหวน มงกุฎ มณีวิญญาณ แผ่นวิญญาณ และอำพันลึกลับ',
+        serviceSummary: 'จำหน่ายแหวน ต่างหู กำไล มณีวิญญาณ และแผ่นวิญญาณปรับแต่งอุปกรณ์',
         loreNote: 'พ่อค้าเครื่องประดับและวัตถุโบราณเพิ่มค่าสเตตัส',
         shopItemIds: SHOP_ACCESSORY_ITEMS,
       };
@@ -439,36 +579,50 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
       return {
         kind: 'shop_armor',
         badgeLabel: 'ร้านชุดเกราะ & อาภรณ์',
-        serviceSummary: 'จำหน่ายชุดเกราะเบา เกราะหนัก และแผ่นวิญญาณ',
+        serviceSummary: 'จำหน่ายชุดเกราะเบา เกราะหนัก ผ้าคลุม และรองเท้าประจำสายอาชีพ',
         loreNote: 'ช่างทอผ้าและผู้ตัดเย็บเกราะป้องกัน',
         shopItemIds: SHOP_ARMOR_ITEMS,
+      };
+    }
+
+    if (name.includes('ผลไม้') || name.includes('โทนี่') || img.includes('fruit_seller') || img.includes('tony_pang')) {
+      return {
+        kind: 'shop_sea',
+        badgeLabel: 'ร้านผลไม้ & เบเกอรี่',
+        serviceSummary: 'จำหน่ายผลไม้สด น้ำผลไม้ ขนมปัง และเค้กฟื้นพลัง HP/MP',
+        loreNote: 'พ่อค้าผลไม้และขนมอบประจำตลาดและโบสถ์เมทาลิกาน่า',
+        shopItemIds: SHOP_FRUIT_BAKERY_ITEMS,
       };
     }
 
     if (
       name.includes('ปลา') ||
       name.includes('หอย') ||
-      name.includes('ผลไม้') ||
-      name.includes('โทนี่') ||
       title.includes('พ่อค้าทะเล') ||
       img.includes('fish_seller') ||
-      img.includes('shell_seller') ||
-      img.includes('fruit_seller')
+      img.includes('shell_seller')
     ) {
       return {
         kind: 'shop_sea',
-        badgeLabel: 'เสบียงอาหารทะเล & ผลไม้',
-        serviceSummary: 'จำหน่ายอาหารปรุงสุกและน้ำผลไม้ฟื้น HP/MP พร้อมรับซื้อวัตถุดิบ',
-        loreNote: 'พ่อค้าอาหารท้องถิ่นริมท่าเรือและตลาดสด',
+        badgeLabel: 'เสบียงอาหารทะเล & ปรุงสุก',
+        serviceSummary: 'จำหน่ายอาหารทะเลปรุงสุกฟื้น HP/MP พร้อมรับซื้อวัตถุดิบ',
+        loreNote: 'พ่อค้าอาหารท้องถิ่นริมท่าเรือเร้ดคลิฟ',
         shopItemIds: SHOP_SEA_ITEMS,
       };
     }
 
-    if (img === 'southern_shire_goblin_thinky.png' || /กี้$/.test(name)) {
+    if (
+      img === 'southern_shire_goblin_thinky.png' ||
+      name.includes('กี้') ||
+      name.includes('แม่ค้าตลาดเซาท์เทิร์น') ||
+      name.includes('อัลเชร์ม') ||
+      name.includes('ฮิวอี้') ||
+      name.includes('เทคเซอร์')
+    ) {
       return {
         kind: 'shop_goblin',
         badgeLabel: 'ร้านก๊อบลินเสบียง & คาถาวาร์ป',
-        serviceSummary: 'จำหน่ายโพชั่นพกพา คาถาพาไปเมืองต่างๆ และกล่องสุ่มอุปกรณ์ตามช่วงเลเวล',
+        serviceSummary: 'จำหน่ายโพชั่นพกพา คาถาพาไปเมืองต่างๆ คาถาพากลับ และกล่องสุ่มอุปกรณ์ตามช่วงเลเวล',
         loreNote: 'เครือข่ายพ่อค้าก๊อบลินประจำแทบทุกหมู่บ้านในโลกอสุรา',
         shopItemIds: SHOP_GOBLIN_ITEMS,
       };
@@ -476,10 +630,10 @@ export function resolveNpcProfile(npc: NpcDef): NpcSpecialization {
 
     return {
       kind: 'shop_alchemist',
-      badgeLabel: 'ร้านค้าเสบียงประจำเมือง',
-      serviceSummary: 'ซื้อ-ขายโพชั่น เสบียง คาถาวาร์ป และอาวุธชุดเกราะพื้นฐาน',
+      badgeLabel: 'ร้านค้าเสบียงทั่วไป',
+      serviceSummary: 'ซื้อ-ขายโพชั่น เสบียง คาถาวาร์ป และอาวุธชุดเกราะพื้นฐานประจำเมือง',
       loreNote: 'ร้านค้าทั่วไปประจำแผนที่',
-      shopItemIds: [...SHOP_ALCHEMIST_ITEMS, 'arm_traveler', 'wp_iron_sword', 'wp_oak_staff', 'wp_hunter_bow'],
+      shopItemIds: SHOP_GENERAL_ITEMS,
     };
   }
 
