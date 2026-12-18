@@ -156,6 +156,15 @@ import {
   WIKI_MAPS,
   WIKI_MONSTERS,
 } from './wikiCatalog';
+import {
+  ASURA_DUNGEONS,
+  getBossSkillPatterns,
+  getDungeonDef,
+} from './asuraDungeonsData';
+import {
+  createDefaultActivityStats,
+  ensureFreshDailyActivityStats,
+} from './endgameAndMarketData';
 
 test('all 22 jobs exist across human (14) and asura (8) races', () => {
   assert.equal(JOB_ORDER.length, 22);
@@ -2195,3 +2204,61 @@ test('authentic Asura NPC scripts, contextual greetings, Shadow Rebirth 10-quest
     assert.ok(getJobNpcTip(jobId).length > 10, `Missing job tip for ${jobId}`);
   }
 });
+
+test('Asura Dungeons & Boss Telegraph Patterns validate maps, monsters, items, and daily activity reset', () => {
+  assert.equal(ASURA_DUNGEONS.length, 8);
+  const seenIds = new Set<string>();
+
+  for (const dungeon of ASURA_DUNGEONS) {
+    assert.ok(!seenIds.has(dungeon.id), `Duplicate dungeon id ${dungeon.id}`);
+    seenIds.add(dungeon.id);
+    assert.equal(getDungeonDef(dungeon.id)?.id, dungeon.id);
+
+    assert.ok(MAPS[dungeon.mapId], `Missing map ${dungeon.mapId} for dungeon ${dungeon.id}`);
+    assert.ok(MONSTERS[dungeon.bossMonsterId], `Missing boss ${dungeon.bossMonsterId} for dungeon ${dungeon.id}`);
+    assert.equal(MONSTERS[dungeon.bossMonsterId].isBoss, true, `Expected isBoss=true on ${dungeon.bossMonsterId}`);
+    assert.ok(dungeon.stages.length >= 2, `Dungeon ${dungeon.id} must have >= 2 stages`);
+    assert.equal(dungeon.stages[dungeon.stages.length - 1].isBossStage, true);
+
+    for (const st of dungeon.stages) {
+      assert.ok(st.monsterIds.length >= 1);
+      for (const mId of st.monsterIds) {
+        assert.ok(MONSTERS[mId], `Missing monster ${mId} in ${dungeon.id} stage ${st.stage}`);
+      }
+    }
+
+    for (const ri of dungeon.rewardItems) {
+      assert.ok(getItemDef(ri.itemId), `Invalid reward item ${ri.itemId} in ${dungeon.id}`);
+    }
+    if (dungeon.firstClearItem) {
+      assert.ok(getItemDef(dungeon.firstClearItem.itemId), `Invalid firstClearItem ${dungeon.firstClearItem.itemId}`);
+    }
+
+    assert.ok(dungeon.bossSignatureSkills.length >= 2);
+    const resolvedPatterns = getBossSkillPatterns(dungeon.bossMonsterId, MONSTERS[dungeon.bossMonsterId].element);
+    assert.ok(resolvedPatterns.length >= 2);
+    for (const pt of resolvedPatterns) {
+      assert.ok(['aoe', 'charge', 'cross', 'nova'].includes(pt.shape));
+      assert.ok(pt.windupMs >= 750);
+      assert.ok(pt.radius >= 140);
+    }
+  }
+
+  // Fallback patterns for world bosses without custom overrides
+  const fallbackPatterns = getBossSkillPatterns('unknown_boss_id', 'ธาตุไฟ');
+  assert.ok(fallbackPatterns.length >= 2);
+
+  // Activity stats daily reset clears daily dungeon entries while keeping lifetime clears
+  const act = createDefaultActivityStats(new Date('2026-12-16T10:00:00Z').getTime());
+  act.dailyDungeonClears = 2;
+  act.totalDungeonClears = 5;
+  act.dungeonClearedIds = ['slime_cavern'];
+  act.dailyDungeonEntriesById = { slime_cavern: 3 };
+
+  const refreshed = ensureFreshDailyActivityStats(act, new Date('2026-12-17T10:00:00Z').getTime());
+  assert.equal(refreshed.dailyDungeonClears, 0);
+  assert.equal(refreshed.totalDungeonClears, 5);
+  assert.deepEqual(refreshed.dungeonClearedIds, ['slime_cavern']);
+  assert.deepEqual(refreshed.dailyDungeonEntriesById, {});
+});
+

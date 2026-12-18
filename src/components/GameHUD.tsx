@@ -56,6 +56,7 @@ import type {
   BossStatusEntry,
   ChatMessage,
   ClientSettings,
+  DungeonRunView,
   GatheringNodeEntity,
   GuildInfo,
   LootDrop,
@@ -95,6 +96,7 @@ interface GameHUDProps {
   gatheringNodes?: GatheringNodeEntity[];
   onlineCount: number;
   bossStatuses?: BossStatusEntry[];
+  dungeonRun?: DungeonRunView | null;
   party?: PartyInfo | null;
   guild?: GuildInfo | null;
   selectedMonster: MonsterEntity | null;
@@ -128,6 +130,7 @@ interface GameHUDProps {
   onInteractOrPickup: () => void;
   onSendChat: (channel: 'world' | 'map' | 'party' | 'guild', text: string) => void;
   onSendEmote?: (kind: 'emotion' | 'sticker', id: number) => void;
+  onDungeonAction?: (action: 'enter' | 'next_stage' | 'leave', dungeonId?: string) => void;
 }
 
 export const GameHUD: React.FC<GameHUDProps> = ({
@@ -138,6 +141,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   gatheringNodes = [],
   onlineCount,
   bossStatuses = [],
+  dungeonRun = null,
   party,
   guild,
   selectedMonster,
@@ -171,6 +175,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onInteractOrPickup,
   onSendChat,
   onSendEmote,
+  onDungeonAction,
 }) => {
   const [emotePickerOpen, setEmotePickerOpen] = useState(false);
   const [emoteTab, setEmoteTab] = useState<'emotion' | 'sticker'>('emotion');
@@ -329,7 +334,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     { id: 'premiumshop', label: 'ร้านค้าโซล', keyHint: '', icon: <Store className="w-3.5 h-3.5 text-[#f6d97a]" /> },
     { id: 'professions', label: 'การงาน 20 สาย', keyHint: 'P', icon: <Hammer className="w-3.5 h-3.5 text-emerald-300" /> },
     { id: 'systems', label: 'ตีบวก/จุติ/คู่หู', keyHint: 'U', icon: <Sparkles className="w-3.5 h-3.5 text-fuchsia-300" /> },
-    { id: 'bosses', label: 'เรดาร์บอสโลก', keyHint: 'B', icon: <Skull className="w-3.5 h-3.5 text-red-400" />, badge: aliveWorldBossCount || undefined },
+    { id: 'bosses', label: 'ดันเจี้ยน & บอส', keyHint: 'B', icon: <Skull className="w-3.5 h-3.5 text-red-400" />, badge: aliveWorldBossCount || undefined },
     { id: 'worldmap', label: 'แผนที่ 257 แมพ', keyHint: 'G', icon: <Globe className="w-3.5 h-3.5 text-sky-300" /> },
     { id: 'wiki', label: 'สารานุกรม Wiki', keyHint: 'K', icon: <Library className="w-3.5 h-3.5 text-sky-200" /> },
     { id: 'settings', label: self.isGm ? 'ตั้งค่า & GM' : 'ตั้งค่า', keyHint: '', icon: <Settings className="w-3.5 h-3.5 text-stone-200" /> },
@@ -521,6 +526,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   </span>
                 </div>
               )}
+              {self.ailmentDebuff && self.ailmentDebuff.until > nowTick && (() => {
+                const debuffMeta: Record<'burn' | 'freeze' | 'poison' | 'slow', { label: string; cls: string }> = {
+                  burn: { label: 'เผาไหม้', cls: 'bg-red-950/90 border-red-400 text-red-200' },
+                  freeze: { label: 'หนาวสั่น', cls: 'bg-sky-950/90 border-sky-400 text-sky-200' },
+                  poison: { label: 'ติดพิษ', cls: 'bg-emerald-950/90 border-emerald-400 text-emerald-200' },
+                  slow: { label: 'เชื่องช้า', cls: 'bg-amber-950/90 border-amber-400 text-amber-200' },
+                };
+                const dInfo = debuffMeta[self.ailmentDebuff.kind];
+                return (
+                  <div className={`flex items-center gap-1 text-[9px] font-bold border rounded px-1.5 py-0.5 ${dInfo.cls}`}>
+                    <span>{dInfo.label}</span>
+                    <span className="font-mono-num">
+                      {Math.max(1, Math.ceil((self.ailmentDebuff.until - nowTick) / 1000))}s
+                    </span>
+                  </div>
+                );
+              })()}
               {!cleanHud && self.activePet && showExpandedVitals && (
                 <button
                   type="button"
@@ -638,11 +660,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           )}
         </div>
 
-        {/* TOP-CENTER: Slim Target Monster / Boss OR Selected Player */}
+        {/* TOP-CENTER: Slim Target Monster / Boss, Active Dungeon Tracker OR Selected Player */}
         <div className="pointer-events-auto flex flex-col items-center gap-1 min-w-0">
           {selectedMonster && selectedMonster.alive && MONSTERS[selectedMonster.monsterId] && (() => {
             const mDef = MONSTERS[selectedMonster.monsterId];
             const pct = Math.max(0, Math.min(100, (selectedMonster.hp / Math.max(1, selectedMonster.maxHp)) * 100));
+            const shieldHp = selectedMonster.bossShieldHp ?? 0;
+            const shieldPct = shieldHp > 0 ? Math.min(100, (shieldHp / Math.max(1, selectedMonster.maxHp * 0.16)) * 100) : 0;
             const isBoss = Boolean(mDef.isBoss);
             return (
               <div
@@ -667,6 +691,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     <span className={`font-bold truncate ${isBoss ? 'text-amber-200' : 'text-amber-100'}`}>
                       {isBoss ? `[${mDef.rank ?? 'บอส'}] ` : ''}
                       {mDef.name}
+                      {isBoss && (selectedMonster.bossPhase ?? 1) >= 2
+                        ? ` · ระยะ ${selectedMonster.bossPhase}`
+                        : ''}
                     </span>
                     <span className="font-mono-num text-stone-300 shrink-0">Lv.{mDef.level}</span>
                   </div>
@@ -678,12 +705,68 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       style={{ width: `${pct}%` }}
                     />
                   </div>
+                  {shieldPct > 0 && (
+                    <div className="w-full h-1 bg-stone-950 rounded-sm overflow-hidden mt-0.5">
+                      <div className="h-full bg-sky-400 transition-all duration-100" style={{ width: `${shieldPct}%` }} />
+                    </div>
+                  )}
                   <div className="flex items-center justify-between text-[9px] font-mono-num text-stone-300 mt-0.5 leading-none">
                     <span>
                       {Math.round(selectedMonster.hp).toLocaleString()}/{Math.round(selectedMonster.maxHp).toLocaleString()}
+                      {shieldHp > 0 ? ` (+เกราะ ${Math.round(shieldHp).toLocaleString()})` : ''}
                     </span>
                     <span className="text-sky-300">{mDef.element ?? 'ปกติ'}</span>
                   </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {dungeonRun && !cleanHud && (() => {
+            const remSec = Math.max(0, Math.ceil((dungeonRun.expiresAt - nowTick) / 1000));
+            const mm = Math.floor(remSec / 60);
+            const ss = String(remSec % 60).padStart(2, '0');
+            return (
+              <div className="bg-[#0e131f]/88 backdrop-blur-xs border border-amber-500/75 rounded-lg px-3 py-1.5 shadow-xl min-w-[235px] max-w-[340px] space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[10.5px] leading-tight">
+                  <span className="font-bold text-amber-200 truncate">{dungeonRun.dungeonName}</span>
+                  <span className="font-mono-num font-bold text-sky-300 shrink-0">
+                    ชั้น {dungeonRun.stage}/{dungeonRun.totalStages} · {mm}:{ss}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[9.5px] text-stone-300 leading-tight">
+                  <span className="truncate">{dungeonRun.stageTitle}</span>
+                  <span className="font-mono-num text-amber-300 shrink-0">
+                    เหลือ {dungeonRun.remainingMobs}/{dungeonRun.totalMobs}
+                  </span>
+                </div>
+                {dungeonRun.bossMob?.windupSkillName && (
+                  <div className="px-2 py-0.5 rounded bg-red-950/90 border border-red-500/80 text-[10px] font-bold text-red-200 text-center">
+                    ระวัง! บอสกำลังร่าย: {dungeonRun.bossMob.windupSkillName}
+                  </div>
+                )}
+                <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                  {dungeonRun.status === 'stage_cleared' && (
+                    <button
+                      type="button"
+                      onClick={() => onDungeonAction?.('next_stage')}
+                      className="px-2.5 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-bold text-[10px] cursor-pointer"
+                    >
+                      ไปด่านถัดไป
+                    </button>
+                  )}
+                  {dungeonRun.status === 'dungeon_cleared' && (
+                    <span className="text-[10px] font-bold text-emerald-300 mr-auto">
+                      พิชิตดันเจี้ยนสำเร็จ!
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onDungeonAction?.('leave')}
+                    className="px-2 py-0.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-600 text-stone-200 font-semibold text-[10px] cursor-pointer"
+                  >
+                    {dungeonRun.status === 'dungeon_cleared' ? 'กลับเมือง' : 'ออกจากดันเจี้ยน'}
+                  </button>
                 </div>
               </div>
             );

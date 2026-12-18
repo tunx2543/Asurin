@@ -816,6 +816,7 @@ export interface PlayerState {
   mentorFame?: number;
   mentorPrestige?: number;
   rebirthQuizPassed?: boolean;
+  ailmentDebuff?: { kind: 'burn' | 'freeze' | 'poison' | 'slow'; until: number } | null;
 }
 
 export interface PublicPlayer {
@@ -876,7 +877,11 @@ export interface MonsterEntity {
   windupUntil: number;
   windupX: number;
   windupY: number;
-  windupKind: 'charge' | 'aoe' | 'orb' | 'melee';
+  windupKind: 'charge' | 'aoe' | 'orb' | 'melee' | 'cross' | 'nova';
+  windupDurationMs?: number;
+  windupRadius?: number;
+  windupElement?: WeaponElement;
+  windupSkillName?: string;
   lastHitAt: number;
   koAt: number;
   statusEffects?: MonsterStatusInstance[];
@@ -885,6 +890,8 @@ export interface MonsterEntity {
   bossEnragedUntil?: number;
   towerOwnerId?: string;
   towerFloor?: number;
+  dungeonInstanceId?: string;
+  dungeonStage?: number;
   mvpTop?: Array<{ playerName: string; damage: number }>;
 }
 
@@ -1009,6 +1016,87 @@ export interface PlayerActivityStats {
   honorPoints: number;
   highestTowerFloor: number;
   claimedMissionIds: string[];
+  dailyDungeonClears?: number;
+  totalDungeonClears?: number;
+  dungeonClearedIds?: string[];
+  dailyDungeonEntriesById?: Record<string, number>;
+}
+
+export type BossTelegraphShape = 'aoe' | 'charge' | 'cross' | 'nova' | 'orb';
+
+export interface BossSkillPattern {
+  id: string;
+  name: string;
+  shape: BossTelegraphShape;
+  element: WeaponElement;
+  windupMs: number;
+  radius: number;
+  damageMult: number;
+  asuraEffectName: string;
+  ailment?: 'burn' | 'freeze' | 'poison' | 'slow';
+  ailmentMs?: number;
+  minPhase?: 1 | 2 | 3;
+  description: string;
+}
+
+export interface AsuraDungeonStageDef {
+  stage: number;
+  title: string;
+  monsterIds: string[];
+  hpScale: number;
+  atkScale: number;
+  isBossStage: boolean;
+}
+
+export interface AsuraDungeonDef {
+  id: string;
+  name: string;
+  subtitle: string;
+  recommendedLevel: number;
+  maxLevelHint: number;
+  mapId: MapId;
+  dpackPreviewName?: string;
+  themeColor: string;
+  elementHint: WeaponElement;
+  weaknessHint: string;
+  bossMonsterId: string;
+  bossSignatureSkills: BossSkillPattern[];
+  stages: AsuraDungeonStageDef[];
+  timeLimitSec: number;
+  dailyLimit: number;
+  rewardGold: number;
+  rewardExp: number;
+  rewardCashGems: number;
+  rewardItems: Array<{ itemId: string; qty: number }>;
+  firstClearItem?: { itemId: string; qty: number };
+}
+
+export interface DungeonRunView {
+  instanceId: string;
+  dungeonId: string;
+  dungeonName: string;
+  mapId: MapId;
+  stage: number;
+  totalStages: number;
+  stageTitle: string;
+  isBossStage: boolean;
+  totalMobs: number;
+  remainingMobs: number;
+  startedAt: number;
+  expiresAt: number;
+  status: 'fighting' | 'stage_cleared' | 'dungeon_cleared' | 'failed';
+  partyMemberCount: number;
+  bossMob?: {
+    uid: string;
+    name: string;
+    hp: number;
+    maxHp: number;
+    shieldHp: number;
+    phase: 1 | 2 | 3;
+    enraged: boolean;
+    windupSkillName?: string;
+    windupRemainingMs?: number;
+  } | null;
 }
 
 export interface TowerFloorDef {
@@ -1105,7 +1193,7 @@ export interface MailMessage {
   createdAt: number;
   read: boolean;
   claimed: boolean;
-  kind: 'system' | 'market' | 'mvp' | 'tower' | 'siege' | 'player';
+  kind: 'system' | 'market' | 'mvp' | 'tower' | 'siege' | 'player' | 'dungeon';
 }
 
 export interface MissionDef {
@@ -1201,6 +1289,7 @@ export interface WorldSnapshot {
   trade?: TradeSessionView | null;
   gmPlayers?: GmPlayerOverview[];
   towerRun?: TowerRunView | null;
+  dungeonRun?: DungeonRunView | null;
   duel?: PvpDuelView | null;
   siege?: GuildSiegeStateView;
   marketListings?: MarketListing[];
@@ -1338,6 +1427,7 @@ export type ClientMessage =
     }
   | { type: 'gm_command'; command: string }
   | { type: 'tower_action'; action: 'enter' | 'next_floor' | 'leave'; floor?: number }
+  | { type: 'dungeon_action'; action: 'enter' | 'next_stage' | 'leave'; dungeonId?: string }
   | { type: 'pvp_action'; action: 'challenge' | 'accept' | 'decline' | 'forfeit'; targetPlayerId?: string }
   | { type: 'siege_action'; action: 'enter' | 'leave' | 'claim_tribute' }
   | {

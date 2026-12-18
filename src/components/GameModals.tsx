@@ -47,6 +47,7 @@ import type {
   BossStatusEntry,
   ClientMessage,
   ClientSettings,
+  DungeonRunView,
   EquipSlot,
   FashionCategory,
   FashionLoadout,
@@ -82,6 +83,7 @@ interface GameModalsProps {
   players?: PublicPlayer[];
   gmPlayers?: GmPlayerOverview[];
   bossStatuses?: BossStatusEntry[];
+  dungeonRun?: DungeonRunView | null;
   party?: PartyInfo | null;
   guild?: GuildInfo | null;
   storage?: StorageVaultView;
@@ -148,6 +150,7 @@ interface GameModalsProps {
   onClaimQuest: (questId: string) => void;
   onHealFountain: () => void;
   onWarpMap: (mapId: MapId) => void;
+  onDungeonAction?: (action: 'enter' | 'next_stage' | 'leave', dungeonId?: string) => void;
   onAdvanceJob: (targetJobId: JobId) => void;
   onDrawSpirit: (jobId: JobId) => void;
   onTrialBoost: () => void;
@@ -198,6 +201,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   players = [],
   gmPlayers = [],
   bossStatuses = [],
+  dungeonRun = null,
   party,
   guild,
   storage,
@@ -242,6 +246,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onClaimQuest,
   onHealFountain,
   onWarpMap,
+  onDungeonAction,
   onAdvanceJob,
   onDrawSpirit,
   onTrialBoost,
@@ -471,8 +476,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
       <BossModal
         self={self}
         bossStatuses={bossStatuses}
+        dungeonRun={dungeonRun}
         onClose={onCloseModal}
         onWarpMap={onWarpMap}
+        onDungeonAction={onDungeonAction}
       />
     );
   }

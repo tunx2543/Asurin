@@ -43,6 +43,10 @@ export function createDefaultActivityStats(now = Date.now()): PlayerActivityStat
     honorPoints: 0,
     highestTowerFloor: 0,
     claimedMissionIds: [],
+    dailyDungeonClears: 0,
+    totalDungeonClears: 0,
+    dungeonClearedIds: [],
+    dailyDungeonEntriesById: {},
   };
 }
 
@@ -55,6 +59,12 @@ export function ensureFreshDailyActivityStats(
   if (!Array.isArray(base.claimedMissionIds)) {
     base.claimedMissionIds = [];
   }
+  if (!Array.isArray(base.dungeonClearedIds)) {
+    base.dungeonClearedIds = [];
+  }
+  if (!base.dailyDungeonEntriesById || typeof base.dailyDungeonEntriesById !== 'object') {
+    base.dailyDungeonEntriesById = {};
+  }
   if (base.dailyDateKey !== today) {
     base.dailyDateKey = today;
     base.dailyKills = 0;
@@ -64,6 +74,8 @@ export function ensureFreshDailyActivityStats(
     base.dailyMarketTrades = 0;
     base.dailyTowerClears = 0;
     base.dailyPvpWins = 0;
+    base.dailyDungeonClears = 0;
+    base.dailyDungeonEntriesById = {};
     // Prune stale daily claims from older dates, keeping lifetime achievements intact
     base.claimedMissionIds = base.claimedMissionIds.filter((id) => !id.startsWith('daily_'));
   }

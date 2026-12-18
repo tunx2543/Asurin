@@ -1441,7 +1441,15 @@ export default function App() {
         if (isMoving) {
           const prevX = localPosRef.current.x;
           const prevY = localPosRef.current.y;
-          const effectiveMoveSpeed = derived.moveSpeed * getWeightStatus(snap.self).speedMult;
+          const ailmentMult =
+            snap.self.ailmentDebuff && snap.self.ailmentDebuff.until > Date.now()
+              ? snap.self.ailmentDebuff.kind === 'freeze'
+                ? 0.35
+                : snap.self.ailmentDebuff.kind === 'slow'
+                  ? 0.58
+                  : 1
+              : 1;
+          const effectiveMoveSpeed = derived.moveSpeed * getWeightStatus(snap.self).speedMult * ailmentMult;
           const nextX = prevX + vx * effectiveMoveSpeed * dt;
           const nextY = prevY + vy * effectiveMoveSpeed * dt;
           const resolved = resolveMapPosition(snap.mapId, nextX, nextY, 18, prevX, prevY);
@@ -1792,6 +1800,7 @@ export default function App() {
             gatheringNodes={snapshot.gatheringNodes ?? []}
             onlineCount={snapshot.onlineCount}
             bossStatuses={snapshot.bossStatuses ?? []}
+            dungeonRun={snapshot.dungeonRun ?? null}
             party={snapshot.party}
             guild={snapshot.guild}
             selectedMonster={selectedMonster}
@@ -1852,6 +1861,13 @@ export default function App() {
             onInteractOrPickup={handleInteractOrPickup}
             onSendChat={(channel, text) => sendMsg({ type: 'chat', channel, text })}
             onSendEmote={(kind, id) => sendMsg({ type: 'emote', kind, id })}
+            onDungeonAction={(action, dungeonId) => {
+              if (action === 'enter' || action === 'next_stage') {
+                moveTargetRef.current = null;
+                setSelectedMonsterUid(null);
+              }
+              sendMsg({ type: 'dungeon_action', action, dungeonId });
+            }}
           />
 
           {isTouchLayout && gameState === 'playing' && !activeModal && !activeNpc && (
@@ -1915,6 +1931,7 @@ export default function App() {
             players={snapshot.players}
             gmPlayers={snapshot.gmPlayers ?? []}
             bossStatuses={snapshot.bossStatuses ?? []}
+            dungeonRun={snapshot.dungeonRun ?? null}
             party={snapshot.party}
             guild={snapshot.guild}
             storage={snapshot.storage}
@@ -2049,6 +2066,16 @@ export default function App() {
               setSelectedPeerUid(null);
               setAutoHunt(false);
               sendMsg({ type: 'warp_map', mapId });
+            }}
+            onDungeonAction={(action, dungeonId) => {
+              soundEngine.playPortal();
+              moveTargetRef.current = null;
+              keysPressedRef.current.clear();
+              joystickVecRef.current = { sx: 0, sy: 0 };
+              setSelectedMonsterUid(null);
+              setSelectedPeerUid(null);
+              setAutoHunt(false);
+              sendMsg({ type: 'dungeon_action', action, dungeonId });
             }}
             onAdvanceJob={(targetJobId: JobId) => {
               soundEngine.playLevelUp();

@@ -150,12 +150,19 @@ import {
   getTodayDateKey,
   getTowerFloorDef,
 } from './src/shared/endgameAndMarketData';
+import {
+  ASURA_DUNGEONS,
+  getBossSkillPatterns,
+  getDungeonDef,
+} from './src/shared/asuraDungeonsData';
 import type {
+  BossSkillPattern,
   BossStatusEntry,
   ChatMessage,
   ClientMessage,
   CombatEffectEvent,
   DebiumColorId,
+  DungeonRunView,
   EquipSlot,
   FloatingTextEvent,
   GachaRewardResult,
@@ -184,6 +191,7 @@ import type {
   StorageVaultView,
   TowerRunView,
   TradeSessionView,
+  WeaponElement,
 } from './src/shared/types';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -239,6 +247,23 @@ interface TowerRunRuntime {
   status: 'fighting' | 'cleared' | 'failed';
 }
 
+interface DungeonRunRuntime {
+  instanceId: string;
+  dungeonId: string;
+  dungeonName: string;
+  mapId: MapId;
+  leaderPlayerId: string;
+  memberPlayerIds: string[];
+  stage: number;
+  totalStages: number;
+  stageTitle: string;
+  isBossStage: boolean;
+  totalMobs: number;
+  startedAt: number;
+  expiresAt: number;
+  status: 'fighting' | 'stage_cleared' | 'dungeon_cleared' | 'failed';
+}
+
 interface ServerDuelSession {
   id: string;
   playerA: string;
@@ -252,6 +277,9 @@ interface ServerDuelSession {
 const mobDamageMap = new Map<string, Record<string, { playerName: string; damage: number }>>();
 const temporaryMobUids = new Set<string>();
 const towerRunsByPlayerId = new Map<string, TowerRunRuntime>();
+const dungeonRunsById = new Map<string, DungeonRunRuntime>();
+const dungeonInstanceByPlayerId = new Map<string, string>();
+const activeBossWindupPattern = new Map<string, BossSkillPattern>();
 const duelsById = new Map<string, ServerDuelSession>();
 const pendingPvpInvites = new Map<string, { fromPlayerId: string; fromPlayerName: string; expiresAt: number }>();
 
@@ -292,6 +320,13 @@ function hasCastleSiegeBuff(player: PlayerState): boolean {
 }
 
 function isMobVisibleToPlayer(mob: MonsterEntity, player: PlayerState): boolean {
+  const playerDungeonInst = dungeonInstanceByPlayerId.get(player.id);
+  if (mob.dungeonInstanceId) {
+    return Boolean(playerDungeonInst && mob.dungeonInstanceId === playerDungeonInst);
+  }
+  if (playerDungeonInst) {
+    return false;
+  }
   if (!mob.towerOwnerId) return true;
   if (mob.towerOwnerId === player.id) return true;
   if (player.partyId) {
@@ -355,6 +390,48 @@ function buildTowerRunView(player: PlayerState): TowerRunView | null {
     expiresAt: run.expiresAt,
     status: run.status,
     highestCleared: player.activityStats?.highestTowerFloor ?? 0,
+  };
+}
+
+function buildDungeonRunView(player: PlayerState, now = Date.now()): DungeonRunView | null {
+  const instId = dungeonInstanceByPlayerId.get(player.id);
+  if (!instId) return null;
+  const run = dungeonRunsById.get(instId);
+  if (!run) return null;
+  const mobs = (monstersByMap[run.mapId] ?? []).filter(
+    (m) => m.dungeonInstanceId === run.instanceId && m.alive,
+  );
+  const activeBoss = mobs.find((m) => MONSTERS[m.monsterId]?.isBoss);
+  const bossDef = activeBoss ? MONSTERS[activeBoss.monsterId] : undefined;
+  return {
+    instanceId: run.instanceId,
+    dungeonId: run.dungeonId,
+    dungeonName: run.dungeonName,
+    mapId: run.mapId,
+    stage: run.stage,
+    totalStages: run.totalStages,
+    stageTitle: run.stageTitle,
+    isBossStage: run.isBossStage,
+    totalMobs: run.totalMobs,
+    remainingMobs: mobs.length,
+    startedAt: run.startedAt,
+    expiresAt: run.expiresAt,
+    status: run.status,
+    partyMemberCount: run.memberPlayerIds.length,
+    bossMob: activeBoss
+      ? {
+          uid: activeBoss.uid,
+          name: bossDef?.name ?? activeBoss.monsterId,
+          hp: Math.round(activeBoss.hp),
+          maxHp: Math.round(activeBoss.maxHp),
+          shieldHp: Math.round(activeBoss.bossShieldHp ?? 0),
+          phase: activeBoss.bossPhase ?? 1,
+          enraged: Boolean(activeBoss.bossEnragedUntil && activeBoss.bossEnragedUntil > now),
+          windupSkillName: activeBoss.aiState === 'windup' ? activeBoss.windupSkillName : undefined,
+          windupRemainingMs:
+            activeBoss.aiState === 'windup' ? Math.max(0, activeBoss.windupUntil - now) : undefined,
+        }
+      : null,
   };
 }
 
@@ -1248,6 +1325,331 @@ function checkTowerWaveClear(ownerPlayerId: string, now: number) {
   });
 }
 
+function cleanupDungeonInstance(instanceId: string) {
+  const run = dungeonRunsById.get(instanceId);
+  if (!run) return;
+  dungeonRunsById.delete(instanceId);
+  for (const pid of run.memberPlayerIds) {
+    if (dungeonInstanceByPlayerId.get(pid) === instanceId) {
+      dungeonInstanceByPlayerId.delete(pid);
+    }
+  }
+  const mapMobs = monstersByMap[run.mapId] ?? [];
+  for (let i = mapMobs.length - 1; i >= 0; i -= 1) {
+    if (mapMobs[i].dungeonInstanceId === instanceId) {
+      mobDamageMap.delete(mapMobs[i].uid);
+      activeBossWindupPattern.delete(mapMobs[i].uid);
+      temporaryMobUids.delete(mapMobs[i].uid);
+      mapMobs.splice(i, 1);
+    }
+  }
+}
+
+function removePlayerFromDungeonRun(playerId: string) {
+  const instId = dungeonInstanceByPlayerId.get(playerId);
+  if (!instId) return;
+  dungeonInstanceByPlayerId.delete(playerId);
+  const run = dungeonRunsById.get(instId);
+  if (!run) return;
+  run.memberPlayerIds = run.memberPlayerIds.filter((id) => id !== playerId);
+  if (run.memberPlayerIds.length === 0) {
+    cleanupDungeonInstance(instId);
+  } else if (run.leaderPlayerId === playerId) {
+    run.leaderPlayerId = run.memberPlayerIds[0];
+  }
+}
+
+function spawnDungeonStageMobs(
+  run: DungeonRunRuntime,
+  dungeonDef: (typeof ASURA_DUNGEONS)[number],
+  stageIdx: number,
+  now: number,
+) {
+  const mapDef = MAPS[run.mapId];
+  const stageDef = dungeonDef.stages[stageIdx];
+  if (!mapDef || !stageDef) return;
+
+  const mapMobs = monstersByMap[run.mapId] ?? (monstersByMap[run.mapId] = []);
+  for (let i = mapMobs.length - 1; i >= 0; i -= 1) {
+    if (mapMobs[i].dungeonInstanceId === run.instanceId) {
+      mobDamageMap.delete(mapMobs[i].uid);
+      activeBossWindupPattern.delete(mapMobs[i].uid);
+      mapMobs.splice(i, 1);
+    }
+  }
+
+  activateServerMapCollision(run.mapId);
+  const bossSpawnHint =
+    mapDef.monsterSpawns.find((sp) => sp.monsterId === dungeonDef.bossMonsterId) ??
+    mapDef.monsterSpawns[Math.floor(mapDef.monsterSpawns.length / 2)];
+  const rawCenterX = bossSpawnHint ? bossSpawnHint.x : Math.round(mapDef.width * 0.55);
+  const rawCenterY = bossSpawnHint ? bossSpawnHint.y : Math.round(mapDef.height * 0.48);
+  const arenaCenter = resolveMapPosition(run.mapId, rawCenterX, rawCenterY, 24);
+
+  run.stage = stageDef.stage;
+  run.stageTitle = stageDef.title;
+  run.isBossStage = stageDef.isBossStage;
+  run.totalMobs = stageDef.monsterIds.length;
+  run.status = 'fighting';
+
+  const count = stageDef.monsterIds.length;
+  stageDef.monsterIds.forEach((mId, idx) => {
+    const mDef = MONSTERS[mId];
+    if (!mDef) return;
+    const isMainBoss = mDef.isBoss && idx === 0;
+    const angle = (Math.PI * 2 * idx) / Math.max(1, count);
+    const radius = isMainBoss || count === 1 ? 0 : 95 + (idx % 2) * 35;
+    const rawX = arenaCenter.x + Math.cos(angle) * radius;
+    const rawY = arenaCenter.y + Math.sin(angle) * radius * 0.65;
+    const pos = resolveMapPosition(run.mapId, rawX, rawY, mDef.radius, arenaCenter.x, arenaCenter.y);
+    const scaledMaxHp = Math.max(120, Math.round(mDef.maxHp * stageDef.hpScale));
+    mapMobs.push({
+      uid: nextUid('dng'),
+      monsterId: mDef.id,
+      mapId: run.mapId,
+      x: pos.x,
+      y: pos.y,
+      homeX: pos.x,
+      homeY: pos.y,
+      vx: 0,
+      vy: 0,
+      hp: scaledMaxHp,
+      maxHp: scaledMaxHp,
+      alive: true,
+      respawnAt: now + 999_999_999,
+      targetPlayerId: run.leaderPlayerId,
+      aiState: 'idle',
+      windupUntil: 0,
+      windupX: pos.x,
+      windupY: pos.y,
+      windupKind: 'melee',
+      lastHitAt: 0,
+      koAt: 0,
+      bossPhase: mDef.isBoss ? 1 : undefined,
+      bossShieldHp: 0,
+      bossEnragedUntil: 0,
+      dungeonInstanceId: run.instanceId,
+      dungeonStage: stageDef.stage,
+    });
+  });
+}
+
+function startDungeonRunForPlayer(ws: WebSocket, player: PlayerState, dungeonId: string, now: number) {
+  const dungeonDef = getDungeonDef(dungeonId);
+  if (!dungeonDef) {
+    sendTo(ws, { type: 'notice', text: 'ไม่พบข้อมูลดันเจี้ยนที่เลือก', tone: 'warning' });
+    return;
+  }
+  const minReqLv = Math.max(1, dungeonDef.recommendedLevel - 12);
+  if (player.level < minReqLv) {
+    sendTo(ws, {
+      type: 'notice',
+      text: `ต้องมีระดับ Lv.${minReqLv} ขึ้นไปจึงจะเข้าสู่ "${dungeonDef.name}" ได้`,
+      tone: 'warning',
+    });
+    return;
+  }
+
+  const act = getPlayerActivity(player, now);
+  if (!act.dailyDungeonEntriesById) act.dailyDungeonEntriesById = {};
+  const entriesUsed = act.dailyDungeonEntriesById[dungeonDef.id] ?? 0;
+  if (entriesUsed >= dungeonDef.dailyLimit) {
+    sendTo(ws, {
+      type: 'notice',
+      text: `ลงดันเจี้ยน "${dungeonDef.name}" ครบโควตาวันนี้แล้ว (${dungeonDef.dailyLimit}/${dungeonDef.dailyLimit})`,
+      tone: 'warning',
+    });
+    return;
+  }
+
+  const mapDef = MAPS[dungeonDef.mapId];
+  if (!mapDef) {
+    sendTo(ws, { type: 'notice', text: 'ไม่พบแผนที่ของดันเจี้ยนนี้', tone: 'warning' });
+    return;
+  }
+
+  cleanupTowerRunForPlayer(player.id);
+  removePlayerFromDungeonRun(player.id);
+
+  // Gather solo or party participants
+  const party = player.partyId ? parties.get(player.partyId) : undefined;
+  const participants: Array<{ ws: WebSocket; player: PlayerState }> = [{ ws, player }];
+  if (party) {
+    for (const memberId of party.memberIds) {
+      if (memberId === player.id) continue;
+      const ms = findSessionByPlayerId(memberId);
+      if (
+        ms?.player &&
+        ms.player.hp > 0 &&
+        !ms.player.activeDuelId &&
+        ms.player.level >= minReqLv
+      ) {
+        cleanupTowerRunForPlayer(ms.player.id);
+        removePlayerFromDungeonRun(ms.player.id);
+        participants.push({ ws: ms.ws, player: ms.player });
+      }
+    }
+  }
+
+  const instanceId = nextUid('dngrun');
+  activateServerMapCollision(dungeonDef.mapId);
+  const spawnPos = resolveMapPosition(dungeonDef.mapId, mapDef.spawnX, mapDef.spawnY, 18);
+
+  const memberIds: string[] = [];
+  for (let i = 0; i < participants.length; i += 1) {
+    const part = participants[i];
+    const p = part.player;
+    const pAct = getPlayerActivity(p, now);
+    if (!pAct.dailyDungeonEntriesById) pAct.dailyDungeonEntriesById = {};
+    pAct.dailyDungeonEntriesById[dungeonDef.id] = (pAct.dailyDungeonEntriesById[dungeonDef.id] ?? 0) + 1;
+
+    p.mapId = dungeonDef.mapId;
+    p.x = spawnPos.x + (i % 3) * 18;
+    p.y = spawnPos.y + Math.floor(i / 3) * 18;
+    p.isMoving = false;
+    p.ailmentDebuff = null;
+    refreshPlayerVitals(p);
+    p.hp = p.maxHp;
+    p.mp = p.maxMp;
+    dungeonInstanceByPlayerId.set(p.id, instanceId);
+    memberIds.push(p.id);
+  }
+
+  const firstStage = dungeonDef.stages[0];
+  const run: DungeonRunRuntime = {
+    instanceId,
+    dungeonId: dungeonDef.id,
+    dungeonName: dungeonDef.name,
+    mapId: dungeonDef.mapId,
+    leaderPlayerId: player.id,
+    memberPlayerIds: memberIds,
+    stage: firstStage.stage,
+    totalStages: dungeonDef.stages.length,
+    stageTitle: firstStage.title,
+    isBossStage: firstStage.isBossStage,
+    totalMobs: firstStage.monsterIds.length,
+    startedAt: now,
+    expiresAt: now + dungeonDef.timeLimitSec * 1000,
+    status: 'fighting',
+  };
+  dungeonRunsById.set(instanceId, run);
+  spawnDungeonStageMobs(run, dungeonDef, 0, now);
+
+  for (const part of participants) {
+    sendTo(part.ws, {
+      type: 'notice',
+      text: `เข้าสู่ดันเจี้ยน "${dungeonDef.name}" (${firstStage.title})! หลบวงเตือนสกิลบอสให้ดี!`,
+      tone: 'success',
+    });
+  }
+}
+
+function checkDungeonStageClear(instanceId: string, now: number) {
+  const run = dungeonRunsById.get(instanceId);
+  if (!run || run.status !== 'fighting') return;
+  const remaining = (monstersByMap[run.mapId] ?? []).some(
+    (m) => m.dungeonInstanceId === instanceId && m.alive,
+  );
+  if (remaining) return;
+
+  const dungeonDef = getDungeonDef(run.dungeonId);
+  if (!dungeonDef) return;
+
+  if (run.stage < run.totalStages) {
+    run.status = 'stage_cleared';
+    for (const pid of run.memberPlayerIds) {
+      const sess = findSessionByPlayerId(pid);
+      if (sess?.player) {
+        addFloatingText(run.mapId, {
+          x: sess.player.x,
+          y: sess.player.y - 44,
+          text: `ผ่านชั้นที่ ${run.stage}/${run.totalStages}!`,
+          tone: 'gold',
+        });
+        sendTo(sess.ws, {
+          type: 'notice',
+          text: `เคลียร์ ${run.stageTitle} สำเร็จ! กด "ไปด่านถัดไป" เพื่อลุยชั้นต่อไป`,
+          tone: 'success',
+        });
+      }
+    }
+    return;
+  }
+
+  // Final Boss Stage Cleared!
+  run.status = 'dungeon_cleared';
+  for (const pid of run.memberPlayerIds) {
+    const sess = findSessionByPlayerId(pid);
+    const member = sess?.player;
+    if (!member) continue;
+
+    const act = getPlayerActivity(member, now);
+    if (!act.dungeonClearedIds) act.dungeonClearedIds = [];
+    const isFirstClear = !act.dungeonClearedIds.includes(dungeonDef.id);
+    if (isFirstClear) act.dungeonClearedIds.push(dungeonDef.id);
+    act.dailyDungeonClears = (act.dailyDungeonClears ?? 0) + 1;
+    act.totalDungeonClears = (act.totalDungeonClears ?? 0) + 1;
+
+    member.gold += dungeonDef.rewardGold;
+    member.cashGems = (member.cashGems ?? 0) + dungeonDef.rewardCashGems;
+    applyExpAndLevelUp(member, dungeonDef.rewardExp);
+
+    const overflowItems: InventoryItem[] = [];
+    const grantedLabels: string[] = [];
+    for (const ri of dungeonDef.rewardItems) {
+      if (!getItemDef(ri.itemId)) continue;
+      const itemName = getItemDef(ri.itemId)?.name ?? ri.itemId;
+      if (addItemToInventory(member, ri.itemId, ri.qty, 0)) {
+        grantedLabels.push(`${itemName} ×${ri.qty}`);
+      } else {
+        overflowItems.push({ uid: nextUid('dngmail'), itemId: ri.itemId, quantity: ri.qty, plusLevel: 0 });
+      }
+    }
+
+    if (isFirstClear && dungeonDef.firstClearItem && getItemDef(dungeonDef.firstClearItem.itemId)) {
+      const fc = dungeonDef.firstClearItem;
+      const fcName = getItemDef(fc.itemId)?.name ?? fc.itemId;
+      if (addItemToInventory(member, fc.itemId, fc.qty, 0)) {
+        grantedLabels.push(`★ ${fcName} ×${fc.qty} (เคลียร์ครั้งแรก)`);
+      } else {
+        overflowItems.push({ uid: nextUid('dngmail'), itemId: fc.itemId, quantity: fc.qty, plusLevel: 0 });
+      }
+    }
+
+    if (overflowItems.length > 0) {
+      deliverMailToCharacter(member.characterId || member.id, member.name, {
+        fromName: 'กองบัญชาการดันเจี้ยนอสุรา',
+        subject: `สมบัติพิชิตดันเจี้ยน: ${dungeonDef.name}`,
+        body: `ขอแสดงความยินดีกับการพิชิต ${dungeonDef.name}! กระเป๋าเต็มจึงส่งไอเทมรางวัลมาที่ตู้จดหมาย`,
+        attachments: { items: overflowItems },
+        kind: 'dungeon',
+      });
+    }
+
+    persistPlayer(member, false);
+    addFloatingText(run.mapId, {
+      x: member.x,
+      y: member.y - 48,
+      text: `พิชิตดันเจี้ยนสำเร็จ!`,
+      tone: 'gold',
+    });
+    sendTo(sess.ws, {
+      type: 'notice',
+      text: `พิชิต "${dungeonDef.name}" สำเร็จ! +${dungeonDef.rewardGold.toLocaleString()} G · +${dungeonDef.rewardExp.toLocaleString()} EXP · +${dungeonDef.rewardCashGems} โซล${grantedLabels.length ? ` · ${grantedLabels.join(', ')}` : ''}`,
+      tone: 'success',
+    });
+  }
+
+  const leaderName = findSessionByPlayerId(run.leaderPlayerId)?.player?.name ?? 'ผู้กล้า';
+  broadcastChat({
+    id: nextUid('chat'),
+    channel: 'world',
+    sender: 'DUNGEON CLEAR',
+    text: `[ดันเจี้ยน] ${leaderName}${run.memberPlayerIds.length > 1 ? ` และปาร์ตี้ (${run.memberPlayerIds.length} คน)` : ''} พิชิต "${dungeonDef.name}" สำเร็จ!`,
+    timestamp: now,
+  });
+}
+
 function endDuelWithWinner(duel: ServerDuelSession, winner: PlayerState, loser: PlayerState, reason: string, now: number) {
   duelsById.delete(duel.id);
   winner.activeDuelId = null;
@@ -1399,6 +1801,8 @@ function recordDamageAndCheckBossPhase(
             windupKind: 'melee',
             lastHitAt: now,
             koAt: 0,
+            dungeonInstanceId: mob.dungeonInstanceId,
+            dungeonStage: mob.dungeonStage,
           });
         }
       }
@@ -1410,6 +1814,10 @@ function recordDamageAndCheckBossPhase(
       mob.windupX = mob.x;
       mob.windupY = mob.y;
       mob.windupUntil = now + 950;
+      mob.windupDurationMs = 950;
+      mob.windupRadius = 210;
+      mob.windupElement = mDef.element as WeaponElement | undefined;
+      mob.windupSkillName = 'พิโรธอสุรา (คลั่งเต็มพิกัด!)';
       addEffect(mob.mapId, {
         kind: 'firestorm',
         asuraEffectName: 'asura_earth_scream',
@@ -1591,6 +1999,7 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
   mob.targetPlayerId = null;
   mob.aiState = 'idle';
   mob.statusEffects = [];
+  activeBossWindupPattern.delete(mob.uid);
 
   const killerAct = getPlayerActivity(killer, now);
   killer.killsTotal += 1;
@@ -1608,7 +2017,12 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     return;
   }
 
-  if (mDef.isBoss) {
+  if (mob.dungeonInstanceId) {
+    mobDamageMap.delete(mob.uid);
+    checkDungeonStageClear(mob.dungeonInstanceId, now);
+  }
+
+  if (mDef.isBoss && !mob.dungeonInstanceId) {
     killerAct.dailyBossKills += 1;
     killerAct.totalBossKills += 1;
   }
@@ -1826,8 +2240,8 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     );
   }
 
-  // Broadcast MVP Boss Kill & Distribute MVP Mailbox Chests by Contribution
-  if (mDef.isBoss) {
+  // Broadcast MVP Boss Kill & Distribute MVP Mailbox Chests by Contribution (Open-world bosses)
+  if (mDef.isBoss && !mob.dungeonInstanceId) {
     const contribMap = mobDamageMap.get(mob.uid) ?? {};
     mobDamageMap.delete(mob.uid);
     mob.bossPhase = 1;
@@ -2382,6 +2796,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         trade: buildTradeView(player.id),
         gmPlayers: player.isGm ? buildGmPlayersOverview() : undefined,
         towerRun: buildTowerRunView(player),
+        dungeonRun: buildDungeonRunView(player),
         duel: buildDuelView(player),
         siege: buildSiegeView(),
         marketListings: serverDb.getMarketListings(),
@@ -2404,6 +2819,8 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
   if (msg.type === 'respawn') {
     cleanupTowerRunForPlayer(player.id);
+    removePlayerFromDungeonRun(player.id);
+    player.ailmentDebuff = null;
     if (player.activeDuelId) {
       const duel = duelsById.get(player.activeDuelId);
       if (duel) {
@@ -3014,6 +3431,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
       if (def.warpMapId && MAPS[def.warpMapId]) {
         const dest = MAPS[def.warpMapId];
+        removePlayerFromDungeonRun(player.id);
         player.mapId = def.warpMapId;
         activateServerMapCollision(def.warpMapId);
         const pos = resolveMapPosition(def.warpMapId, dest.spawnX, dest.spawnY, 18);
@@ -3029,6 +3447,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
       if (def.category === 'scroll' && def.id === 'scroll_town') {
         const town = MAPS.town;
+        removePlayerFromDungeonRun(player.id);
         player.mapId = 'town';
         activateServerMapCollision('town');
         const pos = resolveMapPosition('town', town.spawnX, town.spawnY, 18);
@@ -5505,6 +5924,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         sendTo(ws, { type: 'notice', text: 'ไม่พบแผนที่ปลายทางของจุดวาร์ปนี้', tone: 'warning' });
         return;
       }
+      removePlayerFromDungeonRun(player.id);
       player.mapId = portal.targetMap;
       activateServerMapCollision(portal.targetMap);
       let pos = resolveMapPosition(portal.targetMap, portal.targetX, portal.targetY, 18);
@@ -5539,6 +5959,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         sendTo(ws, { type: 'notice', text: 'ไม่พบแผนที่ปลายทางที่เลือก', tone: 'warning' });
         return;
       }
+      removePlayerFromDungeonRun(player.id);
       player.mapId = msg.mapId;
       activateServerMapCollision(msg.mapId);
       const pos = resolveMapPosition(msg.mapId, targetMapDef.spawnX, targetMapDef.spawnY, 18);
@@ -6561,6 +6982,50 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       break;
     }
 
+    case 'dungeon_action': {
+      if (msg.action === 'enter') {
+        if (!msg.dungeonId) return;
+        startDungeonRunForPlayer(ws, player, msg.dungeonId, now);
+      } else if (msg.action === 'next_stage') {
+        const instId = dungeonInstanceByPlayerId.get(player.id);
+        const run = instId ? dungeonRunsById.get(instId) : undefined;
+        if (!run || run.status !== 'stage_cleared') {
+          sendTo(ws, { type: 'notice', text: 'ต้องกำจัดมอนสเตอร์ในชั้นปัจจุบันให้หมดก่อนไปด่านถัดไป', tone: 'warning' });
+          return;
+        }
+        const dungeonDef = getDungeonDef(run.dungeonId);
+        if (!dungeonDef || run.stage >= dungeonDef.stages.length) return;
+        const nextStageIdx = run.stage; // 1-based current stage -> index of next stage
+        spawnDungeonStageMobs(run, dungeonDef, nextStageIdx, now);
+        for (const pid of run.memberPlayerIds) {
+          const ms = findSessionByPlayerId(pid);
+          if (ms?.player) {
+            ms.player.hp = ms.player.maxHp;
+            ms.player.mp = ms.player.maxMp;
+            sendTo(ms.ws, {
+              type: 'notice',
+              text: `เข้าสู่ ${run.stageTitle}! ${run.isBossStage ? 'ระวังวงเตือนสกิลบอส!' : ''}`,
+              tone: run.isBossStage ? 'warning' : 'info',
+            });
+          }
+        }
+      } else if (msg.action === 'leave') {
+        removePlayerFromDungeonRun(player.id);
+        player.ailmentDebuff = null;
+        player.mapId = 'town';
+        activateServerMapCollision('town');
+        const pos = resolveMapPosition('town', MAPS.town.spawnX, MAPS.town.spawnY, 18);
+        player.x = pos.x;
+        player.y = pos.y;
+        player.isMoving = false;
+        refreshPlayerVitals(player);
+        player.hp = player.maxHp;
+        player.mp = player.maxMp;
+        sendTo(ws, { type: 'notice', text: 'ออกจากดันเจี้ยนอสุรากลับสู่เมืองแล้ว', tone: 'info' });
+      }
+      break;
+    }
+
     case 'pvp_action': {
       if (msg.action === 'challenge') {
         if (!msg.targetPlayerId || msg.targetPlayerId === player.id) return;
@@ -7517,6 +7982,7 @@ function handleGmCommand(ws: WebSocket, player: PlayerState, rawCommand: string,
       sendTo(ws, { type: 'notice', text: `[GM] ไม่พบแผนที่ ${mapId}`, tone: 'warning' });
       return;
     }
+    removePlayerFromDungeonRun(player.id);
     player.mapId = mapId;
     player.x = mapDef.spawnX;
     player.y = mapDef.spawnY;
@@ -7661,6 +8127,7 @@ function executeResolvedSkill(
 
   if (skill.specialMechanic === 'stealth') {
     for (const mob of monstersByMap[player.mapId]) {
+      if (!isMobVisibleToPlayer(mob, player)) continue;
       if (mob.targetPlayerId === player.id) {
         mob.targetPlayerId = null;
         mob.aiState = 'idle';
@@ -7672,7 +8139,7 @@ function executeResolvedSkill(
     player.invulnUntil = now + (skill.durationMs ?? 3500);
     const freezeRadius = Math.max(180, skill.aoeRadius);
     for (const mob of monstersByMap[player.mapId]) {
-      if (!mob.alive) continue;
+      if (!mob.alive || !isMobVisibleToPlayer(mob, player)) continue;
       if (Math.hypot(mob.x - player.x, mob.y - player.y) <= freezeRadius) {
         applyStatusEffectToMob(mob, skill, player.id, now);
       }
@@ -8182,6 +8649,20 @@ setInterval(() => {
       if (p.houseBuffUntil && now >= p.houseBuffUntil) {
         p.houseBuffUntil = 0;
       }
+      if (p.ailmentDebuff) {
+        if (now >= p.ailmentDebuff.until) {
+          p.ailmentDebuff = null;
+        } else if (p.ailmentDebuff.kind === 'burn' || p.ailmentDebuff.kind === 'poison') {
+          const dot = Math.max(12, Math.round(p.maxHp * 0.025));
+          p.hp = Math.max(1, p.hp - dot);
+          addFloatingText(p.mapId, {
+            x: p.x + (Math.random() - 0.5) * 14,
+            y: p.y - 38,
+            text: `${p.ailmentDebuff.kind === 'burn' ? 'ไฟเผา' : 'พิษ'} -${dot}`,
+            tone: 'player_hurt',
+          });
+        }
+      }
       if (getWeightStatus(p).stopRegen50) {
         continue;
       }
@@ -8249,6 +8730,33 @@ setInterval(() => {
         }
       }
     }
+    for (const [instId, run] of Array.from(dungeonRunsById.entries())) {
+      if ((run.status === 'fighting' || run.status === 'stage_cleared') && now >= run.expiresAt) {
+        const members = [...run.memberPlayerIds];
+        cleanupDungeonInstance(instId);
+        for (const pid of members) {
+          const sess = findSessionByPlayerId(pid);
+          if (sess?.player) {
+            const p = sess.player;
+            p.ailmentDebuff = null;
+            if (p.mapId === run.mapId) {
+              p.mapId = 'town';
+              p.x = MAPS.town.spawnX;
+              p.y = MAPS.town.spawnY;
+              p.isMoving = false;
+            }
+            refreshPlayerVitals(p);
+            p.hp = p.maxHp;
+            p.mp = p.maxMp;
+            sendTo(sess.ws, {
+              type: 'notice',
+              text: `หมดเวลาดันเจี้ยน "${run.dungeonName}" — กลับสู่เมืองเซาท์เทิร์นฟอร์ท`,
+              tone: 'warning',
+            });
+          }
+        }
+      }
+    }
     for (const [duelId, duel] of Array.from(duelsById.entries())) {
       if (now >= duel.expiresAt) {
         duelsById.delete(duelId);
@@ -8294,10 +8802,11 @@ setInterval(() => {
         const mob = mobs[mi];
         const mDef = MONSTERS[mob.monsterId];
         if (!mDef) continue;
-        if (mob.towerOwnerId || temporaryMobUids.has(mob.uid)) {
+        if (mob.towerOwnerId || mob.dungeonInstanceId || temporaryMobUids.has(mob.uid)) {
           if (!mob.alive) {
             temporaryMobUids.delete(mob.uid);
             mobDamageMap.delete(mob.uid);
+            activeBossWindupPattern.delete(mob.uid);
             mobs.splice(mi, 1);
           }
           continue;
@@ -8344,7 +8853,7 @@ setInterval(() => {
       if (!mDef) continue;
 
       if (!mob.alive) {
-        if (mob.towerOwnerId || temporaryMobUids.has(mob.uid)) {
+        if (mob.towerOwnerId || mob.dungeonInstanceId || temporaryMobUids.has(mob.uid)) {
           continue;
         }
         if (now >= mob.respawnAt) {
@@ -8408,15 +8917,15 @@ setInterval(() => {
       }
       const mobSpeedScale = activeStatuses.some((e) => e.kind === 'slow') ? 0.55 : 1;
 
-      // Find nearest alive target (ignoring stealthed players and non-owners in trial_tower)
+      // Find nearest alive target (ignoring stealthed players and enforcing tower/dungeon isolation)
       let targetSession: ClientSession | undefined;
-      let bestDist = mob.towerOwnerId ? 900 : mDef.aggroRange;
+      let bestDist = mob.towerOwnerId || mob.dungeonInstanceId ? 950 : mDef.aggroRange;
       for (const s of mapPlayers) {
         if (!s.player || s.player.hp <= 0) continue;
-        if (mob.towerOwnerId && s.player.id !== mob.towerOwnerId) continue;
+        if (!isMobVisibleToPlayer(mob, s.player)) continue;
         if (s.player.buffUntil > now && s.player.activeBuffProfile === 'stealth') continue;
         const d = Math.hypot(s.player.x - mob.x, s.player.y - mob.y);
-        if (s.player.id === mob.targetPlayerId && d < mDef.aggroRange * 1.45) {
+        if (s.player.id === mob.targetPlayerId && d < bestDist * 1.45) {
           targetSession = s;
           bestDist = d;
           break;
@@ -8451,38 +8960,132 @@ setInterval(() => {
 
       if (mob.aiState === 'windup') {
         if (now >= mob.windupUntil) {
+          const pattern = activeBossWindupPattern.get(mob.uid);
+          activeBossWindupPattern.delete(mob.uid);
+          const dmgMult = pattern?.damageMult ?? 1.45;
+          const patternRadius = mob.windupRadius ?? pattern?.radius ?? (mob.bossPhase === 3 ? 205 : 170);
+          const effName = pattern?.asuraEffectName;
+          const fxColor =
+            mob.windupElement === 'ธาตุน้ำ'
+              ? '#38bdf8'
+              : mob.windupElement === 'ธาตุลม'
+                ? '#34d399'
+                : mob.windupElement === 'ธาตุดิน'
+                  ? '#eab308'
+                  : mob.windupElement === 'ธาตุแสง'
+                    ? '#fde047'
+                    : mob.windupElement === 'ธาตุมืด'
+                      ? '#a855f7'
+                      : '#ef4444';
+
           // Execute telegraphed attack!
           if (mob.windupKind === 'charge') {
-            const cDx = mob.windupX - mob.x;
-            const cDy = mob.windupY - mob.y;
+            const startX = mob.x;
+            const startY = mob.y;
+            const cDx = mob.windupX - startX;
+            const cDy = mob.windupY - startY;
             const cDist = Math.hypot(cDx, cDy) || 1;
-            const dashDist = Math.min(200, cDist + 35);
+            const dashDist = Math.min(patternRadius, cDist + 45);
             const resPos = resolveMapPosition(
               mapId,
-              mob.x + (cDx / cDist) * dashDist,
-              mob.y + (cDy / cDist) * dashDist,
+              startX + (cDx / cDist) * dashDist,
+              startY + (cDy / cDist) * dashDist,
               mDef.radius,
-              mob.x,
-              mob.y,
+              startX,
+              startY,
             );
             mob.x = resPos.x;
             mob.y = resPos.y;
-            addEffect(mapId, { kind: 'dash', asuraEffectName: 'asura_high_impact', x: mob.x, y: mob.y, targetX: resPos.x, targetY: resPos.y, color: '#ef4444' });
+            addEffect(mapId, {
+              kind: 'dash',
+              asuraEffectName: effName ?? 'asura_high_impact',
+              x: startX,
+              y: startY,
+              targetX: resPos.x,
+              targetY: resPos.y,
+              color: fxColor,
+            });
 
+            const segDx = resPos.x - startX;
+            const segDy = resPos.y - startY;
+            const segLenSq = segDx * segDx + segDy * segDy || 1;
             for (const ps of mapPlayers) {
               if (!ps.player || ps.player.hp <= 0) continue;
-              if (Math.hypot(ps.player.x - mob.x, ps.player.y - mob.y) <= mDef.radius + 38) {
-                applyMonsterHit(mob, mDef, ps.player, 1.35, mapId, now);
+              if (!isMobVisibleToPlayer(mob, ps.player)) continue;
+              const tProj = Math.max(
+                0,
+                Math.min(1, ((ps.player.x - startX) * segDx + (ps.player.y - startY) * segDy) / segLenSq),
+              );
+              const closestX = startX + tProj * segDx;
+              const closestY = startY + tProj * segDy;
+              if (Math.hypot(ps.player.x - closestX, ps.player.y - closestY) <= mDef.radius + 36) {
+                applyMonsterHit(mob, mDef, ps.player, pattern ? dmgMult : 1.35, mapId, now, pattern?.ailment, pattern?.ailmentMs);
+              }
+            }
+          } else if (mob.windupKind === 'cross') {
+            addEffect(mapId, {
+              kind: 'boss_slam',
+              asuraEffectName: effName ?? 'asura_gates_of_hell',
+              x: mob.x,
+              y: mob.y,
+              radius: patternRadius,
+              color: fxColor,
+            });
+            for (const ps of mapPlayers) {
+              if (!ps.player || ps.player.hp <= 0) continue;
+              if (!isMobVisibleToPlayer(mob, ps.player)) continue;
+              const adx = Math.abs(ps.player.x - mob.x);
+              const ady = Math.abs(ps.player.y - mob.y);
+              const hitHoriz = ady <= 32 && adx <= patternRadius;
+              const hitVert = adx <= 38 && ady <= patternRadius * 0.68;
+              if (hitHoriz || hitVert) {
+                applyMonsterHit(mob, mDef, ps.player, dmgMult, mapId, now, pattern?.ailment, pattern?.ailmentMs);
+              }
+            }
+          } else if (mob.windupKind === 'nova') {
+            addEffect(mapId, {
+              kind: 'holy_nova',
+              asuraEffectName: effName ?? 'asura_oracle_amageddon',
+              x: mob.x,
+              y: mob.y,
+              radius: patternRadius,
+              color: fxColor,
+            });
+            for (const ps of mapPlayers) {
+              if (!ps.player || ps.player.hp <= 0) continue;
+              if (!isMobVisibleToPlayer(mob, ps.player)) continue;
+              const ex = (ps.player.x - mob.x) / patternRadius;
+              const ey = (ps.player.y - mob.y) / (patternRadius * 0.58);
+              if (ex * ex + ey * ey <= 1.04) {
+                applyMonsterHit(mob, mDef, ps.player, dmgMult, mapId, now, pattern?.ailment, pattern?.ailmentMs);
               }
             }
           } else if (mob.windupKind === 'aoe') {
-            const aoeRadius = mob.bossPhase === 3 ? 205 : 165;
-            addEffect(mapId, { kind: 'boss_slam', asuraEffectName: 'asura_earth_scream', x: mob.windupX, y: mob.windupY, radius: aoeRadius, color: '#ef4444' });
+            const aoeRadius = mob.windupRadius ?? (mob.bossPhase === 3 ? 205 : 175);
+            addEffect(mapId, {
+              kind: 'boss_slam',
+              asuraEffectName: effName ?? 'asura_earth_scream',
+              x: mob.windupX,
+              y: mob.windupY,
+              radius: aoeRadius,
+              color: fxColor,
+            });
             for (const ps of mapPlayers) {
               if (!ps.player || ps.player.hp <= 0) continue;
-              if (mob.towerOwnerId && ps.player.id !== mob.towerOwnerId) continue;
-              if (Math.hypot(ps.player.x - mob.windupX, ps.player.y - mob.windupY) <= aoeRadius) {
-                applyMonsterHit(mob, mDef, ps.player, mob.bossPhase === 3 ? 1.68 : 1.5, mapId, now);
+              if (!isMobVisibleToPlayer(mob, ps.player)) continue;
+              const ex = (ps.player.x - mob.windupX) / aoeRadius;
+              const ey = (ps.player.y - mob.windupY) / (aoeRadius * 0.58);
+              if (ex * ex + ey * ey <= 1.05) {
+                applyMonsterHit(
+                  mob,
+                  mDef,
+                  ps.player,
+                  pattern ? dmgMult : (mob.bossPhase === 3 ? 1.68 : 1.5),
+                  mapId,
+                  now,
+                  pattern?.ailment,
+                  pattern?.ailmentMs,
+                );
               }
             }
           } else if (mob.windupKind === 'orb') {
@@ -8505,6 +9108,10 @@ setInterval(() => {
             }
           }
           mob.aiState = 'recover';
+          mob.windupDurationMs = undefined;
+          mob.windupRadius = undefined;
+          mob.windupElement = undefined;
+          mob.windupSkillName = undefined;
           mob.windupUntil = now + (mob.bossPhase === 3 ? Math.round(mDef.attackCooldownMs * 0.72) : mDef.attackCooldownMs);
         }
         continue;
@@ -8539,6 +9146,7 @@ setInterval(() => {
           mob.windupX = target.x;
           mob.windupY = target.y;
           mob.windupUntil = now + 520;
+          mob.windupDurationMs = 520;
           activeWindups += 1;
         }
       } else if (mDef.behavior === 'charger') {
@@ -8548,6 +9156,8 @@ setInterval(() => {
           mob.windupX = target.x;
           mob.windupY = target.y;
           mob.windupUntil = now + 680;
+          mob.windupDurationMs = 680;
+          mob.windupRadius = 185;
           activeWindups += 1;
         } else if (dist <= 60 && activeWindups < 4) {
           mob.aiState = 'windup';
@@ -8555,6 +9165,7 @@ setInterval(() => {
           mob.windupX = target.x;
           mob.windupY = target.y;
           mob.windupUntil = now + 350;
+          mob.windupDurationMs = 350;
           activeWindups += 1;
         } else {
           const nx = mob.x + (dx / dist) * effMobSpeed * dt;
@@ -8564,12 +9175,38 @@ setInterval(() => {
           mob.y = resPos.y;
         }
       } else if (mDef.behavior === 'boss') {
-        if (dist <= 135) {
-          mob.aiState = 'windup';
-          mob.windupKind = Math.random() < 0.62 ? 'aoe' : 'melee';
-          mob.windupX = mob.windupKind === 'aoe' ? mob.x : target.x;
-          mob.windupY = mob.windupKind === 'aoe' ? mob.y : target.y;
-          mob.windupUntil = now + (mob.windupKind === 'aoe' ? 780 : 420);
+        const patterns = getBossSkillPatterns(mDef.id, mDef.element).filter(
+          (pt) => (pt.minPhase ?? 1) <= (mob.bossPhase ?? 1),
+        );
+        const maxPatternRange = patterns.reduce((mx, pt) => Math.max(mx, pt.radius * 0.92), 145);
+        if (dist <= maxPatternRange) {
+          const useSignature = patterns.length > 0 && (dist > 130 || Math.random() < 0.72);
+          if (useSignature) {
+            const picked = patterns[Math.floor(Math.random() * patterns.length)];
+            activeBossWindupPattern.set(mob.uid, picked);
+            const windupMs =
+              mob.bossPhase === 3 ? Math.max(700, Math.round(picked.windupMs * 0.82)) : picked.windupMs;
+            mob.aiState = 'windup';
+            mob.windupKind = picked.shape;
+            mob.windupX = picked.shape === 'aoe' || picked.shape === 'charge' ? target.x : mob.x;
+            mob.windupY = picked.shape === 'aoe' || picked.shape === 'charge' ? target.y : mob.y;
+            mob.windupUntil = now + windupMs;
+            mob.windupDurationMs = windupMs;
+            mob.windupRadius = picked.radius;
+            mob.windupElement = picked.element;
+            mob.windupSkillName = picked.name;
+          } else {
+            activeBossWindupPattern.delete(mob.uid);
+            mob.aiState = 'windup';
+            mob.windupKind = 'melee';
+            mob.windupX = target.x;
+            mob.windupY = target.y;
+            mob.windupUntil = now + 420;
+            mob.windupDurationMs = 420;
+            mob.windupRadius = undefined;
+            mob.windupElement = undefined;
+            mob.windupSkillName = undefined;
+          }
         } else {
           const nx = mob.x + (dx / dist) * effMobSpeed * dt;
           const ny = mob.y + (dy / dist) * effMobSpeed * dt;
@@ -8616,7 +9253,7 @@ setInterval(() => {
         let targetMob: MonsterEntity | null = null;
         let bestDist = 220;
         for (const mob of mobs) {
-          if (!mob.alive) continue;
+          if (!mob.alive || !isMobVisibleToPlayer(mob, p)) continue;
           const d = Math.hypot(mob.x - p.x, mob.y - p.y);
           if (d <= bestDist && (mob.targetPlayerId === p.id || now - p.lastAttackAt <= 7500)) {
             bestDist = d;
@@ -8663,7 +9300,7 @@ setInterval(() => {
           addEffect(mapId, { kind: 'holy_nova', asuraEffectName: 'cleric_m_god_light', x: targetMob.x, y: targetMob.y, radius: aoeRadius, color: '#f472b6' });
           let hitCount = 0;
           for (const mob of mobs) {
-            if (!mob.alive || hitCount >= 4) continue;
+            if (!mob.alive || !isMobVisibleToPlayer(mob, p) || hitCount >= 4) continue;
             if (Math.hypot(mob.x - targetMob.x, mob.y - targetMob.y) > aoeRadius) continue;
             const mDef2 = MONSTERS[mob.monsterId];
             if (!mDef2) continue;
@@ -8790,6 +9427,7 @@ setInterval(() => {
             storage: getStorageViewForSession(s),
             trade: buildTradeView(s.player!.id),
             towerRun: buildTowerRunView(s.player!),
+            dungeonRun: buildDungeonRunView(s.player!),
             duel: buildDuelView(s.player!),
             siege: siegeView,
             marketListings: marketListingsView,
@@ -8816,6 +9454,8 @@ function applyMonsterHit(
   mult: number,
   mapId: MapId,
   now: number,
+  ailment?: 'burn' | 'freeze' | 'poison' | 'slow',
+  ailmentMs?: number,
 ) {
   if (player.invulnUntil && player.invulnUntil > now) {
     addFloatingText(mapId, { x: player.x, y: player.y - 34, text: 'อมตะ!', tone: 'magic' });
@@ -8838,10 +9478,17 @@ function applyMonsterHit(
     player.c3UnlockedJobs,
   );
   const towerAtkScale = mob.towerOwnerId && mob.towerFloor ? (getTowerFloorDef(mob.towerFloor)?.atkScale ?? 1) : 1;
+  let dungeonAtkScale = 1;
+  if (mob.dungeonInstanceId) {
+    const dRun = dungeonRunsById.get(mob.dungeonInstanceId);
+    const dDef = dRun ? getDungeonDef(dRun.dungeonId) : undefined;
+    const stDef = dDef?.stages.find((st) => st.stage === mob.dungeonStage);
+    dungeonAtkScale = stDef?.atkScale ?? 1;
+  }
   const bossEnrageScale = mob.bossEnragedUntil && mob.bossEnragedUntil > now ? 1.22 : 1;
   const isMagicMob = mDef.behavior === 'kiter';
   const res = calculateDamage({
-    atkPower: Math.round(mDef.atk * towerAtkScale * bossEnrageScale),
+    atkPower: Math.round(mDef.atk * towerAtkScale * dungeonAtkScale * bossEnrageScale),
     targetDef: isMagicMob ? derived.mdef : derived.def,
     attackerHit: 85 + mDef.level * 3,
     targetFlee: derived.flee,
@@ -8891,6 +9538,21 @@ function applyMonsterHit(
     text: blockedHit ? `BLOCK! -${finalDamage}` : `-${finalDamage}`,
     tone: blockedHit ? 'miss' : 'player_hurt',
   });
+  if (ailment && player.hp > 0 && finalDamage > 0) {
+    player.ailmentDebuff = { kind: ailment, until: now + (ailmentMs ?? 3500) };
+    const ailmentText: Record<'burn' | 'freeze' | 'poison' | 'slow', string> = {
+      burn: 'ติดสถานะเผาไหม้!',
+      freeze: 'หนาวสั่นชะงัก!',
+      poison: 'ติดพิษร้าย!',
+      slow: 'ติดหนืดเชื่องช้า!',
+    };
+    addFloatingText(mapId, {
+      x: player.x,
+      y: player.y - 52,
+      text: ailmentText[ailment],
+      tone: 'magic',
+    });
+  }
 }
 
 async function startServer() {
@@ -8915,6 +9577,7 @@ async function startServer() {
         const now = Date.now();
         cancelTradeForPlayer(s.player.id, `${s.player.name} ออกจากเกม`);
         cleanupTowerRunForPlayer(s.player.id);
+        removePlayerFromDungeonRun(s.player.id);
         if (s.player.activeDuelId) {
           const duel = duelsById.get(s.player.activeDuelId);
           if (duel) {

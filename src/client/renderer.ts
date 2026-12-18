@@ -1168,35 +1168,160 @@ export class WorldRenderer {
   private drawMonsterTelegraph(ctx: CanvasRenderingContext2D, mob: MonsterEntity, nowEpoch: number) {
     ctx.save();
     const remaining = Math.max(0, mob.windupUntil - nowEpoch);
-    const total = mob.windupKind === 'aoe' ? 780 : mob.windupKind === 'charge' ? 680 : 520;
+    const defaultTotal =
+      mob.windupKind === 'nova'
+        ? 1250
+        : mob.windupKind === 'cross'
+          ? 1150
+          : mob.windupKind === 'aoe'
+            ? 950
+            : mob.windupKind === 'charge'
+              ? 680
+              : 520;
+    const total = Math.max(120, mob.windupDurationMs ?? defaultTotal);
     const progress = 1 - Math.min(1, remaining / total);
 
-    if (mob.windupKind === 'aoe') {
-      ctx.fillStyle = 'rgba(220, 38, 38, 0.18)';
-      ctx.strokeStyle = 'rgba(248, 113, 113, 0.85)';
+    const paletteByElem: Record<string, { fill: string; sweep: string; stroke: string; text: string }> = {
+      'ธาตุน้ำ': {
+        fill: 'rgba(56, 189, 248, 0.16)',
+        sweep: 'rgba(56, 189, 248, 0.34)',
+        stroke: 'rgba(125, 211, 252, 0.92)',
+        text: '#bae6fd',
+      },
+      'ธาตุลม': {
+        fill: 'rgba(52, 211, 153, 0.16)',
+        sweep: 'rgba(52, 211, 153, 0.32)',
+        stroke: 'rgba(110, 231, 183, 0.92)',
+        text: '#a7f3d0',
+      },
+      'ธาตุดิน': {
+        fill: 'rgba(234, 179, 8, 0.17)',
+        sweep: 'rgba(234, 179, 8, 0.34)',
+        stroke: 'rgba(253, 224, 71, 0.92)',
+        text: '#fef08a',
+      },
+      'ธาตุแสง': {
+        fill: 'rgba(250, 204, 21, 0.18)',
+        sweep: 'rgba(250, 204, 21, 0.36)',
+        stroke: 'rgba(254, 240, 138, 0.95)',
+        text: '#fef9c3',
+      },
+      'ธาตุมืด': {
+        fill: 'rgba(168, 85, 247, 0.18)',
+        sweep: 'rgba(168, 85, 247, 0.36)',
+        stroke: 'rgba(216, 180, 254, 0.92)',
+        text: '#e9d5ff',
+      },
+    };
+    const pal = paletteByElem[mob.windupElement ?? ''] ?? {
+      fill: 'rgba(220, 38, 38, 0.18)',
+      sweep: 'rgba(239, 68, 68, 0.34)',
+      stroke: 'rgba(248, 113, 113, 0.92)',
+      text: '#fecaca',
+    };
+
+    const r = mob.windupRadius ?? (mob.windupKind === 'nova' ? 225 : mob.windupKind === 'cross' ? 215 : 175);
+
+    if (mob.windupKind === 'aoe' || mob.windupKind === 'nova') {
+      const cx = mob.windupKind === 'nova' ? mob.x : mob.windupX;
+      const cy = mob.windupKind === 'nova' ? mob.y : mob.windupY;
+      const ry = r * 0.58;
+
+      ctx.fillStyle = pal.fill;
+      ctx.strokeStyle = pal.stroke;
       ctx.lineWidth = 2.5;
+      ctx.setLineDash([8, 5]);
       ctx.beginPath();
-      ctx.ellipse(mob.windupX, mob.windupY, 190, 115, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, cy, r, ry, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.25)';
+      ctx.setLineDash([]);
+
+      if (mob.windupKind === 'nova') {
+        ctx.strokeStyle = pal.stroke;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, r * 0.55, ry * 0.55, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = pal.sweep;
       ctx.beginPath();
-      ctx.ellipse(mob.windupX, mob.windupY, 190 * progress, 115 * progress, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, cy, Math.max(8, r * progress), Math.max(5, ry * progress), 0, 0, Math.PI * 2);
       ctx.fill();
     } else if (mob.windupKind === 'charge') {
-      ctx.strokeStyle = 'rgba(239, 68, 68, 0.78)';
-      ctx.lineWidth = 14;
-      ctx.lineCap = 'round';
+      const dx = mob.windupX - mob.x;
+      const dy = mob.windupY - mob.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const len = Math.min(r, dist + 45);
+      const ang = Math.atan2(dy, dx);
+      const halfW = 28;
+
+      ctx.save();
+      ctx.translate(mob.x, mob.y);
+      ctx.rotate(ang);
+      ctx.fillStyle = pal.fill;
+      ctx.strokeStyle = pal.stroke;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 5]);
+      ctx.fillRect(0, -halfW, len, halfW * 2);
+      ctx.strokeRect(0, -halfW, len, halfW * 2);
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = pal.sweep;
+      ctx.fillRect(0, -halfW, len * progress, halfW * 2);
+
+      // Crisp directional arrow head
+      ctx.fillStyle = pal.stroke;
       ctx.beginPath();
-      ctx.moveTo(mob.x, mob.y);
-      ctx.lineTo(mob.windupX, mob.windupY);
-      ctx.stroke();
+      ctx.moveTo(len + 14, 0);
+      ctx.lineTo(len - 6, -15);
+      ctx.lineTo(len - 6, 15);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    } else if (mob.windupKind === 'cross') {
+      const vLen = r * 0.68;
+      const hHalf = 28;
+      const vHalf = 34;
+
+      ctx.fillStyle = pal.fill;
+      ctx.strokeStyle = pal.stroke;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 5]);
+      // Horizontal band
+      ctx.fillRect(mob.x - r, mob.y - hHalf, r * 2, hHalf * 2);
+      ctx.strokeRect(mob.x - r, mob.y - hHalf, r * 2, hHalf * 2);
+      // Vertical band
+      ctx.fillRect(mob.x - vHalf, mob.y - vLen, vHalf * 2, vLen * 2);
+      ctx.strokeRect(mob.x - vHalf, mob.y - vLen, vHalf * 2, vLen * 2);
+      ctx.setLineDash([]);
+
+      // Progress fill sweep from center outward
+      const pr = r * progress;
+      const pv = vLen * progress;
+      ctx.fillStyle = pal.sweep;
+      ctx.fillRect(mob.x - pr, mob.y - hHalf, pr * 2, hHalf * 2);
+      ctx.fillRect(mob.x - vHalf, mob.y - pv, vHalf * 2, pv * 2);
     } else if (mob.windupKind === 'orb') {
-      ctx.strokeStyle = 'rgba(192, 132, 252, 0.75)';
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.78)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.ellipse(mob.x, mob.y, 28 + progress * 14, 14 + progress * 7, 0, 0, Math.PI * 2);
       ctx.stroke();
+    }
+
+    if (mob.windupSkillName) {
+      const labelX = mob.windupKind === 'aoe' ? mob.windupX : mob.x;
+      const labelY = (mob.windupKind === 'aoe' ? mob.windupY : mob.y) - 34;
+      const secText = (remaining / 1000).toFixed(1);
+      const labelText = `⚠ ${mob.windupSkillName} (${secText}s)`;
+      ctx.font = '700 12px "Noto Sans Thai", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(10, 12, 18, 0.92)';
+      ctx.fillText(labelText, labelX + 1, labelY + 1);
+      ctx.fillStyle = pal.text;
+      ctx.fillText(labelText, labelX, labelY);
     }
     ctx.restore();
   }
@@ -1303,10 +1428,20 @@ export class WorldRenderer {
       ctx.fillStyle = mDef.rank === 'บอส' ? '#fbbf24' : mDef.isBoss ? '#f97316' : '#ef4444';
       ctx.fillRect(-barW / 2, barY, barW * hpRatio, 5);
 
+      if (mob.bossShieldHp && mob.bossShieldHp > 0) {
+        const shieldRatio = Math.max(0.05, Math.min(1, mob.bossShieldHp / Math.max(1, mob.maxHp * 0.16)));
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(-barW / 2, barY + 6, barW * shieldRatio, 3);
+      }
+
       ctx.font = mDef.isBoss ? '700 13px "Noto Sans Thai", sans-serif' : '600 11px "Noto Sans Thai", sans-serif';
       ctx.textAlign = 'center';
       const elemTag = mDef.element && mDef.element !== 'ปกติ' ? ` [${mDef.element}]` : '';
-      const label = `Lv.${mDef.level} ${mDef.name}${elemTag}`;
+      const phaseTag =
+        mDef.isBoss && (mob.bossPhase ?? 1) >= 2
+          ? ` (ระยะ ${mob.bossPhase}${mob.bossEnragedUntil && mob.bossEnragedUntil > nowEpoch ? ' คลั่ง!' : ''})`
+          : '';
+      const label = `Lv.${mDef.level} ${mDef.name}${elemTag}${phaseTag}`;
       ctx.fillStyle = 'rgba(10,12,18,0.92)';
       ctx.fillText(label, 1, barY - 5);
       ctx.fillStyle = mDef.rank === 'บอส' ? '#fde047' : mDef.isBoss ? '#fdba74' : '#f1f5f9';
