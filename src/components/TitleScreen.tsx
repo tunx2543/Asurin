@@ -31,6 +31,7 @@ import type {
 } from '../shared/types';
 import { AsuraItemIcon, AsuraSkillIcon } from './AsuraItemIcon';
 import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleScreenProps {
   serverCharacters: SavedCharacterSummary[];
@@ -465,6 +466,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </button>
             </div>
           )}
+
+          <PWAInstallButton variant="header" />
 
           {onToggleFullscreen && (
             <button

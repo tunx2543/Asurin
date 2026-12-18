@@ -30,6 +30,7 @@ import type {
   TradeSessionView,
 } from '../shared/types';
 import { AsuraItemIcon } from './AsuraItemIcon';
+import { PWAInstallButton } from './PWAInstallButton';
 import { SoulShopModal } from './SoulShopModal';
 
 export type SocialModalId =
@@ -766,6 +767,8 @@ export const SocialAndShopModals: React.FC<SocialAndShopModalsProps> = ({
           {/* SETTINGS & GM CONSOLE */}
           {modal === 'settings' && (
             <div className="space-y-4">
+              <PWAInstallButton variant="settings" />
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-3 rounded-md bg-[#0e111a] border border-stone-800 space-y-2">
                   <div className="flex items-center justify-between text-xs">

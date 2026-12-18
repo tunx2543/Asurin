@@ -8,6 +8,7 @@ import { GameHUD, type HudModalId } from './components/GameHUD';
 import { GameModals } from './components/GameModals';
 import { MapTitleBanner } from './components/MapTitleBanner';
 import { MobileControls } from './components/MobileControls';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { TitleScreen } from './components/TitleScreen';
 import { CLASSES, MAPS, MONSTERS, NPCS } from './shared/gameData';
 import { isPointWalkableOnGrid, snapToWalkableGrid } from './shared/mapCollision';
@@ -1686,21 +1687,24 @@ export default function App() {
 
   if (gameState === 'title') {
     return (
-      <TitleScreen
-        serverCharacters={serverCharacters}
-        loadingServerChars={loadingServerChars}
-        savedPlayer={savedPlayer}
-        isFullscreen={isFullscreen}
-        onToggleFullscreen={() => void toggleFullscreen()}
-        onStartNew={startNewGame}
-        onContinueServerChar={continueServerCharacter}
-        onDeleteServerChar={(id) => void deleteServerCharacter(id)}
-        onContinueSaved={continueSavedGame}
-        onClearSaved={() => {
-          localStorage.removeItem(SAVE_STORAGE_KEY);
-          setSavedPlayer(null);
-        }}
-      />
+      <>
+        <TitleScreen
+          serverCharacters={serverCharacters}
+          loadingServerChars={loadingServerChars}
+          savedPlayer={savedPlayer}
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={() => void toggleFullscreen()}
+          onStartNew={startNewGame}
+          onContinueServerChar={continueServerCharacter}
+          onDeleteServerChar={(id) => void deleteServerCharacter(id)}
+          onContinueSaved={continueSavedGame}
+          onClearSaved={() => {
+            localStorage.removeItem(SAVE_STORAGE_KEY);
+            setSavedPlayer(null);
+          }}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
@@ -2174,6 +2178,7 @@ export default function App() {
           />
         </>
       )}
+      <OfflineIndicator />
     </div>
   );
 }
