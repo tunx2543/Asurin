@@ -97,16 +97,17 @@ export interface DebiumColorStoneDef {
   altWikiId?: number;
   name: string;
   hex: string;
+  statSummary: string;
 }
 
 export const DEBIUM_COLOR_STONES: DebiumColorStoneDef[] = [
-  { colorId: 'red', itemId: 'stone_upgrade', altWikiId: 10214, name: 'ดีเบียมสีแดง แห่งการทำลาย', hex: '#ef4444' },
-  { colorId: 'purple', itemId: 'wiki_10215', altWikiId: 10215, name: 'ดีเบียมสีม่วง แห่งกาลเวลา', hex: '#a855f7' },
-  { colorId: 'blue', itemId: 'wiki_10216', altWikiId: 10216, name: 'ดีเบียมสีฟ้า แห่งความว่างเปล่า', hex: '#38bdf8' },
-  { colorId: 'green', itemId: 'wiki_10217', altWikiId: 10217, name: 'ดีเบียมสีเขียว แห่งความสมบูรณ์', hex: '#22c55e' },
-  { colorId: 'yellow', itemId: 'wiki_10218', altWikiId: 10218, name: 'ดีเบียมสีเหลือง แห่งความลวง', hex: '#eab308' },
-  { colorId: 'orange', itemId: 'wiki_10219', altWikiId: 10219, name: 'ดีเบียมสีส้ม แห่งมหาโชค', hex: '#f97316' },
-  { colorId: 'rainbow', itemId: 'wiki_10939', altWikiId: 10939, name: 'ดีเบียมสีรุ้ง แห่งแฟชั่น', hex: '#ec4899' },
+  { colorId: 'red', itemId: 'stone_upgrade', altWikiId: 10214, name: 'ดีเบียมสีแดง แห่งการทำลาย', hex: '#ef4444', statSummary: 'ATK +1.5% · MATK +1.2% ต่อขั้น' },
+  { colorId: 'purple', itemId: 'wiki_10215', altWikiId: 10215, name: 'ดีเบียมสีม่วง แห่งกาลเวลา', hex: '#a855f7', statSummary: 'ลดร่าย +1.2% · ฟื้น MP +2 · MATK +0.8%' },
+  { colorId: 'blue', itemId: 'wiki_10216', altWikiId: 10216, name: 'ดีเบียมสีฟ้า แห่งความว่างเปล่า', hex: '#38bdf8', statSummary: 'FLEE +3 · DEF +2 · MDEF +2 ต่อขั้น' },
+  { colorId: 'green', itemId: 'wiki_10217', altWikiId: 10217, name: 'ดีเบียมสีเขียว แห่งความสมบูรณ์', hex: '#22c55e', statSummary: 'MaxHP +1.5% · ฟื้น HP +3 ต่อขั้น' },
+  { colorId: 'yellow', itemId: 'wiki_10218', altWikiId: 10218, name: 'ดีเบียมสีเหลือง แห่งความลวง', hex: '#eab308', statSummary: 'HIT +3 · ดรอป +1.5% · หลบเวท +1%' },
+  { colorId: 'orange', itemId: 'wiki_10219', altWikiId: 10219, name: 'ดีเบียมสีส้ม แห่งมหาโชค', hex: '#f97316', statSummary: 'Block +1.1% · ต้านคริ +1.5% ต่อขั้น' },
+  { colorId: 'rainbow', itemId: 'wiki_10939', altWikiId: 10939, name: 'ดีเบียมสีรุ้ง แห่งแฟชั่น', hex: '#ec4899', statSummary: 'EXP +1.5% ต่อขั้น · All Stat +1/3 ขั้น' },
 ];
 
 export interface ModifyChanceScrollDef {

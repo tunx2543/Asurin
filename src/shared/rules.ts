@@ -180,6 +180,31 @@ export function getEffectiveAttackElement(player: Pick<PlayerState, 'activeEleme
       return ammoDef.element;
     }
   }
+  const wpInv = player.equipped.weapon;
+  if (wpInv) {
+    const wpDef = getItemDef(wpInv.itemId);
+    if (wpDef?.element && wpDef.element !== 'ปกติ') {
+      return wpDef.element;
+    }
+  }
+  return 'ปกติ';
+}
+
+export function getEffectiveDefenseElement(equipped: EquippedGear): WeaponElement {
+  const armorInv = equipped.armor;
+  if (armorInv) {
+    const armorDef = getItemDef(armorInv.itemId);
+    if (armorDef?.element && armorDef.element !== 'ปกติ') {
+      return armorDef.element;
+    }
+  }
+  const shieldInv = equipped.shield;
+  if (shieldInv) {
+    const shieldDef = getItemDef(shieldInv.itemId);
+    if (shieldDef?.element && shieldDef.element !== 'ปกติ') {
+      return shieldDef.element;
+    }
+  }
   return 'ปกติ';
 }
 
@@ -378,6 +403,8 @@ export function getElementAccentColor(element?: WeaponElement | string | null, f
       return '#fde047';
     case 'ธาตุมืด':
       return '#a855f7';
+    case 'ไร้ธาตุ':
+      return '#94a3b8';
     default:
       return fallback;
   }
@@ -424,45 +451,96 @@ export const ELEMENT_OPTIONS: WeaponElement[] = [
   'ธาตุลม',
   'ธาตุแสง',
   'ธาตุมืด',
+  'ไร้ธาตุ',
 ];
+
+const NORMALIZED_ELEMENT_ALIASES: Record<string, WeaponElement> = {
+  ปกติ: 'ปกติ',
+  ธาตุทั่วไป: 'ปกติ',
+  ไม่ระบุธาตุ: 'ปกติ',
+  ไฟ: 'ธาตุไฟ',
+  ธาตุไฟ: 'ธาตุไฟ',
+  น้ำ: 'ธาตุน้ำ',
+  ธาตุน้ำ: 'ธาตุน้ำ',
+  ดิน: 'ธาตุดิน',
+  ธาตุดิน: 'ธาตุดิน',
+  ลม: 'ธาตุลม',
+  ธาตุลม: 'ธาตุลม',
+  แสง: 'ธาตุแสง',
+  สว่าง: 'ธาตุแสง',
+  ธาตุแสง: 'ธาตุแสง',
+  ธาตุสว่าง: 'ธาตุแสง',
+  มืด: 'ธาตุมืด',
+  ธาตุมืด: 'ธาตุมืด',
+  ไร้ธาตุ: 'ไร้ธาตุ',
+};
+
+export function normalizeElementName(elem?: string): WeaponElement {
+  const raw = (elem || 'ปกติ').trim();
+  return NORMALIZED_ELEMENT_ALIASES[raw] ?? 'ปกติ';
+}
 
 export function getElementMultiplier(
   atkElem?: string,
   defElem?: string,
-): { multiplier: number; relation: 'weak' | 'resist' | 'neutral' } {
-  const atk = (atkElem || 'ปกติ').trim();
-  const def = (defElem || 'ปกติ').trim();
-  if (
-    atk === 'ปกติ' ||
-    def === 'ปกติ' ||
-    atk === 'ไม่ระบุธาตุ' ||
-    def === 'ไม่ระบุธาตุ' ||
-    atk === 'ไร้ธาตุ' ||
-    def === 'ไร้ธาตุ'
-  ) {
+): { multiplier: number; relation: 'weak' | 'resist' | 'neutral' | 'heal' } {
+  const atk = normalizeElementName(atkElem);
+  const def = normalizeElementName(defElem);
+
+  // 1. Neutral / Normal attack cases (Asura 8-element table)
+  if (atk === 'ปกติ') {
+    if (def === 'ธาตุมืด') return { multiplier: 1.5, relation: 'weak' };
+    if (def === 'ไร้ธาตุ') return { multiplier: 1.25, relation: 'weak' };
     return { multiplier: 1, relation: 'neutral' };
   }
+
+  // 2. Defending as Neutral/Normal takes 100% from elemental attacks, except Void (ไร้ธาตุ) hits slightly harder
+  if (def === 'ปกติ') {
+    if (atk === 'ไร้ธาตุ') return { multiplier: 1.25, relation: 'weak' };
+    return { multiplier: 1, relation: 'neutral' };
+  }
+
+  // 3. Same-element interactions (Authentic Asura Online forum rule:
+  //    attacking Fire/Water/Earth/Wind with the same element heals the target by 50%!)
+  if (atk === def) {
+    if (atk === 'ธาตุไฟ' || atk === 'ธาตุน้ำ' || atk === 'ธาตุดิน' || atk === 'ธาตุลม') {
+      return { multiplier: -0.5, relation: 'heal' };
+    }
+    // Light vs Light, Dark vs Dark, Void vs Void -> heavily resisted (25%)
+    return { multiplier: 0.25, relation: 'resist' };
+  }
+
+  // 4. Elemental weakness (1.75x - 2.0x blue damage numbers)
   if (
     (atk === 'ธาตุไฟ' && def === 'ธาตุดิน') ||
     (atk === 'ธาตุดิน' && def === 'ธาตุลม') ||
     (atk === 'ธาตุลม' && def === 'ธาตุน้ำ') ||
-    (atk === 'ธาตุน้ำ' && def === 'ธาตุไฟ') ||
-    (atk === 'ธาตุแสง' && def === 'ธาตุมืด') ||
-    (atk === 'ธาตุมืด' && def === 'ธาตุแสง')
+    (atk === 'ธาตุน้ำ' && def === 'ธาตุไฟ')
   ) {
-    return { multiplier: 1.35, relation: 'weak' };
+    return { multiplier: 1.85, relation: 'weak' };
   }
+  if ((atk === 'ธาตุแสง' && def === 'ธาตุมืด') || (atk === 'ธาตุมืด' && def === 'ธาตุแสง')) {
+    return { multiplier: 1.75, relation: 'weak' };
+  }
+
+  // 5. Elemental resistance (reverse cycle -> 0.5x brown damage numbers)
   if (
     (def === 'ธาตุไฟ' && atk === 'ธาตุดิน') ||
     (def === 'ธาตุดิน' && atk === 'ธาตุลม') ||
     (def === 'ธาตุลม' && atk === 'ธาตุน้ำ') ||
     (def === 'ธาตุน้ำ' && atk === 'ธาตุไฟ')
   ) {
-    return { multiplier: 0.78, relation: 'resist' };
+    return { multiplier: 0.5, relation: 'resist' };
   }
-  if (atk === def) {
+
+  // 6. Dark armor resists normal/natural elements (75%), Void resists elemental slightly
+  if (def === 'ธาตุมืด' && (atk === 'ธาตุไฟ' || atk === 'ธาตุน้ำ' || atk === 'ธาตุดิน' || atk === 'ธาตุลม')) {
+    return { multiplier: 0.75, relation: 'resist' };
+  }
+  if (def === 'ไร้ธาตุ' && atk !== 'ไร้ธาตุ') {
     return { multiplier: 0.85, relation: 'resist' };
   }
+
   return { multiplier: 1, relation: 'neutral' };
 }
 
@@ -471,12 +549,13 @@ export function inferSkillElement(
   fallbackElement: WeaponElement = 'ปกติ',
 ): WeaponElement {
   const lower = skillName.toLowerCase();
+  if (/ไร้ธาตุ|สูญญากาศ|มิติ|void/.test(lower)) return 'ไร้ธาตุ';
   if (/ไฟ|เพลิง|อัคคี|fire|flame|inferno|meteor/.test(lower)) return 'ธาตุไฟ';
   if (/น้ำ|เหมันต์|วารี|แข็ง|frost|ice|aqua/.test(lower)) return 'ธาตุน้ำ';
   if (/ดิน|หิน|พสุธา|earth|quake/.test(lower)) return 'ธาตุดิน';
   if (/ลม|วายุ|พายุ|สายฟ้า|อสนี|wind|gale|thunder|tempest/.test(lower)) return 'ธาตุลม';
   if (/แสง|ศักดิ์สิทธิ์|สวรรค์|เทพ|สุริย|holy|nova|light|sun/.test(lower)) return 'ธาตุแสง';
-  if (/มืด|ทมิฬ|เงา|วิญญาณ|คำสาป|ปิศาจ|shadow|dark|curse|void|soul/.test(lower)) return 'ธาตุมืด';
+  if (/มืด|ทมิฬ|เงา|วิญญาณ|คำสาป|ปิศาจ|shadow|dark|curse|soul/.test(lower)) return 'ธาตุมืด';
   return fallbackElement;
 }
 
@@ -703,9 +782,10 @@ export function getEffectiveCastTimeMs(
   castSpeedPct = 0,
 ): number {
   if (!baseCastMs || baseCastMs <= 0) return 0;
-  const dexReduction = Math.min(0.45, Math.max(0, dex - 5) * 0.005);
-  const passiveReduction = Math.min(0.5, Math.max(0, castSpeedPct) / 100);
-  const scaled = Math.round(baseCastMs * (1 - dexReduction) * (1 - passiveReduction));
+  // Authentic Asura Online cap: total cast-time reduction caps strictly at 50%
+  const dexPct = Math.min(35, Math.max(0, dex - 5) * 0.45);
+  const totalReductionPct = Math.min(50, Math.max(0, dexPct + castSpeedPct));
+  const scaled = Math.round(baseCastMs * (1 - totalReductionPct / 100));
   return Math.max(250, scaled);
 }
 
@@ -878,6 +958,25 @@ export function canEquipItemForJob(
   return arch === 'melee' || arch === 'hybrid';
 }
 
+export interface DebiumEquipBonuses {
+  atkPct: number;
+  matkPct: number;
+  maxHpPct: number;
+  castSpeedPct: number;
+  defFlat: number;
+  mdefFlat: number;
+  hitFlat: number;
+  fleeFlat: number;
+  hpRegenFlat: number;
+  mpRegenFlat: number;
+  blockPct: number;
+  critResistPct: number;
+  magicDodgePct: number;
+  dropRatePct: number;
+  expRatePct: number;
+  allStatBonus: number;
+}
+
 export function getEquipmentStatTotals(equipped: EquippedGear): {
   atk: number;
   matk: number;
@@ -886,6 +985,7 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
   blockChancePct: number;
   bonusStats: BaseStats;
   extraDerived: Record<GearBonusOption['stat'], number>;
+  debiumBonuses: DebiumEquipBonuses;
 } {
   const bonusStats: BaseStats = { str: 0, agi: 0, vit: 0, int: 0, dex: 0, luk: 0 };
   const extraDerived: Record<GearBonusOption['stat'], number> = {
@@ -902,6 +1002,24 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
     mpRegen: 0,
     expRate: 0,
     dropRate: 0,
+  };
+  const debiumBonuses: DebiumEquipBonuses = {
+    atkPct: 0,
+    matkPct: 0,
+    maxHpPct: 0,
+    castSpeedPct: 0,
+    defFlat: 0,
+    mdefFlat: 0,
+    hitFlat: 0,
+    fleeFlat: 0,
+    hpRegenFlat: 0,
+    mpRegenFlat: 0,
+    blockPct: 0,
+    critResistPct: 0,
+    magicDodgePct: 0,
+    dropRatePct: 0,
+    expRatePct: 0,
+    allStatBonus: 0,
   };
   let atk = 0;
   let matk = 0;
@@ -929,6 +1047,50 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
     } else {
       const baseDef = (itemDef.defBonus ?? 0) * rebirthMult;
       def += Math.round(baseDef) + plus * 3 + enhanceSteps * 2;
+    }
+
+    // Authentic Asura Online 7-Color Debium effects scaled by +plusLevel
+    if (plus > 0 && invItem.debiumColor) {
+      switch (invItem.debiumColor) {
+        case 'red':
+          // ดีเบียมสีแดง แห่งการทำลาย / ศาสตราเวท
+          debiumBonuses.atkPct += plus * 1.5;
+          debiumBonuses.matkPct += plus * 1.2;
+          break;
+        case 'purple':
+          // ดีเบียมสีม่วง แห่งกาลเวลา / มหาเวท
+          debiumBonuses.castSpeedPct += plus * 1.2;
+          debiumBonuses.mpRegenFlat += plus * 2;
+          debiumBonuses.matkPct += plus * 0.8;
+          break;
+        case 'blue':
+          // ดีเบียมสีฟ้า แห่งความว่างเปล่า / ผู้พิทักษ์
+          debiumBonuses.fleeFlat += plus * 3;
+          debiumBonuses.defFlat += plus * 2;
+          debiumBonuses.mdefFlat += plus * 2;
+          break;
+        case 'green':
+          // ดีเบียมสีเขียว แห่งความสมบูรณ์ / พลังชีวิต
+          debiumBonuses.maxHpPct += plus * 1.5;
+          debiumBonuses.hpRegenFlat += plus * 3;
+          break;
+        case 'yellow':
+          // ดีเบียมสีเหลือง แห่งความลวง / มหาทรัพย์
+          debiumBonuses.hitFlat += plus * 3;
+          debiumBonuses.dropRatePct += plus * 1.5;
+          debiumBonuses.magicDodgePct += plus * 1.0;
+          break;
+        case 'orange':
+          // ดีเบียมสีส้ม แห่งมหาโชค / การป้องกัน
+          debiumBonuses.blockPct += plus * 1.1;
+          debiumBonuses.critResistPct += plus * 1.5;
+          break;
+        case 'rainbow':
+          // ดีเบียมสีรุ้ง แห่งแฟชั่น
+          debiumBonuses.expRatePct += plus * 1.5;
+          debiumBonuses.allStatBonus += Math.floor(plus / 3);
+          break;
+      }
     }
 
     if (itemDef.moveSpeedBonus) {
@@ -960,7 +1122,17 @@ export function getEquipmentStatTotals(equipped: EquippedGear): {
     }
   }
 
-  return { atk, matk, def, moveSpeedBonus, blockChancePct, bonusStats, extraDerived };
+  if (debiumBonuses.allStatBonus > 0) {
+    bonusStats.str += debiumBonuses.allStatBonus;
+    bonusStats.agi += debiumBonuses.allStatBonus;
+    bonusStats.vit += debiumBonuses.allStatBonus;
+    bonusStats.int += debiumBonuses.allStatBonus;
+    bonusStats.dex += debiumBonuses.allStatBonus;
+    bonusStats.luk = (bonusStats.luk ?? 0) + debiumBonuses.allStatBonus;
+  }
+  blockChancePct = Math.min(48, Math.round(blockChancePct + debiumBonuses.blockPct));
+
+  return { atk, matk, def, moveSpeedBonus, blockChancePct, bonusStats, extraDerived, debiumBonuses };
 }
 
 export function getPetUnlockedSlotCount(level: number): number {
@@ -1158,7 +1330,8 @@ export function calculateDerivedStats(
   const maxHp = Math.round(
     (110 + level * 26 + vit * 14 + tierBonusHp + spirit.hpMax + eq.extraDerived.maxHp + petBonus.maxHp + passive.maxHpFlat) *
       mountMult *
-      c3VitalMult,
+      c3VitalMult *
+      (1 + eq.debiumBonuses.maxHpPct / 100),
   );
   const maxMp = Math.round(
     (50 + level * 10 + int * 9 + tierBonusMp + spirit.mpMax + eq.extraDerived.maxMp + passive.maxMpFlat) *
@@ -1167,14 +1340,29 @@ export function calculateDerivedStats(
 
   const rawAtk =
     (10 + level * 2.5 + str * 2.4 + dex * 0.7 + eq.atk + tierBonusOffense + spirit.atk + eq.extraDerived.atk + petBonus.atk) *
-    (1 + passive.atkPct / 100);
+    (1 + (passive.atkPct + eq.debiumBonuses.atkPct) / 100);
   const rawMatk =
     (10 + level * 2.5 + int * 2.8 + dex * 0.5 + eq.matk + tierBonusOffense + spirit.matk + eq.extraDerived.matk + petBonus.matk) *
-    (1 + passive.matkPct / 100);
+    (1 + (passive.matkPct + eq.debiumBonuses.matkPct) / 100);
   const rawDef =
-    4 + level * 1.2 + vit * 1.3 + eq.def + Math.round(spirit.def * 0.25) + eq.extraDerived.def + petBonus.def + passive.defFlat;
+    4 +
+    level * 1.2 +
+    vit * 1.3 +
+    eq.def +
+    eq.debiumBonuses.defFlat +
+    Math.round(spirit.def * 0.25) +
+    eq.extraDerived.def +
+    petBonus.def +
+    passive.defFlat;
   const rawMdef =
-    4 + level * 1.1 + int * 0.8 + vit * 0.6 + Math.round(spirit.mdef * 0.25) + eq.extraDerived.mdef + passive.mdefFlat;
+    4 +
+    level * 1.1 +
+    int * 0.8 +
+    vit * 0.6 +
+    eq.debiumBonuses.mdefFlat +
+    Math.round(spirit.mdef * 0.25) +
+    eq.extraDerived.mdef +
+    passive.mdefFlat;
 
   const activeProfile: BuffProfileId | null =
     typeof buffActive === 'string' ? buffActive : buffActive ? 'rally' : null;
@@ -1267,38 +1455,63 @@ export function calculateDerivedStats(
   const mdef = Math.round(rawMdef * mdefBuff * mountMult * c3DefMult);
 
   const hit = Math.round(
-    78 + level * 2 + dex * 2.2 + agi * 0.5 + spirit.hit + eq.extraDerived.hit + petBonus.hit + passive.hitFlat + hitBonus,
+    78 +
+      level * 2 +
+      dex * 2.2 +
+      agi * 0.5 +
+      spirit.hit +
+      eq.extraDerived.hit +
+      eq.debiumBonuses.hitFlat +
+      petBonus.hit +
+      passive.hitFlat +
+      hitBonus,
   );
   const flee = Math.round(
-    8 + level * 1.2 + agi * 1.8 + spirit.flee + eq.extraDerived.flee + petBonus.flee + passive.fleeFlat + fleeBonus,
+    8 +
+      level * 1.2 +
+      agi * 1.8 +
+      spirit.flee +
+      eq.extraDerived.flee +
+      eq.debiumBonuses.fleeFlat +
+      petBonus.flee +
+      passive.fleeFlat +
+      fleeBonus,
   );
+  // Authentic Asura forum: STR adds slight physical crit/dmg, LUK adds crit rate & crit dmg + crit resist
   const critChance = Math.min(
     0.75,
     0.05 +
-      dex * 0.006 +
-      agi * 0.004 +
-      Math.max(0, luk - 5) * 0.004 +
+      dex * 0.005 +
+      agi * 0.003 +
+      Math.max(0, str - 5) * 0.001 +
+      Math.max(0, luk - 5) * 0.0045 +
       critBonus +
       (isC3Awakened ? 0.04 : 0) +
       (spirit.critPct + eq.extraDerived.critPct + petBonus.critPct + passive.critPct) / 100,
   );
   const critMultiplier =
     1.65 +
+    Math.max(0, str - 5) * 0.002 +
     Math.max(0, luk - 5) * 0.005 +
     (spirit.critDmgPct + petBonus.critDmgPct + passive.critDmgPct) / 100;
   const weaponKind = getWeaponVisualKind(equipped.weapon?.itemId, classId);
   const [baseAtkDelayMs, minAtkDelayMs] =
     weaponKind === 'dagger' || weaponKind === 'knuckle'
-      ? [640, 310]
+      ? [640, 300]
       : weaponKind === 'bow' || weaponKind === 'gun' || weaponKind === 'whip'
-        ? [690, 340]
+        ? [690, 330]
         : weaponKind === 'greatsword' || weaponKind === 'axe' || weaponKind === 'spear'
-          ? [800, 400]
-          : [730, 360];
+          ? [800, 380]
+          : [730, 350];
   const passiveAspdMult = Math.max(0.65, 1 - passive.aspdPct / 100);
   const attackCooldownMs = Math.max(
     minAtkDelayMs,
     Math.round((baseAtkDelayMs - agi * 6.5 - dex * 3.0) * aspdScale * passiveAspdMult),
+  );
+  // Authentic Asura Online ASPD rating capped strictly at 216
+  const aspdScore = Math.min(
+    216,
+    Math.max(100, Math.round(128 + (800 - attackCooldownMs) * 0.176)),
   );
   const mountBonus = fashion?.mountId ? 44 + (mountTier?.speedBonus ?? 0) : 0;
   const moveSpeed = Math.min(
@@ -1306,6 +1519,23 @@ export function calculateDerivedStats(
     Math.round((192 + agi * 1.9 + mountBonus + eq.moveSpeedBonus) * speedScale * (1 + passive.moveSpeedPct / 100)),
   );
   const maxWeight = calculateMaxWeight(baseStats, level, activePet, 0);
+
+  // Authentic Asura cast-speed cap at 50% (including magic crit-damage cast reduction)
+  const magicCritCastBonus = Math.floor(Math.max(0, (critMultiplier - 1.65) * 100) / 10);
+  const castSpeedPct = Math.min(
+    50,
+    Number((passive.castSpeedPct + extraCastSpeedPct + eq.debiumBonuses.castSpeedPct + magicCritCastBonus).toFixed(1)),
+  );
+  const critResistPct = Math.min(
+    60,
+    Number((Math.max(0, luk - 5) * 0.25 + eq.debiumBonuses.critResistPct).toFixed(1)),
+  );
+  const statusResistPct = Math.min(
+    75,
+    Math.round(Math.max(0, vit - 5) * 0.45 + Math.max(0, int - 5) * 0.25 + Math.max(0, luk - 5) * 0.2),
+  );
+  const magicDodgePct = Math.min(45, Number(eq.debiumBonuses.magicDodgePct.toFixed(1)));
+  const defenseElement = getEffectiveDefenseElement(equipped);
 
   return {
     maxHp,
@@ -1319,14 +1549,19 @@ export function calculateDerivedStats(
     critChance,
     critMultiplier,
     attackCooldownMs,
+    aspdScore,
     moveSpeed,
     maxWeight,
     blockChancePct: eq.blockChancePct,
-    hpRegenBonus: eq.extraDerived.hpRegen + petBonus.hpRegen + passive.hpRegenFlat + extraHpRegen,
-    mpRegenBonus: eq.extraDerived.mpRegen + petBonus.mpRegen + passive.mpRegenFlat + extraMpRegen,
-    expRatePct: eq.extraDerived.expRate,
-    dropRatePct: eq.extraDerived.dropRate + petBonus.dropRatePct,
-    castSpeedPct: Number((passive.castSpeedPct + extraCastSpeedPct).toFixed(1)),
+    critResistPct,
+    statusResistPct,
+    magicDodgePct,
+    hpRegenBonus: eq.extraDerived.hpRegen + eq.debiumBonuses.hpRegenFlat + petBonus.hpRegen + passive.hpRegenFlat + extraHpRegen,
+    mpRegenBonus: eq.extraDerived.mpRegen + eq.debiumBonuses.mpRegenFlat + petBonus.mpRegen + passive.mpRegenFlat + extraMpRegen,
+    expRatePct: eq.extraDerived.expRate + eq.debiumBonuses.expRatePct,
+    dropRatePct: Number((eq.extraDerived.dropRate + eq.debiumBonuses.dropRatePct + petBonus.dropRatePct + Math.max(0, luk - 5) * 0.2).toFixed(1)),
+    castSpeedPct,
+    defenseElement,
   };
 }
 
@@ -1341,28 +1576,67 @@ export function calculateDamage(params: {
   isMagic?: boolean;
   attackerElement?: string;
   targetElement?: string;
+  targetCritResistPct?: number;
+  targetMagicDodgePct?: number;
   rng?: () => number;
-}): { damage: number; isCrit: boolean; isMiss: boolean; elementRelation: 'weak' | 'resist' | 'neutral' } {
+}): {
+  damage: number;
+  healTargetAmount: number;
+  isCrit: boolean;
+  isMiss: boolean;
+  elementRelation: 'weak' | 'resist' | 'neutral' | 'heal';
+} {
   const rng = params.rng ?? Math.random;
   const mult = params.skillMultiplier ?? 1;
   const elem = getElementMultiplier(params.attackerElement, params.targetElement);
 
-  // Magic spells never miss; physical attacks check hit vs flee
+  // Magic spells never physically miss, though high magicDodgePct can graze/evade
   if (!params.isMagic) {
-    const hitProb = Math.max(0.55, Math.min(0.98, 0.88 + (params.attackerHit - params.targetFlee) * 0.006));
+    // Authentic Asura Hit vs Flee floor/ceiling (15%..95%)
+    const hitProb = Math.max(0.15, Math.min(0.95, 0.86 + (params.attackerHit - params.targetFlee) * 0.0055));
     if (rng() > hitProb) {
-      return { damage: 0, isCrit: false, isMiss: true, elementRelation: elem.relation };
+      return { damage: 0, healTargetAmount: 0, isCrit: false, isMiss: true, elementRelation: elem.relation };
+    }
+  } else if (params.targetMagicDodgePct && params.targetMagicDodgePct > 0) {
+    const mDodge = Math.min(0.45, params.targetMagicDodgePct / 100);
+    if (rng() < mDodge) {
+      return { damage: 0, healTargetAmount: 0, isCrit: false, isMiss: true, elementRelation: elem.relation };
     }
   }
 
-  const isCrit = rng() < params.critChance;
+  // Same-element natural attack (Fire->Fire, Water->Water, Earth->Earth, Wind->Wind) heals target!
+  if (elem.relation === 'heal') {
+    const healBase = Math.max(8, params.atkPower * mult * Math.abs(elem.multiplier));
+    return {
+      damage: 0,
+      healTargetAmount: Math.max(1, Math.round(healBase)),
+      isCrit: false,
+      isMiss: false,
+      elementRelation: 'heal',
+    };
+  }
+
+  const effectiveCritChance = Math.max(0, params.critChance - (params.targetCritResistPct ?? 0) / 100);
+  const isCrit = rng() < effectiveCritChance;
   const variance = 0.92 + rng() * 0.16;
-  const effectiveDef = params.isMagic ? params.targetDef * 0.55 : params.targetDef;
-  const baseDamage = Math.max(4, params.atkPower * mult - effectiveDef * 0.75);
-  const critScale = params.critMultiplier ?? 1.65;
+  // Authentic Asura forum: Crits pierce 50% of DEF, and V3 Flee interlock softens crit if target Flee > Hit
+  const baseTargetDef = params.isMagic ? params.targetDef * 0.55 : params.targetDef;
+  const effectiveDef = isCrit ? baseTargetDef * 0.5 : baseTargetDef;
+  const baseDamage = Math.max(4, params.atkPower * mult - effectiveDef * 0.72);
+  let critScale = params.critMultiplier ?? 1.65;
+  if (isCrit && params.targetFlee > params.attackerHit) {
+    const fleeGap = Math.min(0.25, (params.targetFlee - params.attackerHit) * 0.0025);
+    critScale = Math.max(1.25, critScale * (1 - fleeGap));
+  }
   const finalDamage = Math.max(1, Math.round(baseDamage * elem.multiplier * variance * (isCrit ? critScale : 1)));
 
-  return { damage: finalDamage, isCrit, isMiss: false, elementRelation: elem.relation };
+  return {
+    damage: finalDamage,
+    healTargetAmount: 0,
+    isCrit,
+    isMiss: false,
+    elementRelation: elem.relation,
+  };
 }
 
 export function applyExpAndLevelUp(

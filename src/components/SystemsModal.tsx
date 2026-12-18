@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   ArrowRightLeft,
   CheckCircle2,
   Compass,
@@ -9,11 +11,14 @@ import {
   Hammer,
   HeartHandshake,
   Lock,
+  Play,
   RotateCcw,
+  ShieldAlert,
   Sparkles,
   Star,
   Swords,
   Unlock,
+  UserCheck,
   X,
   Zap,
 } from 'lucide-react';
@@ -42,13 +47,25 @@ import {
   PET_SKILL_UNLOCK_LEVELS,
   getPetSkillDef,
 } from '../shared/petsData';
+import { JOBS, JOB_ORDER, MONSTERS } from '../shared/gameData';
 import {
+  type AsuraSimConfig,
+  type AsuraSimResult,
+  type AsuraSystemAuditReport,
+  buildSimConfigFromPlayer,
+  runAsuraSystemAudit,
+  simulateCombatEncounter,
+} from '../shared/asuraSimulator';
+import {
+  ELEMENT_OPTIONS,
   EQUIP_SLOT_LABELS,
+  getBuffProfileLabel,
   getCharacterRebirthCheck,
   getDebiumAmberCount,
   getDebiumRankName,
   getDebiumUpgradeCost,
   getItemDef,
+  getJobActiveSkills,
   getPetBonusSummary,
   getPowderForSnackItemId,
   getUpgradeSuccessRate,
@@ -57,7 +74,17 @@ import {
 } from '../shared/rules';
 import { toProxiedMonsterUrl } from '../shared/asuraAssetsCatalog';
 import { getFashionItem } from '../shared/fashionData';
-import type { EquipSlot, GemSlotType, MapId, PlayerState } from '../shared/types';
+import type {
+  BuffProfileId,
+  DebiumColorId,
+  EquipSlot,
+  GemSlotType,
+  JobId,
+  MapId,
+  PlayerState,
+  StatKey,
+  WeaponElement,
+} from '../shared/types';
 import { AsuraItemIcon, AsuraSkillIcon } from './AsuraItemIcon';
 import type { HudModalId } from './GameHUD';
 import { MountSpriteThumb } from './MountSpriteThumb';
@@ -73,7 +100,8 @@ export type SystemsTab =
   | 'pets'
   | 'mounts'
   | 'exchange'
-  | 'archives';
+  | 'archives'
+  | 'simulator';
 
 export interface SystemsNpcContext {
   name: string;
@@ -192,6 +220,22 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
     weapons: Array<{ name: string; title: string; frameCount: number; width: number; height: number }>;
   } | null>(null);
 
+  const [simConfig, setSimConfig] = useState<AsuraSimConfig>(() => buildSimConfigFromPlayer(self));
+  const [simResult, setSimResult] = useState<AsuraSimResult | null>(() =>
+    simulateCombatEncounter(buildSimConfigFromPlayer(self)),
+  );
+  const [auditReport, setAuditReport] = useState<AsuraSystemAuditReport | null>(null);
+  const [simMonsterFilter, setSimMonsterFilter] = useState<string>('');
+
+  const simMonsterOptions = useMemo(() => {
+    const q = simMonsterFilter.trim().toLowerCase();
+    const list = Object.values(MONSTERS);
+    const filtered = q
+      ? list.filter((m) => m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || (m.element ?? '').toLowerCase().includes(q))
+      : list;
+    return filtered.sort((a, b) => Number(Boolean(b.isBoss)) - Number(Boolean(a.isBoss)) || a.level - b.level).slice(0, 120);
+  }, [simMonsterFilter]);
+
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
@@ -248,6 +292,7 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
     { id: 'mounts', label: 'สัตว์ขี่', icon: <Swords className="w-3.5 h-3.5" /> },
     { id: 'exchange', label: 'แลกของ', icon: <ArrowRightLeft className="w-3.5 h-3.5" /> },
     { id: 'archives', label: 'คลังข้อมูล & กิจกรรม', icon: <Compass className="w-3.5 h-3.5" /> },
+    { id: 'simulator', label: 'ห้องจำลอง Asura', icon: <Activity className="w-3.5 h-3.5" /> },
   ];
 
   const slotSelector = (
@@ -448,6 +493,9 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                                   alt={stone.name}
                                 />
                                 <span className="truncate">{stone.name.replace('ดีเบียม', '')}</span>
+                              </div>
+                              <div className="text-[10px] text-amber-200/85 mt-1 leading-snug">
+                                {stone.statSummary}
                               </div>
                               <div className={`text-[10px] font-mono-num mt-0.5 ${owned > 0 ? 'text-emerald-300' : 'text-stone-500'}`}>
                                 มี {owned} ก้อน
@@ -2287,6 +2335,460 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
               )}
             </div>
           )}
+
+          {/* 11. ASURA SIMULATOR & SYSTEM AUDIT */}
+          {tab === 'simulator' && (() => {
+            const activeJobSkills = getJobActiveSkills(simConfig.jobId);
+            const liveSim = simResult ?? simulateCombatEncounter(simConfig);
+            const statKeys: StatKey[] = ['str', 'agi', 'vit', 'int', 'dex', 'luk'];
+            const buffChoices: Array<{ id: '' | BuffProfileId; label: string }> = [
+              { id: '', label: 'ไม่มีบัฟ' },
+              { id: 'rally', label: getBuffProfileLabel('rally') },
+              { id: 'berserk', label: getBuffProfileLabel('berserk') },
+              { id: 'aspd', label: getBuffProfileLabel('aspd') },
+              { id: 'precision', label: getBuffProfileLabel('precision') },
+              { id: 'guard', label: getBuffProfileLabel('guard') },
+              { id: 'magic_shield', label: getBuffProfileLabel('magic_shield') },
+              { id: 'stealth', label: getBuffProfileLabel('stealth') },
+              { id: 'c3_overdrive', label: getBuffProfileLabel('c3_overdrive') },
+            ];
+
+            return (
+              <div className="space-y-4">
+                {/* Action Header */}
+                <div className="p-3.5 rounded-md bg-[#0e1119] border border-stone-700 flex flex-wrap items-center justify-between gap-2.5">
+                  <div>
+                    <div className="text-sm font-bold text-amber-200 flex items-center gap-2">
+                      <Activity className="w-4 h-4 text-sky-400" />
+                      ห้องจำลองการต่อสู้และตรวจสอบระบบอสุรา (Asura Simulator)
+                    </div>
+                    <div className="text-[11px] text-stone-300 mt-0.5">
+                      คำนวณตาราง 8 ธาตุ (รวมกฎฮีลธาตุเดียวกัน) · ดีเบียม 7 สี · เพดาน ASPD 216 · ลดร่ายสูงสุด 50% · เฟสบอส 2-3
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = buildSimConfigFromPlayer(self, simConfig.monsterId);
+                        setSimConfig(next);
+                        setSimResult(simulateCombatEncounter(next));
+                      }}
+                      className="px-3 py-1.5 rounded border border-stone-600 bg-[#141926] hover:border-sky-400 text-xs font-bold text-sky-200 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      ดึงค่าตัวละครปัจจุบัน
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSimResult(simulateCombatEncounter(simConfig))}
+                      className="px-3.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      จำลองการต่อสู้
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAuditReport(runAsuraSystemAudit())}
+                      className="px-3 py-1.5 rounded border border-emerald-500/70 bg-emerald-950/50 hover:bg-emerald-900/60 text-xs font-bold text-emerald-200 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      ตรวจสอบระบบเกม (Audit)
+                    </button>
+                  </div>
+                </div>
+
+                {/* Same-Element Heal Alert */}
+                {liveSim.sameElementHealWarning && (
+                  <div className="p-3 rounded-md bg-rose-950/60 border border-rose-500/80 flex items-center gap-2.5 text-xs text-rose-100">
+                    <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0" />
+                    <span>
+                      <strong>คำเตือนธาตุเดียวกัน!</strong> การโจมตีด้วย <strong>{liveSim.effectiveAttackElement}</strong> ใส่{' '}
+                      <strong>{liveSim.monsterName} ({liveSim.monsterElement})</strong> จะกลายเป็นการฟื้นฟูเลือดให้เป้าหมาย +50% (ตัวเลขสีชมพู-แดง)
+                    </span>
+                  </div>
+                )}
+
+                {/* Configuration Grid */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  {/* Left: Build & Gear */}
+                  <div className="p-3.5 rounded-md bg-[#0e1119] border border-stone-800 space-y-3">
+                    <div className="text-xs font-bold text-amber-200">1. ตั้งค่าสายอาชีพ สเตตัส และอุปกรณ์</div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      <label className="text-[11px] text-stone-300 space-y-1 col-span-2 sm:col-span-1">
+                        <span>อาชีพ (22 อาชีพ)</span>
+                        <select
+                          value={simConfig.jobId}
+                          onChange={(e) => {
+                            const jobId = e.target.value as JobId;
+                            setSimConfig((prev) => ({
+                              ...prev,
+                              jobId,
+                              weaponItemId: JOBS[jobId]?.starterWeaponId,
+                              skillId: null,
+                            }));
+                          }}
+                          className="w-full px-2 py-1.5 rounded bg-[#141926] border border-stone-700 text-xs text-stone-100"
+                        >
+                          {JOB_ORDER.map((jid) => (
+                            <option key={jid} value={jid}>
+                              {JOBS[jid].name} ({JOBS[jid].race === 'human' ? 'มนุษย์' : 'อสุรา'})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="text-[11px] text-stone-300 space-y-1">
+                        <span>เลเวล (1-99)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={99}
+                          value={simConfig.level}
+                          onChange={(e) =>
+                            setSimConfig((prev) => ({ ...prev, level: Math.max(1, Math.min(99, Number(e.target.value) || 1)) }))
+                          }
+                          className="w-full px-2 py-1.5 rounded bg-[#141926] border border-stone-700 text-xs font-mono-num text-stone-100"
+                        />
+                      </label>
+
+                      <label className="text-[11px] text-stone-300 space-y-1">
+                        <span>จุติตัวละคร (0-6)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={6}
+                          value={simConfig.rebirthCount ?? 0}
+                          onChange={(e) =>
+                            setSimConfig((prev) => ({ ...prev, rebirthCount: Math.max(0, Math.min(6, Number(e.target.value) || 0)) }))
+                          }
+                          className="w-full px-2 py-1.5 rounded bg-[#141926] border border-stone-700 text-xs font-mono-num text-stone-100"
+                        />
+                      </label>
+                    </div>
+
+                    {/* 6 Base Stats */}
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                      {statKeys.map((sk) => (
+                        <label key={sk} className="text-[10px] text-stone-400 space-y-0.5 uppercase">
+                          <span>{sk}</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={199}
+                            value={simConfig.baseStats[sk] ?? 5}
+                            onChange={(e) => {
+                              const val = Math.max(1, Math.min(199, Number(e.target.value) || 1));
+                              setSimConfig((prev) => ({
+                                ...prev,
+                                baseStats: { ...prev.baseStats, [sk]: val },
+                              }));
+                            }}
+                            className="w-full px-1.5 py-1 rounded bg-[#141926] border border-stone-700 text-xs font-mono-num text-amber-200"
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    {/* Debium + Element + C3 */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <label className="text-[11px] text-stone-300 space-y-1">
+                        <span>ตีบวกอาวุธ/เกราะ (+0..16)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={16}
+                          value={simConfig.weaponPlus}
+                          onChange={(e) => {
+                            const plus = Math.max(0, Math.min(16, Number(e.target.value) || 0));
+                            setSimConfig((prev) => ({ ...prev, weaponPlus: plus, armorPlus: plus }));
+                          }}
+                          className="w-full px-2 py-1.5 rounded bg-[#141926] border border-stone-700 text-xs font-mono-num text-orange-300"
+                        />
+                      </label>
+
+                      <label className="text-[11px] text-stone-300 space-y-1">
+                        <span>ดีเบียม (7 สี)</span>
+                        <select
+                          value={simConfig.weaponDebiumColor ?? 'red'}
+                          onChange={(e) => {
+                            const c = e.target.value as DebiumColorId;
+                            setSimConfig((prev) => ({ ...prev, weaponDebiumColor: c, armorDebiumColor: c }));
+                          }}
+                          className="w-full px-2 py-1.5 rounded bg-[#141926] border border-stone-700 text-xs text-stone-100"
+                        >
+                          {DEBIUM_COLOR_STONES.map((st) => (
+                            <option key={st.colorId} value={st.colorId}>
+                              {st.name.replace(' แห่ง', ' · ')}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="text-[11px] text-stone-300 space-y-1">
+                        <span>ธาตุโจมตี</span>
+                        <select
+                          value={simConfig.weaponElement}
+                          onChange={(e) =>
+                            setSimConfig((prev) => ({ ...prev, weaponElement: e.target.value as WeaponElement }))
+                          }
+                          className="w-full px-2 py-1.5 rounded bg-[#141926] border border-stone-700 text-xs text-stone-100"
+                        >
+                          {ELEMENT_OPTIONS.map((el) => (
+                            <option key={el} value={el}>
+                              {el}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="text-[11px] text-stone-300 space-y-1">
+                        <span>ธาตุชุดเกราะ (ป้องกัน)</span>
+                        <select
+                          value={simConfig.armorElement}
+                          onChange={(e) =>
+                            setSimConfig((prev) => ({ ...prev, armorElement: e.target.value as WeaponElement }))
+                          }
+                          className="w-full px-2 py-1.5 rounded bg-[#141926] border border-stone-700 text-xs text-stone-100"
+                        >
+                          {ELEMENT_OPTIONS.map((el) => (
+                            <option key={el} value={el}>
+                              {el}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-1">
+                      <label className="inline-flex items-center gap-2 text-xs text-stone-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(simConfig.c3Awakened)}
+                          onChange={(e) => setSimConfig((prev) => ({ ...prev, c3Awakened: e.target.checked }))}
+                          className="accent-fuchsia-500"
+                        />
+                        <span>ปลุกพลัง คลาส 3 (Awakened C3)</span>
+                      </label>
+                      <span className="text-[10px] font-mono-num text-stone-400">
+                        {DEBIUM_COLOR_STONES.find((s) => s.colorId === simConfig.weaponDebiumColor)?.statSummary}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Right: Skill, Buff, Target Monster */}
+                  <div className="p-3.5 rounded-md bg-[#0e1119] border border-stone-800 space-y-3">
+                    <div className="text-xs font-bold text-sky-200">2. เลือกสกิล บัฟ และเป้าหมายมอนสเตอร์/บอส</div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className="text-[11px] text-stone-300 space-y-1">
+                        <span>การโจมตี / สกิล</span>
+                        <select
+                          value={simConfig.skillId ?? ''}
+                          onChange={(e) =>
+                            setSimConfig((prev) => ({ ...prev, skillId: e.target.value || null }))
+                          }
+                          className="w-full px-2 py-1.5 rounded bg-[#141926] border border-stone-700 text-xs text-stone-100"
+                        >
+                          <option value="">โจมตีปกติ (Basic Attack)</option>
+                          {activeJobSkills
+                            .filter((sk) => sk.kind === 'damage' || sk.kind === 'dash')
+                            .map((sk) => (
+                              <option key={sk.id} value={sk.id}>
+                                {sk.name} (×{sk.multiplier}{sk.isC3 ? ' · C3' : ''})
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+
+                      <label className="text-[11px] text-stone-300 space-y-1">
+                        <span>บัฟจำลอง</span>
+                        <select
+                          value={simConfig.buffProfile ?? ''}
+                          onChange={(e) =>
+                            setSimConfig((prev) => ({
+                              ...prev,
+                              buffProfile: (e.target.value || null) as BuffProfileId | null,
+                            }))
+                          }
+                          className="w-full px-2 py-1.5 rounded bg-[#141926] border border-stone-700 text-xs text-stone-100"
+                        >
+                          {buffChoices.map((b) => (
+                            <option key={b.id || 'none'} value={b.id}>
+                              {b.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <label className="text-[11px] text-stone-300 space-y-1">
+                        <span>ค้นหามอนสเตอร์ / บอส</span>
+                        <input
+                          type="text"
+                          value={simMonsterFilter}
+                          onChange={(e) => setSimMonsterFilter(e.target.value)}
+                          placeholder="พิมพ์ชื่อ หรือ ธาตุ..."
+                          className="w-full px-2 py-1.5 rounded bg-[#141926] border border-stone-700 text-xs text-stone-100"
+                        />
+                      </label>
+                      <label className="text-[11px] text-stone-300 space-y-1 sm:col-span-2">
+                        <span>เป้าหมาย ({Object.keys(MONSTERS).length} ชนิด)</span>
+                        <select
+                          value={simConfig.monsterId}
+                          onChange={(e) => setSimConfig((prev) => ({ ...prev, monsterId: e.target.value }))}
+                          className="w-full px-2 py-1.5 rounded bg-[#141926] border border-stone-700 text-xs text-stone-100"
+                        >
+                          {simMonsterOptions.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.isBoss ? '[BOSS] ' : ''}Lv.{m.level} {m.name} ({m.element || 'ปกติ'} · HP {m.maxHp.toLocaleString()})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    {/* Derived Stats Preview */}
+                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 pt-1 text-[11px] font-mono-num bg-[#141926] border border-stone-800 rounded p-2">
+                      <div>ATK: <strong className="text-amber-200">{liveSim.derived.atk}</strong></div>
+                      <div>MATK: <strong className="text-violet-300">{liveSim.derived.matk}</strong></div>
+                      <div>DEF/MDEF: <strong className="text-emerald-300">{liveSim.derived.def}/{liveSim.derived.mdef}</strong></div>
+                      <div>HIT/FLEE: <strong className="text-stone-100">{liveSim.derived.hit}/{liveSim.derived.flee}</strong></div>
+                      <div>ASPD: <strong className="text-sky-300">{liveSim.derived.aspdScore ?? 150}/216</strong></div>
+                      <div>CRIT: <strong className="text-amber-300">{Math.round(liveSim.derived.critChance * 100)}%</strong></div>
+                      <div>ลดร่าย: <strong className="text-cyan-300">-{liveSim.derived.castSpeedPct ?? 0}%</strong></div>
+                      <div>Block: <strong className="text-orange-300">{liveSim.derived.blockChancePct ?? 0}%</strong></div>
+                      <div>ต้านคริ: <strong className="text-lime-300">{liveSim.derived.critResistPct ?? 0}%</strong></div>
+                      <div>ตัวคูณธาตุ: <strong className={
+                        liveSim.elementRelation === 'weak' ? 'text-sky-300' :
+                        liveSim.elementRelation === 'heal' ? 'text-rose-400' :
+                        liveSim.elementRelation === 'resist' ? 'text-amber-500' : 'text-stone-200'
+                      }>
+                        {liveSim.elementRelation === 'heal' ? 'HEAL +50%' : `×${liveSim.elementMultiplier}`}
+                      </strong></div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Simulation Results */}
+                <div className="p-3.5 rounded-md bg-[#0e1119] border border-stone-700 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-stone-100 flex items-center gap-2">
+                      <span>ผลการจำลอง: {liveSim.jobName} vs {liveSim.monsterName}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                          liveSim.outcome === 'victory'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
+                            : liveSim.outcome === 'defeat'
+                              ? 'bg-rose-500/20 text-rose-300 border border-rose-500/50'
+                              : 'bg-amber-500/20 text-amber-300 border border-amber-500/50'
+                        }`}
+                      >
+                        {liveSim.outcome === 'victory' ? 'ชนะ (VICTORY)' : liveSim.outcome === 'defeat' ? 'พ่ายแพ้ (DEFEAT)' : 'หมดเวลา (TIMEOUT)'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono-num text-stone-400">
+                      ระยะเวลา: {liveSim.durationSec} วินาที · เหลือ HP ผู้เล่น {liveSim.remainingPlayerHp.toLocaleString()}/{liveSim.derived.maxHp.toLocaleString()}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs font-mono-num">
+                    <div className="p-2 rounded bg-[#141926] border border-stone-800">
+                      <div className="text-[10px] text-stone-400">Player DPS</div>
+                      <div className="font-bold text-amber-300">{liveSim.playerDps.toLocaleString()}/s</div>
+                    </div>
+                    <div className="p-2 rounded bg-[#141926] border border-stone-800">
+                      <div className="text-[10px] text-stone-400">Monster DPS</div>
+                      <div className="font-bold text-rose-300">{liveSim.monsterDps.toLocaleString()}/s</div>
+                    </div>
+                    <div className="p-2 rounded bg-[#141926] border border-stone-800">
+                      <div className="text-[10px] text-stone-400">ความแม่นยำ (HIT)</div>
+                      <div className="font-bold text-sky-300">{liveSim.hitRatePct}%</div>
+                    </div>
+                    <div className="p-2 rounded bg-[#141926] border border-stone-800">
+                      <div className="text-[10px] text-stone-400">ติดคริ (CRIT)</div>
+                      <div className="font-bold text-yellow-300">{liveSim.critRatePct}%</div>
+                    </div>
+                    <div className="p-2 rounded bg-[#141926] border border-stone-800">
+                      <div className="text-[10px] text-stone-400">หลบหลีก (EVADE)</div>
+                      <div className="font-bold text-emerald-300">{liveSim.evadeRatePct}%</div>
+                    </div>
+                    <div className="p-2 rounded bg-[#141926] border border-stone-800">
+                      <div className="text-[10px] text-stone-400">ดาเมจรวมที่ทำได้</div>
+                      <div className="font-bold text-stone-100">{liveSim.totalDamageDealt.toLocaleString()}</div>
+                    </div>
+                  </div>
+
+                  {/* Combat Log */}
+                  <div className="max-h-48 overflow-y-auto rpg-scroll rounded bg-[#090c14] border border-stone-800 p-2.5 space-y-1 text-[11px] font-mono-num">
+                    {liveSim.logs.map((entry, idx) => (
+                      <div
+                        key={idx}
+                        className={
+                          entry.tone === 'crit'
+                            ? 'text-amber-300 font-bold'
+                            : entry.tone === 'weak'
+                              ? 'text-sky-300 font-semibold'
+                              : entry.tone === 'resist'
+                                ? 'text-amber-500'
+                                : entry.tone === 'heal'
+                                  ? 'text-rose-400 font-semibold'
+                                  : entry.tone === 'boss'
+                                    ? 'text-fuchsia-300 font-bold'
+                                    : entry.tone === 'danger'
+                                      ? 'text-red-400'
+                                      : entry.tone === 'miss'
+                                        ? 'text-stone-500'
+                                        : 'text-stone-300'
+                        }
+                      >
+                        [{entry.timeSec.toFixed(2)}s] {entry.text}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* System Audit Report */}
+                {auditReport && (
+                  <div className="p-3.5 rounded-md bg-[#0e1119] border border-emerald-700/60 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4" />
+                        รายงานตรวจสอบความถูกต้องของระบบอสุรา (System Audit)
+                      </span>
+                      <span className="font-mono-num font-bold text-emerald-200">
+                        ผ่าน {auditReport.passedChecks}/{auditReport.totalChecks} รายการ
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {auditReport.checks.map((chk) => (
+                        <div
+                          key={chk.id}
+                          className={`p-2 rounded border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                            chk.passed ? 'bg-emerald-950/25 border-emerald-800/60' : 'bg-rose-950/40 border-rose-700'
+                          }`}
+                        >
+                          <div>
+                            <div className="font-bold text-stone-100">{chk.title}</div>
+                            <div className="text-[11px] font-mono-num text-stone-400">{chk.detail}</div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono-num ${
+                              chk.passed ? 'bg-emerald-500 text-stone-950' : 'bg-rose-500 text-white'
+                            }`}
+                          >
+                            {chk.passed ? 'PASS' : 'FAIL'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

@@ -257,6 +257,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const [useAmber, setUseAmber] = useState(false);
   const [worldMapSlug, setWorldMapSlug] = useState<string | null>(null);
   const [statusTab, setStatusTab] = useState<'stats' | 'skills'>('stats');
+  const [systemsTabOverride, setSystemsTabOverride] = useState<'simulator' | null>(null);
   const [hotbarEditPage, setHotbarEditPage] = useState<1 | 2>(1);
   const [assignSkillId, setAssignSkillId] = useState<string | null>(null);
   const [giftTargetUid, setGiftTargetUid] = useState<string>('');
@@ -492,11 +493,12 @@ export const GameModals: React.FC<GameModalsProps> = ({
         key={activeNpc?.id ?? 'modal_systems'}
         self={self}
         initialTab={
-          activeNpc?.role === 'rebirth'
+          systemsTabOverride ??
+          (activeNpc?.role === 'rebirth'
             ? 'char_rebirth'
             : activeNpc?.role === 'exchange'
               ? 'exchange'
-              : 'enhance'
+              : 'enhance')
         }
         npcContext={
           activeNpc && activeNpcSpec
@@ -508,7 +510,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
               }
             : null
         }
-        onClose={onCloseModal}
+        onClose={() => {
+          setSystemsTabOverride(null);
+          onCloseModal();
+        }}
         onOpenModal={onOpenModal}
         onWarpMap={onWarpMap}
         onCharacterRebirth={onCharacterRebirth}
@@ -1849,14 +1854,28 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     <div>FLEE: <strong className="text-stone-100">{derived.flee}</strong></div>
                     <div>CRIT: <strong className="text-amber-300">{Math.round(derived.critChance * 100)}%</strong></div>
                     <div>CRIT DMG: <strong className="text-rose-300">{Math.round(derived.critMultiplier * 100)}%</strong></div>
+                    <div>ASPD: <strong className="text-sky-300">{derived.aspdScore ?? 150}/216</strong></div>
                     <div>BLOCK โล่: <strong className="text-sky-300">{derived.blockChancePct ?? 0}%</strong></div>
+                    <div>ต้านคริ: <strong className="text-orange-300">{derived.critResistPct ?? 0}%</strong></div>
+                    <div>ต้านสถานะ: <strong className="text-lime-300">{derived.statusResistPct ?? 0}%</strong></div>
+                    <div>ธาตุเกราะ: <strong className="text-emerald-200">{derived.defenseElement ?? 'ปกติ'}</strong></div>
                     <div>ความเร็ว: <strong className="text-stone-100">{Math.round(derived.moveSpeed * getWeightStatus(self).speedMult)}</strong></div>
                     <div className="col-span-2">น้ำหนัก: <strong className="text-amber-200">{getWeightStatus(self).currentWeight}/{getWeightStatus(self).maxWeight}</strong></div>
-                    {(derived.castSpeedPct ?? 0) > 0 && (
-                      <div className="col-span-3 sm:col-span-4 text-sky-300">
-                        ลดเวลาร่ายเวท: <strong>-{Math.min(50, Math.round(derived.castSpeedPct ?? 0))}%</strong>
-                      </div>
-                    )}
+                    <div className="col-span-2 text-sky-300">
+                      ลดเวลาร่าย: <strong>-{Math.min(50, Math.round(derived.castSpeedPct ?? 0))}%</strong> <span className="text-stone-400">(สูงสุด 50%)</span>
+                    </div>
+                    <div className="col-span-1 sm:col-span-2 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSystemsTabOverride('simulator');
+                          onOpenModal('systems');
+                        }}
+                        className="px-2.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 text-sky-200 text-[11px] font-bold cursor-pointer"
+                      >
+                        เปิดห้องจำลอง Asura
+                      </button>
+                    </div>
                   </div>
 
                   {/* Player Title Selector */}

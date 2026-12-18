@@ -50,7 +50,8 @@ export type WeaponElement =
   | 'ธาตุดิน'
   | 'ธาตุลม'
   | 'ธาตุแสง'
-  | 'ธาตุมืด';
+  | 'ธาตุมืด'
+  | 'ไร้ธาตุ';
 
 export interface BaseStats {
   str: number;
@@ -90,14 +91,19 @@ export interface DerivedStats {
   critChance: number; // 0..1
   critMultiplier: number; // 1.65+
   attackCooldownMs: number;
+  aspdScore?: number; // Asura ASPD rating capped at 216
   moveSpeed: number; // px/sec
   maxWeight?: number;
   blockChancePct?: number;
+  critResistPct?: number;
+  statusResistPct?: number;
+  magicDodgePct?: number;
   hpRegenBonus?: number;
   mpRegenBonus?: number;
   expRatePct?: number;
   dropRatePct?: number;
-  castSpeedPct?: number;
+  castSpeedPct?: number; // Capped at 50% per Asura Online
+  defenseElement?: WeaponElement;
 }
 
 export type WeaponVisualKind =
@@ -933,7 +939,18 @@ export interface FloatingTextEvent {
   x: number;
   y: number;
   text: string;
-  tone: 'normal' | 'crit' | 'magic' | 'heal' | 'miss' | 'player_hurt' | 'exp' | 'gold';
+  tone:
+    | 'normal'
+    | 'crit'
+    | 'magic'
+    | 'heal'
+    | 'miss'
+    | 'player_hurt'
+    | 'exp'
+    | 'gold'
+    | 'elem_weak'
+    | 'elem_resist'
+    | 'elem_heal';
   createdAt: number;
 }
 

@@ -68,6 +68,10 @@ import {
   worldToIso,
 } from './rules';
 import {
+  runAsuraSystemAudit,
+  simulateCombatEncounter,
+} from './asuraSimulator';
+import {
   C3_AWAKEN_COST_GOLD,
   C3_JOB_CONFIGS,
   C3_MIN_LEVEL,
@@ -417,19 +421,24 @@ test('resolveMapPosition pushes entities out of obstacles, blocks solid walls, a
 test('elemental advantage matrix, skill element inference, LUK crit scaling, and Amber Insurance work properly', () => {
   const fireVsEarth = getElementMultiplier('ธาตุไฟ', 'ธาตุดิน');
   assert.equal(fireVsEarth.relation, 'weak');
-  assert.equal(fireVsEarth.multiplier, 1.35);
+  assert.equal(fireVsEarth.multiplier, 1.85);
 
   const earthVsFire = getElementMultiplier('ธาตุดิน', 'ธาตุไฟ');
   assert.equal(earthVsFire.relation, 'resist');
-  assert.ok(earthVsFire.multiplier < 1);
+  assert.equal(earthVsFire.multiplier, 0.5);
+
+  const fireVsFire = getElementMultiplier('ธาตุไฟ', 'ธาตุไฟ');
+  assert.equal(fireVsFire.relation, 'heal');
+  assert.equal(fireVsFire.multiplier, -0.5);
 
   const lightVsDark = getElementMultiplier('ธาตุแสง', 'ธาตุมืด');
   assert.equal(lightVsDark.relation, 'weak');
-  assert.equal(lightVsDark.multiplier, 1.35);
+  assert.equal(lightVsDark.multiplier, 1.75);
 
   assert.equal(inferSkillElement('ลูกบอลเพลิงพิโรธ'), 'ธาตุไฟ');
   assert.equal(inferSkillElement('พายุหิมะเหมันต์'), 'ธาตุน้ำ');
   assert.equal(inferSkillElement('โจมตีธรรมดา', 'ธาตุลม'), 'ธาตุลม');
+  assert.equal(inferSkillElement('ระเบิดมิติไร้ธาตุ'), 'ไร้ธาตุ');
 
   const p = createStarterPlayer('luk_1', 'นักล่า', 'assassin');
   const baseStats = calculateDerivedStats(p.baseStats, 10, p.equipped, 'assassin');
@@ -473,12 +482,19 @@ test('Asura World Map & 250-map directory are fully populated, playable, and 100
   assert.ok(WORLD_ZONES.length >= 45);
 
   const allMapIds = Object.keys(MAPS);
-  assert.equal(allMapIds.length, 257);
+  const instanceMapIds = ['trial_tower', 'guild_siege'];
+  const worldMapIds = allMapIds.filter((id) => !instanceMapIds.includes(id));
+  assert.equal(allMapIds.length, 259);
+  assert.equal(worldMapIds.length, 257);
+  for (const instId of instanceMapIds) {
+    assert.ok(MAPS[instId], `Missing instance map ${instId}`);
+    assert.ok(MAPS[instId].portals.some((p) => p.targetMap === 'town'), `Instance map ${instId} should return to town`);
+  }
   for (const dir of WIKI_MAP_DIRECTORY) {
     assert.ok(MAPS[dir.slug], `Missing playable map for ${dir.slug}`);
   }
 
-  // BFS from town must reach every single map
+  // BFS from town must reach every single connected world map (257)
   const visited = new Set<string>(['town']);
   const queue = ['town'];
   while (queue.length > 0) {
@@ -491,7 +507,7 @@ test('Asura World Map & 250-map directory are fully populated, playable, and 100
       }
     }
   }
-  assert.equal(visited.size, allMapIds.length);
+  assert.equal(visited.size, worldMapIds.length);
 
   // Portals on each map are separated and arrival positions are clear of obstacles & portal bounce-backs
   for (const mapId of allMapIds) {
@@ -1988,6 +2004,101 @@ test('10 equipment slots, bag weight thresholds, ammo system, 2H shield conflict
   assert.equal(w100.overMax100, true);
   assert.equal(w100.speedMult, 0.35);
 });
+
+test('Asura authentic 8-element heal, 7-color Debium mechanics, stat caps (ASPD 216 / Cast 50%), and Simulator Audit pass', () => {
+  // 1. Same-element natural attack heals target instead of dealing damage
+  const healDmg = calculateDamage({
+    atkPower: 250,
+    targetDef: 20,
+    attackerHit: 140,
+    targetFlee: 20,
+    critChance: 0.5,
+    attackerElement: 'ธาตุน้ำ',
+    targetElement: 'ธาตุน้ำ',
+    rng: () => 0.1,
+  });
+  assert.equal(healDmg.elementRelation, 'heal');
+  assert.equal(healDmg.damage, 0);
+  assert.ok(healDmg.healTargetAmount > 0);
+
+  // 2. All 7 Debium colors modify distinct derived stats
+  const simPlayer = createStarterPlayer('deb_1', 'ดีเบียม', 'wizard');
+  simPlayer.equipped.weapon!.plusLevel = 10;
+  simPlayer.equipped.weapon!.debiumColor = 'purple';
+  const purpleDerived = calculateDerivedStats(
+    simPlayer.baseStats,
+    50,
+    simPlayer.equipped,
+    'wizard',
+  );
+  assert.ok((purpleDerived.castSpeedPct ?? 0) >= 12);
+  assert.ok((purpleDerived.mpRegenBonus ?? 0) >= 20);
+
+  simPlayer.equipped.weapon!.debiumColor = 'orange';
+  const orangeDerived = calculateDerivedStats(
+    simPlayer.baseStats,
+    50,
+    simPlayer.equipped,
+    'wizard',
+  );
+  assert.ok((orangeDerived.blockChancePct ?? 0) >= 11);
+  assert.ok((orangeDerived.critResistPct ?? 0) >= 15);
+
+  // 3. ASPD <= 216 and Cast Speed Reduction <= 50% caps
+  const cappedDerived = calculateDerivedStats(
+    { str: 50, agi: 180, vit: 50, int: 140, dex: 180, luk: 140 },
+    99,
+    simPlayer.equipped,
+    'assassin',
+    'c3_overdrive',
+    [],
+    'human',
+    undefined,
+    null,
+    0,
+    undefined,
+    ['assassin'],
+  );
+  assert.ok((cappedDerived.aspdScore ?? 0) <= 216);
+  assert.ok((cappedDerived.castSpeedPct ?? 0) <= 50);
+  assert.equal(getEffectiveCastTimeMs(2000, 180, 99), 1000);
+
+  // 4. Simulator deterministic run + same-element heal detection + System Audit pass
+  const simWin = simulateCombatEncounter({
+    jobId: 'berserker',
+    level: 50,
+    baseStats: { str: 65, agi: 35, vit: 35, int: 10, dex: 30, luk: 20 },
+    weaponPlus: 8,
+    weaponDebiumColor: 'red',
+    weaponElement: 'ปกติ',
+    armorElement: 'ปกติ',
+    monsterId: 'slime_green',
+    seed: 777,
+  });
+  assert.equal(simWin.outcome, 'victory');
+  assert.ok(simWin.playerDps > 0);
+  assert.ok(simWin.logs.length > 0);
+
+  const healSim = simulateCombatEncounter({
+    jobId: 'wizard',
+    level: 45,
+    baseStats: { str: 10, agi: 20, vit: 20, int: 70, dex: 40, luk: 15 },
+    weaponPlus: 6,
+    weaponDebiumColor: 'purple',
+    weaponElement: 'ธาตุน้ำ',
+    armorElement: 'ปกติ',
+    monsterId: 'slime_green',
+    maxDurationSec: 15,
+    seed: 777,
+  });
+  assert.equal(healSim.monsterElement, 'ธาตุน้ำ');
+  assert.equal(healSim.sameElementHealWarning, true);
+  assert.equal(healSim.totalDamageDealt, 0);
+
+  const audit = runAsuraSystemAudit();
+  assert.equal(audit.failedChecks, 0, `Audit failed: ${audit.checks.filter((c) => !c.passed).map((c) => c.title).join(', ')}`);
+});
+
 
 
 

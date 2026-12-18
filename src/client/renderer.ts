@@ -351,7 +351,7 @@ export class WorldRenderer {
       this.activeTexts.push({
         ...tx,
         createdAt: now,
-        durationMs: tx.tone === 'crit' ? 1050 : 850,
+        durationMs: tx.tone === 'crit' || tx.tone === 'elem_weak' || tx.tone === 'elem_heal' ? 1050 : 850,
       });
       if (tx.tone === 'crit') {
         this.addShake(0.28);
@@ -1609,6 +1609,15 @@ export class WorldRenderer {
       if (tx.tone === 'crit') {
         ctx.font = '800 20px "JetBrains Mono", monospace';
         ctx.fillStyle = '#fbbf24';
+      } else if (tx.tone === 'elem_weak') {
+        ctx.font = '800 18px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#38bdf8';
+      } else if (tx.tone === 'elem_resist') {
+        ctx.font = '700 15px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#d97706';
+      } else if (tx.tone === 'elem_heal') {
+        ctx.font = '800 17px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#fb7185';
       } else if (tx.tone === 'magic') {
         ctx.font = '700 16px "JetBrains Mono", monospace';
         ctx.fillStyle = '#c084fc';

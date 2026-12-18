@@ -2516,15 +2516,35 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
 
       if (res.isMiss) {
         addFloatingText(player.mapId, { x: target.x, y: target.y - 26, text: 'MISS', tone: 'miss' });
-      } else {
-        const dealt = recordDamageAndCheckBossPhase(target, mDef, player, res.damage, now);
-        const weakTag = res.elementRelation === 'weak' ? ' แพ้ธาตุ!' : '';
-        const ambushTag = wasStealthed ? ' ลอบสังหาร!' : '';
+      } else if (res.elementRelation === 'heal') {
+        const healed = Math.min(target.maxHp - target.hp, res.healTargetAmount);
+        target.hp = Math.min(target.maxHp, target.hp + res.healTargetAmount);
+        target.lastHitAt = now;
+        target.targetPlayerId = player.id;
         addFloatingText(player.mapId, {
           x: target.x + (Math.random() - 0.5) * 14,
           y: target.y - 28,
-          text: `${dealt}${res.isCrit ? '!' : ''}${weakTag}${ambushTag}`,
-          tone: res.isCrit ? 'crit' : cls.isMagicBasic ? 'magic' : 'normal',
+          text: `+${healed || res.healTargetAmount} (ธาตุเดียวกัน!)`,
+          tone: 'elem_heal',
+        });
+      } else {
+        const dealt = recordDamageAndCheckBossPhase(target, mDef, player, res.damage, now);
+        const elemTag = res.elementRelation === 'weak' ? ' แพ้ธาตุ!' : res.elementRelation === 'resist' ? ' ต้านธาตุ' : '';
+        const ambushTag = wasStealthed ? ' ลอบสังหาร!' : '';
+        const tone = res.isCrit
+          ? 'crit'
+          : res.elementRelation === 'weak'
+            ? 'elem_weak'
+            : res.elementRelation === 'resist'
+              ? 'elem_resist'
+              : cls.isMagicBasic
+                ? 'magic'
+                : 'normal';
+        addFloatingText(player.mapId, {
+          x: target.x + (Math.random() - 0.5) * 14,
+          y: target.y - 28,
+          text: `${dealt}${res.isCrit ? '!' : ''}${elemTag}${ambushTag}`,
+          tone,
         });
         if (target.hp <= 0) {
           handleMonsterDeath(target, player, now);
@@ -7483,16 +7503,36 @@ function executeResolvedSkill(
           targetElement: mDef.element,
         });
         if (!res.isMiss) {
-          const dealt = recordDamageAndCheckBossPhase(mob, mDef, player, res.damage, now);
-          const weakTag = res.elementRelation === 'weak' ? ' แพ้ธาตุ!' : '';
-          addFloatingText(player.mapId, {
-            x: mob.x,
-            y: mob.y - 30,
-            text: `${dealt}${res.isCrit ? '!' : ''}${weakTag}`,
-            tone: res.isCrit ? 'crit' : 'normal',
-          });
-          applyStatusEffectToMob(mob, skill, player.id, now);
-          if (mob.hp <= 0) handleMonsterDeath(mob, player, now);
+          if (res.elementRelation === 'heal') {
+            const healed = Math.min(mob.maxHp - mob.hp, res.healTargetAmount);
+            mob.hp = Math.min(mob.maxHp, mob.hp + res.healTargetAmount);
+            mob.lastHitAt = now;
+            mob.targetPlayerId = player.id;
+            addFloatingText(player.mapId, {
+              x: mob.x,
+              y: mob.y - 30,
+              text: `+${healed || res.healTargetAmount} (ธาตุเดียวกัน!)`,
+              tone: 'elem_heal',
+            });
+          } else {
+            const dealt = recordDamageAndCheckBossPhase(mob, mDef, player, res.damage, now);
+            const elemTag = res.elementRelation === 'weak' ? ' แพ้ธาตุ!' : res.elementRelation === 'resist' ? ' ต้านธาตุ' : '';
+            const tone = res.isCrit
+              ? 'crit'
+              : res.elementRelation === 'weak'
+                ? 'elem_weak'
+                : res.elementRelation === 'resist'
+                  ? 'elem_resist'
+                  : 'normal';
+            addFloatingText(player.mapId, {
+              x: mob.x,
+              y: mob.y - 30,
+              text: `${dealt}${res.isCrit ? '!' : ''}${elemTag}`,
+              tone,
+            });
+            applyStatusEffectToMob(mob, skill, player.id, now);
+            if (mob.hp <= 0) handleMonsterDeath(mob, player, now);
+          }
         }
       }
     }
@@ -7633,6 +7673,8 @@ function executeResolvedSkill(
 
     const totalScale = (skill.multiplier / hits) * ambushMult * bloodSacrificeBonus * frozenBonus * curseBurstBonus;
 
+    let mobTotalHeal = 0;
+    let lastElemRelation: 'weak' | 'resist' | 'neutral' | 'heal' = 'neutral';
     for (let h = 0; h < hits; h += 1) {
       const res = calculateDamage({
         atkPower: skill.isMagic ? derived.matk : derived.atk + skillAmmoBonus,
@@ -7648,24 +7690,50 @@ function executeResolvedSkill(
       });
       if (!res.isMiss) {
         hitsLanded += 1;
-        mobTotalDmg += res.damage;
-        if (res.isCrit) anyCrit = true;
-        if (res.elementRelation === 'weak') weakTag = ' แพ้ธาตุ!';
+        lastElemRelation = res.elementRelation;
+        if (res.elementRelation === 'heal') {
+          mobTotalHeal += res.healTargetAmount;
+        } else {
+          mobTotalDmg += res.damage;
+          if (res.isCrit) anyCrit = true;
+          if (res.elementRelation === 'weak') weakTag = ' แพ้ธาตุ!';
+          else if (res.elementRelation === 'resist' && !weakTag) weakTag = ' ต้านธาตุ';
+        }
       }
     }
 
     if (hitsLanded === 0) {
       addFloatingText(player.mapId, { x: mob.x, y: mob.y - 26, text: 'MISS', tone: 'miss' });
+    } else if (lastElemRelation === 'heal' && mobTotalHeal > 0) {
+      const healed = Math.min(mob.maxHp - mob.hp, mobTotalHeal);
+      mob.hp = Math.min(mob.maxHp, mob.hp + mobTotalHeal);
+      mob.lastHitAt = now;
+      mob.targetPlayerId = player.id;
+      addFloatingText(player.mapId, {
+        x: mob.x + (Math.random() - 0.5) * 16,
+        y: mob.y - 30,
+        text: `+${healed || mobTotalHeal} (ธาตุเดียวกัน!)`,
+        tone: 'elem_heal',
+      });
     } else {
       const dealt = recordDamageAndCheckBossPhase(mob, mDef, player, mobTotalDmg, now);
       totalDealtAll += dealt;
       const hitBadge = hits > 1 ? ` (${hits}ฮิต)` : '';
       const detTag = detonatedCount > 0 ? ` ระเบิดคำสาปx${detonatedCount}!` : '';
+      const tone = anyCrit
+        ? 'crit'
+        : lastElemRelation === 'weak'
+          ? 'elem_weak'
+          : lastElemRelation === 'resist'
+            ? 'elem_resist'
+            : skill.isMagic
+              ? 'magic'
+              : 'normal';
       addFloatingText(player.mapId, {
         x: mob.x + (Math.random() - 0.5) * 16,
         y: mob.y - 30,
         text: `${dealt}${anyCrit ? '!' : ''}${hitBadge}${weakTag}${detTag}`,
-        tone: anyCrit ? 'crit' : skill.isMagic ? 'magic' : 'normal',
+        tone,
       });
       applyStatusEffectToMob(mob, skill, player.id, now);
       if (mob.hp <= 0) {
@@ -8245,7 +8313,6 @@ setInterval(() => {
                   : 0.9;
           const atkPow = isMagic ? Math.max(20, petBonus.matk * 1.55) : Math.max(18, petBonus.atk * 1.45);
           const elem = skillDef?.element ?? 'ปกติ';
-          const elemRes = getElementMultiplier(elem, tDef.element);
           const dmgRes = calculateDamage({
             atkPower: atkPow,
             targetDef: tDef.def,
@@ -8253,8 +8320,10 @@ setInterval(() => {
             targetFlee: tDef.flee,
             critChance: 0.15,
             critMultiplier: 1.75,
-            skillMultiplier: mult * elemRes.multiplier,
+            skillMultiplier: mult,
             isMagic,
+            attackerElement: elem,
+            targetElement: tDef.element,
           });
           addEffect(mapId, {
             kind: isMagic ? 'projectile' : 'slash',
@@ -8265,16 +8334,36 @@ setInterval(() => {
             color: '#f472b6',
           });
           if (!dmgRes.isMiss) {
-            targetMob.hp = Math.max(0, targetMob.hp - dmgRes.damage);
-            targetMob.lastHitAt = now;
-            targetMob.targetPlayerId = p.id;
-            addFloatingText(mapId, {
-              x: targetMob.x,
-              y: targetMob.y - 28,
-              text: `${skillDef ? `${skillDef.name} ` : ''}-${dmgRes.damage}`,
-              tone: dmgRes.isCrit ? 'crit' : isMagic ? 'magic' : 'normal',
-            });
-            if (targetMob.hp <= 0) handleMonsterDeath(targetMob, p, now);
+            if (dmgRes.elementRelation === 'heal') {
+              targetMob.hp = Math.min(targetMob.maxHp, targetMob.hp + dmgRes.healTargetAmount);
+              targetMob.lastHitAt = now;
+              targetMob.targetPlayerId = p.id;
+              addFloatingText(mapId, {
+                x: targetMob.x,
+                y: targetMob.y - 28,
+                text: `${skillDef ? `${skillDef.name} ` : ''}+${dmgRes.healTargetAmount}`,
+                tone: 'elem_heal',
+              });
+            } else {
+              targetMob.hp = Math.max(0, targetMob.hp - dmgRes.damage);
+              targetMob.lastHitAt = now;
+              targetMob.targetPlayerId = p.id;
+              addFloatingText(mapId, {
+                x: targetMob.x,
+                y: targetMob.y - 28,
+                text: `${skillDef ? `${skillDef.name} ` : ''}-${dmgRes.damage}`,
+                tone: dmgRes.isCrit
+                  ? 'crit'
+                  : dmgRes.elementRelation === 'weak'
+                    ? 'elem_weak'
+                    : dmgRes.elementRelation === 'resist'
+                      ? 'elem_resist'
+                      : isMagic
+                        ? 'magic'
+                        : 'normal',
+              });
+              if (targetMob.hp <= 0) handleMonsterDeath(targetMob, p, now);
+            }
           }
         }
       }
@@ -8361,17 +8450,33 @@ function applyMonsterHit(
   );
   const towerAtkScale = mob.towerOwnerId && mob.towerFloor ? (getTowerFloorDef(mob.towerFloor)?.atkScale ?? 1) : 1;
   const bossEnrageScale = mob.bossEnragedUntil && mob.bossEnragedUntil > now ? 1.22 : 1;
+  const isMagicMob = mDef.behavior === 'kiter';
   const res = calculateDamage({
     atkPower: Math.round(mDef.atk * towerAtkScale * bossEnrageScale),
-    targetDef: derived.def,
+    targetDef: isMagicMob ? derived.mdef : derived.def,
     attackerHit: 85 + mDef.level * 3,
     targetFlee: derived.flee,
     critChance: 0.06,
     skillMultiplier: mult,
-    isMagic: mDef.behavior === 'kiter',
+    isMagic: isMagicMob,
+    attackerElement: mDef.element,
+    targetElement: derived.defenseElement,
+    targetCritResistPct: derived.critResistPct,
+    targetMagicDodgePct: derived.magicDodgePct,
   });
   if (res.isMiss) {
-    addFloatingText(mapId, { x: player.x, y: player.y - 32, text: 'DODGE', tone: 'miss' });
+    addFloatingText(mapId, { x: player.x, y: player.y - 32, text: isMagicMob ? 'MAGIC DODGE' : 'DODGE', tone: 'miss' });
+    return;
+  }
+  if (res.elementRelation === 'heal') {
+    const healed = Math.min(player.maxHp - player.hp, res.healTargetAmount);
+    player.hp = Math.min(player.maxHp, player.hp + res.healTargetAmount);
+    addFloatingText(mapId, {
+      x: player.x,
+      y: player.y - 34,
+      text: `+${healed || res.healTargetAmount} (เกราะธาตุ!)`,
+      tone: 'heal',
+    });
     return;
   }
   let finalDamage = res.damage;
