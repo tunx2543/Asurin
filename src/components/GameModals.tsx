@@ -34,6 +34,7 @@ import {
   getDebiumUpgradeCost,
   getEffectiveCastTimeMs,
   getEffectiveSkillLevel,
+  getActiveEventBuffForPlayer,
   getItemDef,
   getItemUnitWeight,
   getJobActiveSkills,
@@ -62,6 +63,7 @@ import type {
   PartyInfo,
   PlayerState,
   PublicPlayer,
+  ServerEventStateView,
   StatKey,
   StorageVaultView,
   TradeSessionView,
@@ -70,6 +72,7 @@ import { toProxiedEmblemUrl, toProxiedNpcUrl } from '../shared/asuraAssetsCatalo
 import { AsuraItemIcon, AsuraSkillIcon } from './AsuraItemIcon';
 import { BossModal } from './BossModal';
 import { DressroomModal } from './DressroomModal';
+import { EventsModal, type EventsModalActionPayload } from './EventsModal';
 import type { HudModalId } from './GameHUD';
 import { JobsModal } from './JobsModal';
 import { ProfessionsModal } from './ProfessionsModal';
@@ -88,6 +91,7 @@ interface GameModalsProps {
   guild?: GuildInfo | null;
   storage?: StorageVaultView;
   trade?: TradeSessionView | null;
+  eventWorld?: ServerEventStateView | null;
   gachaResults?: GachaRewardResult[] | null;
   settings: ClientSettings;
   activeModal: HudModalId | null;
@@ -182,6 +186,7 @@ interface GameModalsProps {
     goldAmount?: number;
   }) => void;
   onGmCommand: (command: string) => void;
+  onEventAction: (payload: EventsModalActionPayload) => void;
   onResume: () => void;
   onRespawn: () => void;
   onReturnTitle: () => void;
@@ -206,6 +211,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   guild,
   storage,
   trade,
+  eventWorld = null,
   gachaResults = null,
   settings,
   activeModal,
@@ -262,6 +268,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onGuildAction,
   onTradeAction,
   onGmCommand,
+  onEventAction,
   onResume,
   onRespawn,
   onReturnTitle,
@@ -289,6 +296,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
     self.mountRank ?? 0,
     self.skillLevels,
     self.c3UnlockedJobs,
+    getActiveEventBuffForPlayer(self, eventWorld?.activeEventId),
   );
   const spiritTotals = calculateSpiritBonuses(self.collectedSpirits, self.race);
   const activeNpcSpec = activeNpc ? resolveNpcProfile(activeNpc) : null;
@@ -453,6 +461,17 @@ export const GameModals: React.FC<GameModalsProps> = ({
           setWorldMapSlug(slug ?? null);
           onOpenModal('worldmap');
         }}
+      />
+    );
+  }
+
+  if (activeModal === 'events') {
+    return (
+      <EventsModal
+        self={self}
+        eventWorld={eventWorld}
+        onClose={onCloseModal}
+        onEventAction={onEventAction}
       />
     );
   }
@@ -863,6 +882,25 @@ export const GameModals: React.FC<GameModalsProps> = ({
           </div>
 
           <div className="p-5 overflow-y-auto rpg-scroll space-y-4">
+            {/นางนพมาศ|กอบบลิน|ไพ่จับคู่|หลวงตา|วาเลนเซีย|วาเลนติโน่|อาหมวย|เจ๊เบล|คู\s*ทุบ\s*เอง|สาวน้อยขายดอกไม้|ลูกแก้ว|เซียนขุดเหมือง|เชียร์ฟุตบอล|กิจกรรม|เทศกาล/.test(
+              activeNpc.name,
+            ) && (
+              <div className="p-3 rounded-md bg-rose-950/35 border border-rose-500/60 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="text-xs text-rose-100">
+                  <strong className="text-amber-300">{activeNpc.name}</strong> เป็น NPC ประจำเทศกาล/กิจกรรมของอสุรา
+                  <span className="block text-[11px] text-rose-200/80">
+                    เปิดหน้าต่างกิจกรรมเพื่อเช็กอิน ปล่อยเวฟมอนสเตอร์ แลกเหรียญ & แฟชั่น หรือเล่นมินิเกมได้เลย
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenModal('events')}
+                  className="px-3.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer shrink-0"
+                >
+                  เปิดกิจกรรม & เทศกาล [V]
+                </button>
+              </div>
+            )}
             {/* Authentic Asura NPC Script, Bio & Interactive Dialogue Topics */}
             {activeNpcDialogue && (() => {
               const selectedBranch =

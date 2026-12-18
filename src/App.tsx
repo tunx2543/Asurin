@@ -16,6 +16,7 @@ import {
   createDefaultHotbar,
   createDefaultHotbarPage2,
   findJobSkillById,
+  getActiveEventBuffForPlayer,
   getBasicAttackAsuraEffect,
   getEffectiveSkillLevel,
   getJobActiveSkills,
@@ -769,6 +770,7 @@ export default function App() {
       snap.self.mountRank ?? 0,
       snap.self.skillLevels,
       snap.self.c3UnlockedJobs,
+      getActiveEventBuffForPlayer(snap.self, snap.eventWorld?.activeEventId),
     );
     const now = Date.now();
     if (now - lastLocalBasicAttackAtRef.current < Math.max(250, derived.attackCooldownMs - 15)) {
@@ -1097,6 +1099,12 @@ export default function App() {
         setActiveModal((m) => (m === 'wiki' ? null : 'wiki'));
         return;
       }
+      if (code === 'KeyV') {
+        clearInputs();
+        setActiveNpc(null);
+        setActiveModal((m) => (m === 'events' ? null : 'events'));
+        return;
+      }
       if (code === 'KeyB') {
         clearInputs();
         setActiveNpc(null);
@@ -1270,6 +1278,7 @@ export default function App() {
         snap.self.mountRank ?? 0,
         snap.self.skillLevels,
         snap.self.c3UnlockedJobs,
+        getActiveEventBuffForPlayer(snap.self, snap.eventWorld?.activeEventId, now),
       );
       const minGapMs = Math.max(280, Math.round(derived.attackCooldownMs * 0.92));
       if (now - lastAtkAt < minGapMs) return;
@@ -1370,6 +1379,7 @@ export default function App() {
           snap.self.mountRank ?? 0,
           snap.self.skillLevels,
           snap.self.c3UnlockedJobs,
+          getActiveEventBuffForPlayer(snap.self, snap.eventWorld?.activeEventId),
         );
 
         let sx = 0;
@@ -1803,6 +1813,7 @@ export default function App() {
             dungeonRun={snapshot.dungeonRun ?? null}
             party={snapshot.party}
             guild={snapshot.guild}
+            eventWorld={snapshot.eventWorld ?? null}
             selectedMonster={selectedMonster}
             selectedPeer={selectedPeer}
             chatMessages={chatMessages}
@@ -1936,6 +1947,7 @@ export default function App() {
             guild={snapshot.guild}
             storage={snapshot.storage}
             trade={snapshot.trade}
+            eventWorld={snapshot.eventWorld ?? null}
             gachaResults={gachaResults}
             settings={settings}
             activeModal={activeModal}
@@ -1948,6 +1960,14 @@ export default function App() {
             onOpenModal={(m) => {
               setActiveNpc(null);
               setActiveModal(m);
+            }}
+            onEventAction={(payload) => {
+              if (payload.action === 'checkin' || payload.action === 'claim_mission' || payload.action === 'exchange') {
+                soundEngine.playPickup();
+              } else if (payload.action === 'random_ride_roll' || payload.action === 'basic_stat_reset') {
+                soundEngine.playLevelUp();
+              }
+              sendMsg({ type: 'event_action', ...payload });
             }}
             onUpdateSettings={updateSettings}
             onResetKeybinds={resetKeybinds}

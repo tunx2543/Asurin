@@ -2421,6 +2421,15 @@ export const SystemsModal: React.FC<SystemsModalProps> = ({
                     'กำลังโหลด...'
                   )}
                 </div>
+                {onOpenModal && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal('events')}
+                    className="px-3 py-1 rounded bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs cursor-pointer"
+                  >
+                    เปิดหน้าต่างร่วมกิจกรรม & เทศกาล [V]
+                  </button>
+                )}
               </div>
 
               <div className="flex flex-wrap gap-1.5">

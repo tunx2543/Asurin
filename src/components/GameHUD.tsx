@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Backpack,
   BookOpen,
+  CalendarHeart,
   ChevronDown,
   ChevronUp,
   Crown,
@@ -64,8 +65,10 @@ import type {
   PartyInfo,
   PlayerState,
   PublicPlayer,
+  ServerEventStateView,
   WeaponElement,
 } from '../shared/types';
+import { getSeasonalEventForDate } from '../shared/asuraEventsData';
 import { AsuraItemIcon, AsuraSkillIcon } from './AsuraItemIcon';
 import { CharacterPreviewCanvas } from './CharacterPreviewCanvas';
 
@@ -76,6 +79,7 @@ export type HudModalId =
   | 'jobs'
   | 'dressroom'
   | 'wiki'
+  | 'events'
   | 'bosses'
   | 'worldmap'
   | 'professions'
@@ -99,6 +103,7 @@ interface GameHUDProps {
   dungeonRun?: DungeonRunView | null;
   party?: PartyInfo | null;
   guild?: GuildInfo | null;
+  eventWorld?: ServerEventStateView | null;
   selectedMonster: MonsterEntity | null;
   selectedPeer?: PublicPlayer | null;
   chatMessages: ChatMessage[];
@@ -144,6 +149,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   dungeonRun = null,
   party,
   guild,
+  eventWorld = null,
   selectedMonster,
   selectedPeer,
   chatMessages,
@@ -334,6 +340,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     { id: 'premiumshop', label: 'ร้านค้าโซล', keyHint: '', icon: <Store className="w-3.5 h-3.5 text-[#f6d97a]" /> },
     { id: 'professions', label: 'การงาน 20 สาย', keyHint: 'P', icon: <Hammer className="w-3.5 h-3.5 text-emerald-300" /> },
     { id: 'systems', label: 'ตีบวก/จุติ/คู่หู', keyHint: 'U', icon: <Sparkles className="w-3.5 h-3.5 text-fuchsia-300" /> },
+    { id: 'events', label: 'กิจกรรม & เทศกาล', keyHint: 'V', icon: <CalendarHeart className="w-3.5 h-3.5 text-rose-300" /> },
     { id: 'bosses', label: 'ดันเจี้ยน & บอส', keyHint: 'B', icon: <Skull className="w-3.5 h-3.5 text-red-400" />, badge: aliveWorldBossCount || undefined },
     { id: 'worldmap', label: 'แผนที่ 257 แมพ', keyHint: 'G', icon: <Globe className="w-3.5 h-3.5 text-sky-300" /> },
     { id: 'wiki', label: 'สารานุกรม Wiki', keyHint: 'K', icon: <Library className="w-3.5 h-3.5 text-sky-200" /> },
@@ -827,6 +834,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   >
                     <Save className="w-3.5 h-3.5" />
                     <span className="hidden lg:inline">เซฟ</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="กิจกรรม & เทศกาลอสุรา [V]"
+                    onClick={() => onToggleModal('events')}
+                    className="h-7 sm:h-8 px-1.5 sm:px-2 rounded-md bg-rose-900/80 hover:bg-rose-800 border border-rose-400/60 text-rose-100 text-[10px] font-bold flex items-center gap-1 cursor-pointer backdrop-blur-xs"
+                  >
+                    <CalendarHeart className="w-3.5 h-3.5 text-amber-300" />
+                    <span className="hidden lg:inline">
+                      {eventWorld?.seasonLabel ? 'กิจกรรม [V]' : `${getSeasonalEventForDate().shortName}`}
+                    </span>
                   </button>
                   <button
                     type="button"

@@ -17,6 +17,10 @@ import { ASURA_GATHER_TABLE, ASURA_PROFESSIONS } from './professionsData';
 import { DEBIUM_UPGRADE_TABLE, WIKI_MONSTERS } from './wikiCatalog';
 import { WIKI_ITEMS_FULL } from './wikiItemsCatalog';
 import {
+  type AsuraEventBuffSpec,
+  getAsuraEventById,
+} from './asuraEventsData';
+import {
   C3_AWAKEN_COST_GOLD,
   C3_JOB_CONFIGS,
   C3_MIN_LEVEL,
@@ -1287,6 +1291,29 @@ export function getPetBonusSummary(
   };
 }
 
+export function getActiveEventBuffForPlayer(
+  player: Pick<PlayerState, 'eventState'> | null | undefined,
+  activeEventId?: string | null,
+  nowMs: number = Date.now(),
+): AsuraEventBuffSpec {
+  const ev = activeEventId ? getAsuraEventById(activeEventId) : undefined;
+  const b = ev?.buff;
+  const hasCampfire = Boolean(player?.eventState?.campfireBuffUntil && player.eventState.campfireBuffUntil > nowMs);
+  return {
+    expPct: (b?.expPct ?? 0) + (hasCampfire ? 10 : 0),
+    dropPct: b?.dropPct ?? 0,
+    goldPct: b?.goldPct ?? 0,
+    atkPct: (b?.atkPct ?? 0) + (hasCampfire ? 5 : 0),
+    matkPct: (b?.matkPct ?? 0) + (hasCampfire ? 5 : 0),
+    defPct: b?.defPct ?? 0,
+    maxHpPct: b?.maxHpPct ?? 0,
+    moveSpeedPct: b?.moveSpeedPct ?? 0,
+    critPct: b?.critPct ?? 0,
+    hpRegenFlat: (b?.hpRegenFlat ?? 0) + (hasCampfire ? 25 : 0),
+    mpRegenFlat: (b?.mpRegenFlat ?? 0) + (hasCampfire ? 15 : 0),
+  };
+}
+
 export function calculateDerivedStats(
   baseStats: BaseStats,
   level: number,
@@ -1300,6 +1327,7 @@ export function calculateDerivedStats(
   mountRank = 0,
   skillLevels?: Record<string, number>,
   c3UnlockedJobs?: JobId[],
+  eventBonus?: Partial<AsuraEventBuffSpec> | null,
 ): DerivedStats {
   const job = CLASSES[classId] ?? CLASSES.cadet;
   const race = raceOverride ?? job.race;
@@ -1327,11 +1355,22 @@ export function calculateDerivedStats(
   const tierBonusMp = job.tier === 'T2' ? 80 : job.tier === 'T1' ? 25 : 0;
   const tierBonusOffense = job.tier === 'T2' ? 20 : job.tier === 'T1' ? 8 : 0;
 
+  const evMaxHpPct = eventBonus?.maxHpPct ?? 0;
+  const evAtkPct = eventBonus?.atkPct ?? 0;
+  const evMatkPct = eventBonus?.matkPct ?? 0;
+  const evDefPct = eventBonus?.defPct ?? 0;
+  const evMoveSpeedPct = eventBonus?.moveSpeedPct ?? 0;
+  const evCritPct = eventBonus?.critPct ?? 0;
+  const evHpRegen = eventBonus?.hpRegenFlat ?? 0;
+  const evMpRegen = eventBonus?.mpRegenFlat ?? 0;
+  const evExpPct = eventBonus?.expPct ?? 0;
+  const evDropPct = eventBonus?.dropPct ?? 0;
+
   const maxHp = Math.round(
     (110 + level * 26 + vit * 14 + tierBonusHp + spirit.hpMax + eq.extraDerived.maxHp + petBonus.maxHp + passive.maxHpFlat) *
       mountMult *
       c3VitalMult *
-      (1 + eq.debiumBonuses.maxHpPct / 100),
+      (1 + (eq.debiumBonuses.maxHpPct + evMaxHpPct) / 100),
   );
   const maxMp = Math.round(
     (50 + level * 10 + int * 9 + tierBonusMp + spirit.mpMax + eq.extraDerived.maxMp + passive.maxMpFlat) *
@@ -1340,20 +1379,21 @@ export function calculateDerivedStats(
 
   const rawAtk =
     (10 + level * 2.5 + str * 2.4 + dex * 0.7 + eq.atk + tierBonusOffense + spirit.atk + eq.extraDerived.atk + petBonus.atk) *
-    (1 + (passive.atkPct + eq.debiumBonuses.atkPct) / 100);
+    (1 + (passive.atkPct + eq.debiumBonuses.atkPct + evAtkPct) / 100);
   const rawMatk =
     (10 + level * 2.5 + int * 2.8 + dex * 0.5 + eq.matk + tierBonusOffense + spirit.matk + eq.extraDerived.matk + petBonus.matk) *
-    (1 + (passive.matkPct + eq.debiumBonuses.matkPct) / 100);
+    (1 + (passive.matkPct + eq.debiumBonuses.matkPct + evMatkPct) / 100);
   const rawDef =
-    4 +
-    level * 1.2 +
-    vit * 1.3 +
-    eq.def +
-    eq.debiumBonuses.defFlat +
-    Math.round(spirit.def * 0.25) +
-    eq.extraDerived.def +
-    petBonus.def +
-    passive.defFlat;
+    (4 +
+      level * 1.2 +
+      vit * 1.3 +
+      eq.def +
+      eq.debiumBonuses.defFlat +
+      Math.round(spirit.def * 0.25) +
+      eq.extraDerived.def +
+      petBonus.def +
+      passive.defFlat) *
+    (1 + evDefPct / 100);
   const rawMdef =
     4 +
     level * 1.1 +
@@ -1487,7 +1527,7 @@ export function calculateDerivedStats(
       Math.max(0, luk - 5) * 0.0045 +
       critBonus +
       (isC3Awakened ? 0.04 : 0) +
-      (spirit.critPct + eq.extraDerived.critPct + petBonus.critPct + passive.critPct) / 100,
+      (spirit.critPct + eq.extraDerived.critPct + petBonus.critPct + passive.critPct + evCritPct) / 100,
   );
   const critMultiplier =
     1.65 +
@@ -1516,7 +1556,7 @@ export function calculateDerivedStats(
   const mountBonus = fashion?.mountId ? 44 + (mountTier?.speedBonus ?? 0) : 0;
   const moveSpeed = Math.min(
     480,
-    Math.round((192 + agi * 1.9 + mountBonus + eq.moveSpeedBonus) * speedScale * (1 + passive.moveSpeedPct / 100)),
+    Math.round((192 + agi * 1.9 + mountBonus + eq.moveSpeedBonus) * speedScale * (1 + (passive.moveSpeedPct + evMoveSpeedPct) / 100)),
   );
   const maxWeight = calculateMaxWeight(baseStats, level, activePet, 0);
 
@@ -1556,10 +1596,10 @@ export function calculateDerivedStats(
     critResistPct,
     statusResistPct,
     magicDodgePct,
-    hpRegenBonus: eq.extraDerived.hpRegen + eq.debiumBonuses.hpRegenFlat + petBonus.hpRegen + passive.hpRegenFlat + extraHpRegen,
-    mpRegenBonus: eq.extraDerived.mpRegen + eq.debiumBonuses.mpRegenFlat + petBonus.mpRegen + passive.mpRegenFlat + extraMpRegen,
-    expRatePct: eq.extraDerived.expRate + eq.debiumBonuses.expRatePct,
-    dropRatePct: Number((eq.extraDerived.dropRate + eq.debiumBonuses.dropRatePct + petBonus.dropRatePct + Math.max(0, luk - 5) * 0.2).toFixed(1)),
+    hpRegenBonus: eq.extraDerived.hpRegen + eq.debiumBonuses.hpRegenFlat + petBonus.hpRegen + passive.hpRegenFlat + extraHpRegen + evHpRegen,
+    mpRegenBonus: eq.extraDerived.mpRegen + eq.debiumBonuses.mpRegenFlat + petBonus.mpRegen + passive.mpRegenFlat + extraMpRegen + evMpRegen,
+    expRatePct: eq.extraDerived.expRate + eq.debiumBonuses.expRatePct + evExpPct,
+    dropRatePct: Number((eq.extraDerived.dropRate + eq.debiumBonuses.dropRatePct + petBonus.dropRatePct + Math.max(0, luk - 5) * 0.2 + evDropPct).toFixed(1)),
     castSpeedPct,
     defenseElement,
   };

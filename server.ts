@@ -117,6 +117,7 @@ import {
   getPetUnlockedSlotCount,
   getPowderForSnackItemId,
   getRequiredAmmoKind,
+  getActiveEventBuffForPlayer,
   getSkillEffectiveStats,
   getTakoSnackIdsByTier,
   getWeaponTwoHandedConflict,
@@ -155,6 +156,15 @@ import {
   getBossSkillPatterns,
   getDungeonDef,
 } from './src/shared/asuraDungeonsData';
+import {
+  ASURA_EVENTS,
+  ASURA_EVENT_EXCHANGE_OFFERS,
+  EVENT_CURRENCY_ITEMS,
+  EVENT_TITLES,
+  RANDOM_RIDE_MOUNT_POOL,
+  getAsuraEventById,
+  getSeasonalEventForDate,
+} from './src/shared/asuraEventsData';
 import type {
   BossSkillPattern,
   BossStatusEntry,
@@ -180,10 +190,12 @@ import type {
   MarketListing,
   MonsterEntity,
   PartyInfo,
+  PlayerEventState,
   PlayerState,
   PublicPlayer,
   PvpDuelView,
   RankingEntry,
+  ServerEventStateView,
   ServerMessage,
   ServerRankingsView,
   SkillDef,
@@ -276,6 +288,79 @@ interface ServerDuelSession {
 
 const mobDamageMap = new Map<string, Record<string, { playerName: string; damage: number }>>();
 const temporaryMobUids = new Set<string>();
+const eventMobUids = new Set<string>();
+const matchCardSessions = new Map<string, { startedAt: number; eventId: string }>();
+
+const initialSeasonEvent = getSeasonalEventForDate(Date.now());
+const serverEventRuntime: {
+  activeEventId: string;
+  activeWaveMapId?: MapId;
+  waveSpawnedAt: number;
+  lastWaveSpawnAt: number;
+} = {
+  activeEventId: initialSeasonEvent.id,
+  activeWaveMapId: undefined,
+  waveSpawnedAt: 0,
+  lastWaveSpawnAt: 0,
+};
+
+function ensurePlayerEventState(player: PlayerState, now: number = Date.now()): PlayerEventState {
+  const today = getTodayDateKey(now);
+  if (!player.eventState) {
+    player.eventState = {
+      dailyDateKey: today,
+      dailyCheckinEventIds: [],
+      eventKillsById: {},
+      claimedEventMissionIds: [],
+      matchCardPlaysToday: 0,
+      matchCardWinsTotal: 0,
+    };
+  }
+  if (player.eventState.dailyDateKey !== today) {
+    player.eventState.dailyDateKey = today;
+    player.eventState.dailyCheckinEventIds = [];
+    player.eventState.matchCardPlaysToday = 0;
+  }
+  if (!Array.isArray(player.eventState.dailyCheckinEventIds)) player.eventState.dailyCheckinEventIds = [];
+  if (!player.eventState.eventKillsById || typeof player.eventState.eventKillsById !== 'object') {
+    player.eventState.eventKillsById = {};
+  }
+  if (!Array.isArray(player.eventState.claimedEventMissionIds)) player.eventState.claimedEventMissionIds = [];
+  if (typeof player.eventState.matchCardPlaysToday !== 'number') player.eventState.matchCardPlaysToday = 0;
+  if (typeof player.eventState.matchCardWinsTotal !== 'number') player.eventState.matchCardWinsTotal = 0;
+  return player.eventState;
+}
+
+function countAliveEventMobs(mapId?: MapId): number {
+  let count = 0;
+  const targets = mapId ? [mapId] : (Object.keys(monstersByMap) as MapId[]);
+  for (const mId of targets) {
+    for (const mob of monstersByMap[mId] ?? []) {
+      if (mob.alive && eventMobUids.has(mob.uid)) count += 1;
+    }
+  }
+  return count;
+}
+
+function buildServerEventWorldView(): ServerEventStateView {
+  const autoEv = getSeasonalEventForDate(Date.now());
+  const activeEv = getAsuraEventById(serverEventRuntime.activeEventId) ?? autoEv;
+  const aliveWaveCount = countAliveEventMobs(serverEventRuntime.activeWaveMapId);
+  if (aliveWaveCount === 0) {
+    serverEventRuntime.activeWaveMapId = undefined;
+  }
+  return {
+    currentAutoFestivalId: autoEv.id,
+    activeEventId: activeEv.id,
+    activeEventName: activeEv.name,
+    seasonLabel: activeEv.seasonLabel,
+    buffSummary: activeEv.buffSummary,
+    activeWaveMapId: aliveWaveCount > 0 ? serverEventRuntime.activeWaveMapId : undefined,
+    activeWaveAliveCount: aliveWaveCount,
+    waveSpawnedAt: aliveWaveCount > 0 ? serverEventRuntime.waveSpawnedAt : undefined,
+  };
+}
+
 const towerRunsByPlayerId = new Map<string, TowerRunRuntime>();
 const dungeonRunsById = new Map<string, DungeonRunRuntime>();
 const dungeonInstanceByPlayerId = new Map<string, string>();
@@ -1157,12 +1242,13 @@ function ensureAndConsumeAmmo(
 }
 
 function refreshPlayerVitals(player: PlayerState) {
+  const now = Date.now();
   const derived = calculateDerivedStats(
     player.baseStats,
     player.level,
     player.equipped,
     player.classId,
-    player.buffUntil > Date.now() ? (player.activeBuffProfile ?? true) : false,
+    player.buffUntil > now ? (player.activeBuffProfile ?? true) : false,
     player.collectedSpirits,
     player.race,
     player.fashion,
@@ -1170,6 +1256,7 @@ function refreshPlayerVitals(player: PlayerState) {
     player.mountRank ?? 0,
     player.skillLevels,
     player.c3UnlockedJobs,
+    getActiveEventBuffForPlayer(player, serverEventRuntime.activeEventId, now),
   );
   player.maxHp = derived.maxHp;
   player.maxMp = derived.maxMp;
@@ -1965,6 +2052,7 @@ function applyPvpAndSiegeHit(
       target.mountRank ?? 0,
       target.skillLevels,
       target.c3UnlockedJobs,
+      getActiveEventBuffForPlayer(target, serverEventRuntime.activeEventId, now),
     );
     const pvpRaw = Math.max(8, Math.round((rawPower - (isMagic ? tDerived.mdef : tDerived.def) * 0.45) * 0.35));
     const dmg = Math.max(5, pvpRaw);
@@ -2017,6 +2105,11 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     return;
   }
 
+  const isEventMob = eventMobUids.has(mob.uid);
+  if (isEventMob) {
+    eventMobUids.delete(mob.uid);
+  }
+
   if (mob.dungeonInstanceId) {
     mobDamageMap.delete(mob.uid);
     checkDungeonStageClear(mob.dungeonInstanceId, now);
@@ -2027,7 +2120,9 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     killerAct.totalBossKills += 1;
   }
 
-  const goldDrop = mDef.goldMin + Math.floor(Math.random() * (mDef.goldMax - mDef.goldMin + 1));
+  const killerEventBuff = getActiveEventBuffForPlayer(killer, serverEventRuntime.activeEventId, now);
+  const rawGoldDrop = mDef.goldMin + Math.floor(Math.random() * (mDef.goldMax - mDef.goldMin + 1));
+  const goldDrop = Math.max(1, Math.round(rawGoldDrop * (1 + (killerEventBuff.goldPct ?? 0) / 100)));
 
   // Find nearby party members on the same map for shared EXP and quest kill sync
   const party = killer.partyId ? parties.get(killer.partyId) : undefined;
@@ -2047,7 +2142,13 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     }
   }
 
+  const activeEvDef = getAsuraEventById(serverEventRuntime.activeEventId);
   for (const receiver of partyReceivers) {
+    const evState = ensurePlayerEventState(receiver, now);
+    if (activeEvDef) {
+      const bonusStep = isEventMob || mob.mapId === activeEvDef.battleMapId ? 1 : 1;
+      evState.eventKillsById[activeEvDef.id] = (evState.eventKillsById[activeEvDef.id] ?? 0) + bonusStep;
+    }
     for (const qp of receiver.quests) {
       if (qp.status !== 'active') continue;
       const qDef = QUESTS.find((q) => q.id === qp.questId);
@@ -2060,7 +2161,7 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     }
   }
 
-  // Grant EXP (with Soul Gem / Fusion EXP bonus + Party bonus) & Pet EXP
+  // Grant EXP (with Soul Gem / Fusion EXP bonus + Event Buff + Party bonus) & Pet EXP
   const killerDerived = calculateDerivedStats(
     killer.baseStats,
     killer.level,
@@ -2074,6 +2175,7 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     killer.mountRank ?? 0,
     killer.skillLevels,
     killer.c3UnlockedJobs,
+    killerEventBuff,
   );
   const siegeExpBonus = hasCastleSiegeBuff(killer) ? SIEGE_CASTLE_BONUS.expPct : 0;
   const marvelExpBonus =
@@ -2417,6 +2519,24 @@ function handleMonsterDeath(mob: MonsterEntity, killer: PlayerState, now: number
     }
   }
 
+  // Seasonal Event & Festival Currency Drops (เหรียญกิจกรรม / ชิ้นส่วนลูกแก้ว / ของเทศกาล)
+  if (isEventMob || mDef.isBoss || Math.random() <= 0.28 * lukFactor) {
+    spawnGroundDrop(EVENT_CURRENCY_ITEMS.COIN, isEventMob || mDef.isBoss);
+    if (mDef.isBoss) {
+      spawnGroundDrop(EVENT_CURRENCY_ITEMS.COIN, true);
+    }
+  }
+  if (mDef.isBoss ? Math.random() <= 0.48 : Math.random() <= 0.1 * lukFactor) {
+    spawnGroundDrop(EVENT_CURRENCY_ITEMS.ORB_SHARD, mDef.isBoss);
+  }
+  if (serverEventRuntime.activeEventId === 'event_china_new_year' && (isEventMob || Math.random() <= 0.14)) {
+    spawnGroundDrop('wiki_20185', isEventMob);
+  } else if (serverEventRuntime.activeEventId === 'festival_valentine' && (isEventMob || Math.random() <= 0.16)) {
+    spawnGroundDrop('wiki_20016', isEventMob);
+  } else if (serverEventRuntime.activeEventId === 'festival_loy_krathong' && (isEventMob || Math.random() <= 0.18)) {
+    spawnGroundDrop('wiki_10445', isEventMob);
+  }
+
   // Buffy's "หนูขี้เกียจเก็บของ" Auto-Loot immediately collects drops around the killer
   if (killer.autoLootUntil && killer.autoLootUntil > now) {
     autoCollectDropsForPlayer(killer, 260);
@@ -2686,6 +2806,32 @@ function hydrateSavedPlayer(
     base.mutedUntil = Math.floor(saved.mutedUntil);
   }
   base.activityStats = ensureFreshDailyActivityStats(saved.activityStats);
+  if (saved.eventState && typeof saved.eventState === 'object') {
+    base.eventState = {
+      dailyDateKey: typeof saved.eventState.dailyDateKey === 'string' ? saved.eventState.dailyDateKey : getTodayDateKey(),
+      dailyCheckinEventIds: Array.isArray(saved.eventState.dailyCheckinEventIds)
+        ? saved.eventState.dailyCheckinEventIds.filter((x) => typeof x === 'string')
+        : [],
+      eventKillsById:
+        saved.eventState.eventKillsById && typeof saved.eventState.eventKillsById === 'object'
+          ? { ...saved.eventState.eventKillsById }
+          : {},
+      claimedEventMissionIds: Array.isArray(saved.eventState.claimedEventMissionIds)
+        ? saved.eventState.claimedEventMissionIds.filter((x) => typeof x === 'string')
+        : [],
+      matchCardPlaysToday:
+        typeof saved.eventState.matchCardPlaysToday === 'number' ? Math.max(0, Math.floor(saved.eventState.matchCardPlaysToday)) : 0,
+      matchCardWinsTotal:
+        typeof saved.eventState.matchCardWinsTotal === 'number' ? Math.max(0, Math.floor(saved.eventState.matchCardWinsTotal)) : 0,
+      ...(typeof saved.eventState.lastBasicResetDateKey === 'string'
+        ? { lastBasicResetDateKey: saved.eventState.lastBasicResetDateKey }
+        : {}),
+      ...(typeof saved.eventState.campfireBuffUntil === 'number'
+        ? { campfireBuffUntil: saved.eventState.campfireBuffUntil }
+        : {}),
+    };
+  }
+  ensurePlayerEventState(base, Date.now());
   base.activeDuelId = null;
   if (base.mapId === 'trial_tower' || base.mapId === 'guild_siege') {
     base.mapId = 'town';
@@ -2729,6 +2875,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     player.partyId = null;
     player.activeDuelId = null;
     player.activityStats = ensureFreshDailyActivityStats(player.activityStats, now);
+    ensurePlayerEventState(player, now);
 
     if (!hydrated && msg.trialLv45) {
       player.level = 45;
@@ -2802,6 +2949,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         marketListings: serverDb.getMarketListings(),
         mailbox: getMailboxForPlayer(player),
         rankings: cachedRankings,
+        eventWorld: buildServerEventWorldView(),
       },
     });
     broadcastChat({
@@ -2897,6 +3045,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         player.mountRank ?? 0,
         player.skillLevels,
         player.c3UnlockedJobs,
+        getActiveEventBuffForPlayer(player, serverEventRuntime.activeEventId, now),
       );
       if (now - player.lastAttackAt < derived.attackCooldownMs) return;
 
@@ -3122,6 +3271,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
         player.mountRank ?? 0,
         player.skillLevels,
         player.c3UnlockedJobs,
+        getActiveEventBuffForPlayer(player, serverEventRuntime.activeEventId, now),
       );
       const eqDex = getEquipmentStatTotals(player.equipped).bonusStats.dex;
       const castMs = getEffectiveCastTimeMs(baseSkill.castTimeMs, player.baseStats.dex + eqDex, derived.castSpeedPct ?? 0);
@@ -3334,6 +3484,54 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       const invItem = player.inventory[idx];
       const def = getItemDef(invItem.itemId);
       if (!def) return;
+
+      if (
+        invItem.itemId === EVENT_CURRENCY_ITEMS.COIN ||
+        invItem.itemId === EVENT_CURRENCY_ITEMS.TICKET ||
+        invItem.itemId === EVENT_CURRENCY_ITEMS.PREMIUM_TICKET ||
+        invItem.itemId === EVENT_CURRENCY_ITEMS.ORB_SHARD ||
+        invItem.itemId === EVENT_CURRENCY_ITEMS.ORB_RECIPE
+      ) {
+        sendTo(ws, {
+          type: 'notice',
+          text: `${def.name} เป็นไอเทมแลกรางวัลกิจกรรม — เปิดหน้าต่าง [กิจกรรม & เทศกาล (V)] เพื่อนำไปแลกชุดแฟชั่นหรือของรางวัล`,
+          tone: 'info',
+        });
+        return;
+      }
+
+      if (invItem.itemId === 'wiki_20185') {
+        const rewardGold = 888 + Math.floor(Math.random() * 3001);
+        const bonusCoins = 1 + Math.floor(Math.random() * 3);
+        if (!canAddItemsToInventory(player, [{ itemId: EVENT_CURRENCY_ITEMS.COIN, qty: bonusCoins }])) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องว่างก่อนเปิดอั่งเปา', tone: 'warning' });
+          return;
+        }
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        player.gold += rewardGold;
+        addItemToInventory(player, EVENT_CURRENCY_ITEMS.COIN, bonusCoins, 0);
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 75, color: '#ef4444' });
+        sendTo(ws, {
+          type: 'notice',
+          text: `เปิดอั่งเปาตรุษจีนอย่างดี ได้รับ ${rewardGold.toLocaleString()} G + เหรียญกิจกรรม ×${bonusCoins}!`,
+          tone: 'success',
+        });
+        break;
+      }
+
+      if (invItem.itemId === 'wiki_20016') {
+        invItem.quantity -= 1;
+        if (invItem.quantity <= 0) player.inventory.splice(idx, 1);
+        player.hp = Math.min(player.maxHp, player.hp + 850);
+        player.mp = Math.min(player.maxMp, player.mp + 350);
+        player.buffUntil = Math.max(player.buffUntil, now + 3 * 60_000);
+        if (!player.activeBuffProfile) player.activeBuffProfile = 'holy_ward';
+        refreshPlayerVitals(player);
+        addEffect(player.mapId, { kind: 'buff', asuraEffectName: 'cast_buff', x: player.x, y: player.y, radius: 70, color: '#f472b6' });
+        sendTo(ws, { type: 'notice', text: 'ทานช็อคโกแลตวันวาเลนไทน์! ฟื้นฟูพลังและรับบัฟแห่งความรัก 3 นาที', tone: 'success' });
+        break;
+      }
 
       if (invItem.itemId === 'wiki_40508' || invItem.itemId === 'wiki_40509') {
         const reqAmmo = getRequiredAmmoKind(player.equipped.weapon?.itemId);
@@ -7520,6 +7718,463 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       });
       break;
     }
+
+    case 'event_action': {
+      const evState = ensurePlayerEventState(player, now);
+      const today = getTodayDateKey(now);
+
+      if (msg.action === 'activate') {
+        const targetEv = msg.eventId ? getAsuraEventById(msg.eventId) : undefined;
+        if (!targetEv) {
+          sendTo(ws, { type: 'notice', text: 'ไม่พบข้อมูลกิจกรรมหรือเทศกาลที่เลือก', tone: 'warning' });
+          return;
+        }
+        serverEventRuntime.activeEventId = targetEv.id;
+        for (const sess of sessions.values()) {
+          if (sess.player) refreshPlayerVitals(sess.player);
+        }
+        broadcastChat({
+          id: nextUid('chat'),
+          channel: 'system',
+          sender: 'ประกาศเทศกาล',
+          text: `[กิจกรรมอสุรา] ${player.name} เปิดใช้งาน "${targetEv.name}" — ${targetEv.buffSummary}!`,
+          timestamp: now,
+        });
+        sendTo(ws, { type: 'notice', text: `เปิดใช้งาน "${targetEv.name}" แล้ว!`, tone: 'success' });
+        return;
+      }
+
+      if (msg.action === 'checkin') {
+        const ev = getAsuraEventById(msg.eventId ?? serverEventRuntime.activeEventId);
+        if (!ev) return;
+        if (evState.dailyCheckinEventIds.includes(ev.id)) {
+          sendTo(ws, { type: 'notice', text: `รับของขวัญเช็กอินประจำวัน "${ev.shortName}" ไปแล้ว`, tone: 'info' });
+          return;
+        }
+        const rewardItems = ev.dailyCheckinReward.items.slice();
+        if (ev.dailyCheckinReward.coins > 0) {
+          rewardItems.push({ itemId: EVENT_CURRENCY_ITEMS.COIN, qty: ev.dailyCheckinReward.coins });
+        }
+        if (!canAddItemsToInventory(player, rewardItems)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องก่อนรับรางวัลเทศกาล', tone: 'warning' });
+          return;
+        }
+        evState.dailyCheckinEventIds.push(ev.id);
+        player.gold += ev.dailyCheckinReward.gold;
+        for (const rItem of rewardItems) {
+          addItemToInventory(player, rItem.itemId, rItem.qty, 0);
+        }
+        if (EVENT_TITLES[ev.id]) {
+          if (!player.unlockedTitles) player.unlockedTitles = [];
+          if (!player.unlockedTitles.includes(EVENT_TITLES[ev.id])) {
+            player.unlockedTitles.push(EVENT_TITLES[ev.id]);
+          }
+        }
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 75, color: '#fbbf24' });
+        persistPlayer(player, true);
+        sendTo(ws, {
+          type: 'notice',
+          text: `เช็กอิน "${ev.shortName}" สำเร็จ! (+${ev.dailyCheckinReward.gold.toLocaleString()} G · เหรียญกิจกรรม ×${ev.dailyCheckinReward.coins})`,
+          tone: 'success',
+        });
+        return;
+      }
+
+      if (msg.action === 'claim_mission') {
+        const mission = ASURA_EVENTS.flatMap((e) => e.missions).find((m) => m.id === msg.missionId);
+        if (!mission) return;
+        const claimKey = `${today}::${mission.id}`;
+        if (evState.claimedEventMissionIds.includes(claimKey)) {
+          sendTo(ws, { type: 'notice', text: 'รับรางวัลภารกิจกิจกรรมนี้วันนี้ไปแล้ว', tone: 'info' });
+          return;
+        }
+        const playerAct = getPlayerActivity(player, now);
+        let progress = 0;
+        if (mission.kind === 'event_kills') {
+          progress = evState.eventKillsById[mission.eventId] ?? 0;
+        } else if (mission.kind === 'total_kills') {
+          progress = playerAct.dailyKills;
+        } else if (mission.kind === 'boss_kills') {
+          progress = playerAct.dailyBossKills;
+        } else if (mission.kind === 'matchcard_wins') {
+          progress = evState.matchCardWinsTotal;
+        } else if (mission.kind === 'daily_checkin') {
+          progress = evState.dailyCheckinEventIds.includes(mission.eventId) ? 1 : 0;
+        }
+        if (progress < mission.target) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `ความคืบหน้ายังไม่ครบ (${progress}/${mission.target})`,
+            tone: 'warning',
+          });
+          return;
+        }
+        const itemsToGive: Array<{ itemId: string; qty: number }> = [...(mission.rewardItems ?? [])];
+        if (mission.rewardCoins > 0) {
+          itemsToGive.push({ itemId: EVENT_CURRENCY_ITEMS.COIN, qty: mission.rewardCoins });
+        }
+        if (mission.rewardTickets && mission.rewardTickets > 0) {
+          itemsToGive.push({ itemId: EVENT_CURRENCY_ITEMS.TICKET, qty: mission.rewardTickets });
+        }
+        if (!canAddItemsToInventory(player, itemsToGive)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องก่อนรับรางวัลภารกิจ', tone: 'warning' });
+          return;
+        }
+        evState.claimedEventMissionIds.push(claimKey);
+        player.gold += mission.rewardGold;
+        for (const it of itemsToGive) {
+          addItemToInventory(player, it.itemId, it.qty, 0);
+        }
+        const evTitle = EVENT_TITLES[mission.eventId];
+        if (evTitle) {
+          if (!player.unlockedTitles) player.unlockedTitles = [];
+          if (!player.unlockedTitles.includes(evTitle)) {
+            player.unlockedTitles.push(evTitle);
+          }
+        }
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 75, color: '#fbbf24' });
+        persistPlayer(player, true);
+        sendTo(ws, {
+          type: 'notice',
+          text: `สำเร็จภารกิจ "${mission.title}"! (+${mission.rewardGold.toLocaleString()} G · เหรียญกิจกรรม ×${mission.rewardCoins})`,
+          tone: 'success',
+        });
+        return;
+      }
+
+      if (msg.action === 'exchange') {
+        const offer = ASURA_EVENT_EXCHANGE_OFFERS.find((o) => o.id === msg.offerId);
+        if (!offer) return;
+        const coinsHave = countInventoryItem(player, EVENT_CURRENCY_ITEMS.COIN);
+        const ticketsHave = countInventoryItem(player, EVENT_CURRENCY_ITEMS.TICKET);
+        const orbsHave = countInventoryItem(player, EVENT_CURRENCY_ITEMS.ORB_SHARD);
+        const needCoins = offer.costCoins ?? 0;
+        const needTickets = offer.costTickets ?? 0;
+        const needOrbs = offer.costOrbs ?? 0;
+        if (coinsHave < needCoins || ticketsHave < needTickets || orbsHave < needOrbs) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `ไอเทมแลกไม่พอ (ต้องการ เหรียญ ${coinsHave}/${needCoins}${needTickets ? ` · ตั๋ว ${ticketsHave}/${needTickets}` : ''}${needOrbs ? ` · ลูกแก้ว ${orbsHave}/${needOrbs}` : ''})`,
+            tone: 'warning',
+          });
+          return;
+        }
+        if (offer.rewardFashionKey && player.ownedFashionKeys.includes(offer.rewardFashionKey)) {
+          sendTo(ws, { type: 'notice', text: `คุณมีแฟชั่น "${offer.rewardFashionName ?? offer.title}" อยู่ในห้องลองชุดแล้ว`, tone: 'info' });
+          return;
+        }
+        if (offer.rewardItemId && !canAddItemsToInventory(player, [{ itemId: offer.rewardItemId, qty: offer.rewardQty ?? 1 }])) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องก่อนแลกรางวัล', tone: 'warning' });
+          return;
+        }
+        if (
+          !consumeInventoryItem(player, EVENT_CURRENCY_ITEMS.COIN, needCoins) ||
+          !consumeInventoryItem(player, EVENT_CURRENCY_ITEMS.TICKET, needTickets) ||
+          !consumeInventoryItem(player, EVENT_CURRENCY_ITEMS.ORB_SHARD, needOrbs)
+        ) {
+          sendTo(ws, { type: 'notice', text: 'หักเหรียญกิจกรรมไม่สำเร็จ กรุณาลองใหม่', tone: 'warning' });
+          return;
+        }
+        if (offer.rewardFashionKey) {
+          player.ownedFashionKeys.push(offer.rewardFashionKey);
+          const [cat, rawId] = offer.rewardFashionKey.split(':');
+          const numId = Number(rawId);
+          if (cat === 'costume' && Number.isFinite(numId)) player.fashion.costumeId = numId;
+          else if (cat === 'helmet' && Number.isFinite(numId)) player.fashion.helmetId = numId;
+          else if (cat === 'mask' && Number.isFinite(numId)) player.fashion.maskId = numId;
+          else if (cat === 'wing' && Number.isFinite(numId)) player.fashion.wingId = numId;
+          else if (cat === 'mount' && Number.isFinite(numId)) {
+            player.fashion.mountId = numId;
+            player.mountRank = Math.max(1, player.mountRank ?? 0);
+          }
+          refreshPlayerVitals(player);
+        } else if (offer.rewardItemId) {
+          addItemToInventory(player, offer.rewardItemId, offer.rewardQty ?? 1, 0);
+        }
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 75, color: '#f59e0b' });
+        persistPlayer(player, true);
+        sendTo(ws, { type: 'notice', text: `แลกรางวัล "${offer.title}" สำเร็จ!`, tone: 'success' });
+        return;
+      }
+
+      if (msg.action === 'warp_event') {
+        const ev = getAsuraEventById(msg.eventId ?? serverEventRuntime.activeEventId);
+        if (!ev) return;
+        const destMapId = msg.offerId === 'battle' ? ev.battleMapId : ev.hubMapId;
+        const destMap = MAPS[destMapId];
+        if (!destMap) return;
+        if (session.lastWarpAt && now - session.lastWarpAt < 2500) {
+          sendTo(ws, { type: 'notice', text: 'กรุณารอสักครู่ก่อนวาร์ปอีกครั้ง', tone: 'info' });
+          return;
+        }
+        removePlayerFromDungeonRun(player.id);
+        player.mapId = destMapId;
+        activateServerMapCollision(destMapId);
+        const pos = resolveMapPosition(destMapId, destMap.spawnX, destMap.spawnY, 18);
+        player.x = pos.x;
+        player.y = pos.y;
+        player.isMoving = false;
+        session.lastWarpAt = now;
+        addEffect(destMapId, { kind: 'dash', asuraEffectName: 'cast_buff', x: player.x, y: player.y, radius: 75, color: '#38bdf8' });
+        sendTo(ws, { type: 'notice', text: `วาร์ปไปยัง ${destMap.name} (${ev.shortName}) แล้ว`, tone: 'success' });
+        return;
+      }
+
+      if (msg.action === 'spawn_wave') {
+        const ev = getAsuraEventById(msg.eventId ?? serverEventRuntime.activeEventId);
+        if (!ev) return;
+        if (now - serverEventRuntime.lastWaveSpawnAt < 15_000) {
+          const waitSec = Math.ceil((15_000 - (now - serverEventRuntime.lastWaveSpawnAt)) / 1000);
+          sendTo(ws, { type: 'notice', text: `กรุณารอ ${waitSec} วินาทีก่อนปล่อยเวฟมอนสเตอร์เทศกาลรอบถัดไป`, tone: 'info' });
+          return;
+        }
+        const waveMapId = MAPS[ev.battleMapId] ? ev.battleMapId : 'southern_fort_plain_field02';
+        const waveMap = MAPS[waveMapId];
+        const aliveOnMap = countAliveEventMobs(waveMapId);
+        if (aliveOnMap >= 16) {
+          sendTo(ws, { type: 'notice', text: `มอนสเตอร์กิจกรรมใน ${waveMap.name} ยังเหลืออยู่อีก ${aliveOnMap} ตัว!`, tone: 'info' });
+          return;
+        }
+        serverEventRuntime.activeEventId = ev.id;
+        serverEventRuntime.activeWaveMapId = waveMapId;
+        serverEventRuntime.waveSpawnedAt = now;
+        serverEventRuntime.lastWaveSpawnAt = now;
+
+        const mobPool = (ev.waveMonsterIds && ev.waveMonsterIds.length > 0 ? ev.waveMonsterIds : ['wiki_mon_107']).filter((id) =>
+          Boolean(MONSTERS[id]),
+        );
+        const list = monstersByMap[waveMapId] ?? (monstersByMap[waveMapId] = []);
+        const anchorX = player.mapId === waveMapId ? player.x : waveMap.spawnX;
+        const anchorY = player.mapId === waveMapId ? player.y : waveMap.spawnY;
+
+        let spawned = 0;
+        const totalToSpawn = Math.min(8, 16 - aliveOnMap);
+        for (let i = 0; i < totalToSpawn; i += 1) {
+          const mId = mobPool[i % mobPool.length] ?? 'wiki_mon_107';
+          const mDef = MONSTERS[mId];
+          if (!mDef) continue;
+          const angle = (Math.PI * 2 * i) / Math.max(1, totalToSpawn);
+          const dist = 120 + (i % 3) * 75;
+          const pos = resolveMapPosition(waveMapId, anchorX + Math.cos(angle) * dist, anchorY + Math.sin(angle) * dist, mDef.radius);
+          const uid = nextUid('evmob');
+          eventMobUids.add(uid);
+          list.push({
+            uid,
+            monsterId: mDef.id,
+            mapId: waveMapId,
+            x: pos.x,
+            y: pos.y,
+            homeX: pos.x,
+            homeY: pos.y,
+            vx: 0,
+            vy: 0,
+            hp: mDef.maxHp,
+            maxHp: mDef.maxHp,
+            alive: true,
+            respawnAt: 0,
+            targetPlayerId: null,
+            aiState: 'idle',
+            windupUntil: 0,
+            windupX: pos.x,
+            windupY: pos.y,
+            windupKind: 'melee',
+            lastHitAt: 0,
+            koAt: 0,
+          });
+          spawned += 1;
+        }
+        if (ev.waveBossMonsterId && MONSTERS[ev.waveBossMonsterId]) {
+          const bossDef = MONSTERS[ev.waveBossMonsterId];
+          const bPos = resolveMapPosition(waveMapId, anchorX + 180, anchorY - 90, bossDef.radius);
+          const bUid = nextUid('evboss');
+          eventMobUids.add(bUid);
+          list.push({
+            uid: bUid,
+            monsterId: bossDef.id,
+            mapId: waveMapId,
+            x: bPos.x,
+            y: bPos.y,
+            homeX: bPos.x,
+            homeY: bPos.y,
+            vx: 0,
+            vy: 0,
+            hp: bossDef.maxHp,
+            maxHp: bossDef.maxHp,
+            alive: true,
+            respawnAt: 0,
+            targetPlayerId: null,
+            aiState: 'idle',
+            windupUntil: 0,
+            windupX: bPos.x,
+            windupY: bPos.y,
+            windupKind: 'melee',
+            lastHitAt: 0,
+            koAt: 0,
+          });
+          spawned += 1;
+        }
+        broadcastChat({
+          id: nextUid('chat'),
+          channel: 'world',
+          sender: 'กองทัพเทศกาล',
+          text: `[${ev.shortName}] กองทัพมอนสเตอร์เทศกาล (${spawned} ตัว) บุก ${waveMap.name} แล้ว!`,
+          timestamp: now,
+        });
+        sendTo(ws, { type: 'notice', text: `ปล่อยเวฟ ${ev.shortName} จำนวน ${spawned} ตัว ณ ${waveMap.name} สำเร็จ!`, tone: 'success' });
+        return;
+      }
+
+      if (msg.action === 'matchcard_start') {
+        if (evState.matchCardPlaysToday >= 5) {
+          sendTo(ws, { type: 'notice', text: 'เล่นเกมจับคู่การ์ดมหัศจรรย์ครบ 5 รอบวันนี้แล้ว (รีเซ็ตวันพรุ่งนี้)', tone: 'warning' });
+          return;
+        }
+        matchCardSessions.set(player.id, { startedAt: now, eventId: msg.eventId ?? 'event_matchcard' });
+        return;
+      }
+
+      if (msg.action === 'matchcard_complete') {
+        const mcSess = matchCardSessions.get(player.id);
+        if (!mcSess || now - mcSess.startedAt < 1800) {
+          sendTo(ws, { type: 'notice', text: 'กรุณาเริ่มและจับคู่การ์ดให้ครบทุกคู่ก่อนรับรางวัล', tone: 'warning' });
+          return;
+        }
+        if (evState.matchCardPlaysToday >= 5) {
+          sendTo(ws, { type: 'notice', text: 'ครบโควตาเกมจับคู่การ์ด 5 รอบวันนี้แล้ว', tone: 'info' });
+          return;
+        }
+        const moves = Math.max(6, Math.min(60, Math.floor(msg.moves ?? 14)));
+        const coinReward = moves <= 10 ? 15 : moves <= 14 ? 11 : 8;
+        const ticketBonus = moves <= 12 ? 1 : 0;
+        const itemsToGive: Array<{ itemId: string; qty: number }> = [{ itemId: EVENT_CURRENCY_ITEMS.COIN, qty: coinReward }];
+        if (ticketBonus > 0) {
+          itemsToGive.push({ itemId: EVENT_CURRENCY_ITEMS.TICKET, qty: ticketBonus });
+        }
+        if (!canAddItemsToInventory(player, itemsToGive)) {
+          sendTo(ws, { type: 'notice', text: 'กระเป๋าเต็ม กรุณาเคลียร์ช่องก่อนรับรางวัลจับคู่การ์ด', tone: 'warning' });
+          return;
+        }
+        matchCardSessions.delete(player.id);
+        evState.matchCardPlaysToday += 1;
+        evState.matchCardWinsTotal += 1;
+        player.gold += 800 + Math.max(0, 20 - moves) * 60;
+        for (const it of itemsToGive) {
+          addItemToInventory(player, it.itemId, it.qty, 0);
+        }
+        if (EVENT_TITLES.event_matchcard) {
+          if (!player.unlockedTitles) player.unlockedTitles = [];
+          if (!player.unlockedTitles.includes(EVENT_TITLES.event_matchcard)) {
+            player.unlockedTitles.push(EVENT_TITLES.event_matchcard);
+          }
+        }
+        persistPlayer(player, true);
+        sendTo(ws, {
+          type: 'notice',
+          text: `จับคู่การ์ดสำเร็จ (${moves} ครั้ง)! ได้รับ เหรียญกิจกรรม ×${coinReward}${ticketBonus ? ' + ตั๋วแลกรางวัล ×1' : ''} (${evState.matchCardPlaysToday}/5 วันนี้)`,
+          tone: 'success',
+        });
+        return;
+      }
+
+      if (msg.action === 'campfire_rest') {
+        evState.campfireBuffUntil = now + 10 * 60_000;
+        refreshPlayerVitals(player);
+        player.hp = player.maxHp;
+        player.mp = player.maxMp;
+        addEffect(player.mapId, { kind: 'buff', asuraEffectName: 'cast_buff', x: player.x, y: player.y, radius: 85, color: '#fb923c' });
+        persistPlayer(player, true);
+        sendTo(ws, {
+          type: 'notice',
+          text: 'พักผ่อนรอบแคมป์ไฟอสุรา! ฟื้นฟู HP/MP 100% + EXP +10%, ATK/MATK +5%, ฟื้นฟูเร่งด่วน 10 นาที!',
+          tone: 'success',
+        });
+        return;
+      }
+
+      if (msg.action === 'basic_stat_reset') {
+        if (evState.lastBasicResetDateKey === today) {
+          sendTo(ws, { type: 'notice', text: 'ใช้สิทธิ์รีเซ็ตสเตตัสพื้นฐานฟรีประจำวันนี้ไปแล้ว (รีเซ็ตทุกเที่ยงคืน)', tone: 'info' });
+          return;
+        }
+        const clsStarter = CLASSES[player.classId]?.baseStats ?? CLASSES.cadet.baseStats;
+        const statKeys: Array<'str' | 'agi' | 'vit' | 'int' | 'dex' | 'luk'> = ['str', 'agi', 'vit', 'int', 'dex', 'luk'];
+        let refunded = 0;
+        for (const k of statKeys) {
+          const cur = player.baseStats[k] ?? 5;
+          const baseMin = Math.min(cur, clsStarter[k] ?? 5);
+          refunded += Math.max(0, cur - baseMin);
+          player.baseStats[k] = baseMin;
+        }
+        if (refunded <= 0) {
+          sendTo(ws, { type: 'notice', text: 'ยังไม่มีแต้มสเตตัสพื้นฐานที่อัปไว้ให้รีเซ็ต', tone: 'info' });
+          return;
+        }
+        evState.lastBasicResetDateKey = today;
+        player.statPoints += refunded;
+        refreshPlayerVitals(player);
+        player.hp = player.maxHp;
+        player.mp = player.maxMp;
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 80, color: '#22d3ee' });
+        persistPlayer(player, true);
+        sendTo(ws, {
+          type: 'notice',
+          text: `รีเซ็ตสเตตัสพื้นฐานฟรีสำเร็จ! คืนแต้มอิสระ ${refunded} แต้ม (รวมมี ${player.statPoints} แต้ม)`,
+          tone: 'success',
+        });
+        return;
+      }
+
+      if (msg.action === 'random_ride_roll') {
+        const coinCost = 20;
+        if (countInventoryItem(player, EVENT_CURRENCY_ITEMS.COIN) < coinCost) {
+          sendTo(ws, {
+            type: 'notice',
+            text: `ต้องใช้ เหรียญกิจกรรม ×${coinCost} เพื่อหมุนสุ่มสัตว์ขี่นำโชค (มี ${countInventoryItem(player, EVENT_CURRENCY_ITEMS.COIN)})`,
+            tone: 'warning',
+          });
+          return;
+        }
+        if (!consumeInventoryItem(player, EVENT_CURRENCY_ITEMS.COIN, coinCost)) return;
+        const totalWeight = RANDOM_RIDE_MOUNT_POOL.reduce((acc, m) => acc + m.weight, 0);
+        let roll = Math.random() * totalWeight;
+        let picked = RANDOM_RIDE_MOUNT_POOL[0];
+        for (const m of RANDOM_RIDE_MOUNT_POOL) {
+          roll -= m.weight;
+          if (roll <= 0) {
+            picked = m;
+            break;
+          }
+        }
+        const alreadyOwned = player.ownedFashionKeys.includes(picked.fashionKey);
+        if (alreadyOwned) {
+          addItemToInventory(player, EVENT_CURRENCY_ITEMS.COIN, 10, 0);
+          player.gold += 1800;
+          persistPlayer(player, true);
+          sendTo(ws, {
+            type: 'notice',
+            text: `สุ่มสัตว์ขี่ได้ "${picked.name}" (มีอยู่แล้ว) — คืนเหรียญกิจกรรม ×10 + 1,800 G!`,
+            tone: 'info',
+          });
+          return;
+        }
+        player.ownedFashionKeys.push(picked.fashionKey);
+        const mountNumId = Number(picked.fashionKey.split(':')[1]);
+        if (Number.isFinite(mountNumId)) {
+          player.fashion.mountId = mountNumId;
+          player.mountRank = Math.max(1, player.mountRank ?? 0);
+        }
+        refreshPlayerVitals(player);
+        addEffect(player.mapId, { kind: 'level_up', asuraEffectName: 'cleric_m_god_decree', x: player.x, y: player.y, radius: 90, color: '#fbbf24' });
+        persistPlayer(player, true);
+        sendTo(ws, {
+          type: 'notice',
+          text: `ยินดีด้วย! สุ่มได้สัตว์ขี่เทศกาลถาวร "${picked.name}" และสวมใส่ทันที!`,
+          tone: 'success',
+        });
+        return;
+      }
+      break;
+    }
   }
 }
 
@@ -8114,6 +8769,7 @@ function executeResolvedSkill(
     player.mountRank ?? 0,
     player.skillLevels,
     player.c3UnlockedJobs,
+    getActiveEventBuffForPlayer(player, serverEventRuntime.activeEventId, now),
   );
   const effectiveAttackElement = getEffectiveAttackElement(player);
 
@@ -8680,6 +9336,7 @@ setInterval(() => {
         p.mountRank ?? 0,
         p.skillLevels,
         p.c3UnlockedJobs,
+        getActiveEventBuffForPlayer(p, serverEventRuntime.activeEventId, now),
       );
       const marvelRegenHp = p.marvelBuffUntil && p.marvelBuffUntil > now && p.marvelBuffKind === 'hp_regen' ? 35 : 0;
       const marvelRegenMp = p.marvelBuffUntil && p.marvelBuffUntil > now && p.marvelBuffKind === 'hp_regen' ? 15 : 0;
@@ -8802,9 +9459,17 @@ setInterval(() => {
         const mob = mobs[mi];
         const mDef = MONSTERS[mob.monsterId];
         if (!mDef) continue;
-        if (mob.towerOwnerId || mob.dungeonInstanceId || temporaryMobUids.has(mob.uid)) {
+        if (
+          mob.towerOwnerId ||
+          mob.dungeonInstanceId ||
+          temporaryMobUids.has(mob.uid) ||
+          eventMobUids.has(mob.uid) ||
+          mob.uid.startsWith('evmob_') ||
+          mob.uid.startsWith('evboss_')
+        ) {
           if (!mob.alive) {
             temporaryMobUids.delete(mob.uid);
+            eventMobUids.delete(mob.uid);
             mobDamageMap.delete(mob.uid);
             activeBossWindupPattern.delete(mob.uid);
             mobs.splice(mi, 1);
@@ -8848,12 +9513,30 @@ setInterval(() => {
     // Attack token pool: max 4 simultaneous active windups on non-bosses
     let activeWindups = mobs.filter((m) => m.alive && m.aiState === 'windup' && !MONSTERS[m.monsterId]?.isBoss).length;
 
+    // Clean up defeated festival wave monsters after brief KO display
+    for (let mi = mobs.length - 1; mi >= 0; mi -= 1) {
+      const m = mobs[mi];
+      if (!m.alive && (m.uid.startsWith('evmob_') || m.uid.startsWith('evboss_')) && now - (m.koAt ?? 0) > 1200) {
+        eventMobUids.delete(m.uid);
+        mobDamageMap.delete(m.uid);
+        activeBossWindupPattern.delete(m.uid);
+        mobs.splice(mi, 1);
+      }
+    }
+
     for (const mob of mobs) {
       const mDef = MONSTERS[mob.monsterId];
       if (!mDef) continue;
 
       if (!mob.alive) {
-        if (mob.towerOwnerId || mob.dungeonInstanceId || temporaryMobUids.has(mob.uid)) {
+        if (
+          mob.towerOwnerId ||
+          mob.dungeonInstanceId ||
+          temporaryMobUids.has(mob.uid) ||
+          eventMobUids.has(mob.uid) ||
+          mob.uid.startsWith('evmob_') ||
+          mob.uid.startsWith('evboss_')
+        ) {
           continue;
         }
         if (now >= mob.respawnAt) {
@@ -9433,6 +10116,7 @@ setInterval(() => {
             marketListings: marketListingsView,
             mailbox: getMailboxForPlayer(s.player!),
             rankings: cachedRankings,
+            eventWorld: buildServerEventWorldView(),
             gmPlayers: s.player?.isGm ? gmPlayersList : undefined,
           },
         });
@@ -9476,6 +10160,7 @@ function applyMonsterHit(
     player.mountRank ?? 0,
     player.skillLevels,
     player.c3UnlockedJobs,
+    getActiveEventBuffForPlayer(player, serverEventRuntime.activeEventId, now),
   );
   const towerAtkScale = mob.towerOwnerId && mob.towerFloor ? (getTowerFloorDef(mob.towerFloor)?.atkScale ?? 1) : 1;
   let dungeonAtkScale = 1;

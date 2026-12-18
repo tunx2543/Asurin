@@ -817,6 +817,29 @@ export interface PlayerState {
   mentorPrestige?: number;
   rebirthQuizPassed?: boolean;
   ailmentDebuff?: { kind: 'burn' | 'freeze' | 'poison' | 'slow'; until: number } | null;
+  eventState?: PlayerEventState;
+}
+
+export interface PlayerEventState {
+  dailyDateKey: string;
+  dailyCheckinEventIds: string[];
+  eventKillsById: Record<string, number>;
+  claimedEventMissionIds: string[];
+  matchCardPlaysToday: number;
+  matchCardWinsTotal: number;
+  lastBasicResetDateKey?: string;
+  campfireBuffUntil?: number;
+}
+
+export interface ServerEventStateView {
+  currentAutoFestivalId: string;
+  activeEventId: string;
+  activeEventName: string;
+  seasonLabel: string;
+  buffSummary: string;
+  activeWaveMapId?: MapId;
+  activeWaveAliveCount: number;
+  waveSpawnedAt?: number;
 }
 
 export interface PublicPlayer {
@@ -1295,6 +1318,7 @@ export interface WorldSnapshot {
   marketListings?: MarketListing[];
   mailbox?: MailMessage[];
   rankings?: ServerRankingsView;
+  eventWorld?: ServerEventStateView;
 }
 
 export type ClientMessage =
@@ -1449,6 +1473,25 @@ export type ClientMessage =
       itemUid?: string;
     }
   | { type: 'claim_mission'; missionId: string }
+  | {
+      type: 'event_action';
+      action:
+        | 'activate'
+        | 'checkin'
+        | 'claim_mission'
+        | 'exchange'
+        | 'spawn_wave'
+        | 'warp_event'
+        | 'matchcard_start'
+        | 'matchcard_complete'
+        | 'campfire_rest'
+        | 'basic_stat_reset'
+        | 'random_ride_roll';
+      eventId?: string;
+      missionId?: string;
+      offerId?: string;
+      moves?: number;
+    }
   | { type: 'respawn' }
   | { type: 'emote'; kind: 'emotion' | 'sticker'; id: number }
   | { type: 'chat'; channel: 'world' | 'map' | 'party' | 'guild'; text: string };
