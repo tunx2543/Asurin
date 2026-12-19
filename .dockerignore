@@ -1,0 +1,12 @@
+node_modules
+.git
+.env
+.env.*
+!.env.example
+data
+.asura_cache
+.asura_map_cache
+dist
+dev-dist
+coverage
+*.log

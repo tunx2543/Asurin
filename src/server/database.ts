@@ -1,5 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { eq, gt, lt, sql } from 'drizzle-orm';
+import {
+  asurinAccounts,
+  asurinAuthSessions,
+  asurinBannedAccounts,
+  asurinCharacters,
+  asurinGuilds,
+  asurinLegacyGameState,
+  asurinMailboxes,
+  asurinMarketListings,
+  asurinSiegeState,
+  asurinStorages,
+  databasePool,
+  requireDatabase,
+} from './db';
 import type {
   GuildInfo,
   InventoryItem,
@@ -69,13 +84,49 @@ function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function chunkRows<T>(rows: T[], size = 500): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < rows.length; index += size) {
+    chunks.push(rows.slice(index, index + size));
+  }
+  return chunks;
+}
+
+function hasSiegeProgress(siege: PersistedGuildSiegeData): boolean {
+  return Boolean(
+    siege.ownerGuildId || siege.ownerGuildName || siege.ownerGuildTag || siege.capturedAt > 0 ||
+    siege.totalCaptures > 0 || Object.keys(siege.guildCapturesById).length || Object.keys(siege.lastTributeClaimByGuild).length,
+  );
+}
+
+function hasPersistedGameData(data: PersistedDatabaseSchema): boolean {
+  return Boolean(
+    Object.keys(data.accounts).length || Object.keys(data.characters).length || Object.keys(data.storages).length ||
+    Object.keys(data.guilds).length || Object.keys(data.bannedAccounts).length || Object.keys(data.marketListings).length ||
+    Object.keys(data.mailboxes).length || hasSiegeProgress(data.siegeState),
+  );
+}
+
+export interface PersistedAuthSession {
+  username: string;
+  accountKey: string;
+  expiresAt: number;
+}
+
 export class ServerDatabase {
   private readonly filePath: string;
+  private readonly usePostgres: boolean;
   private data: PersistedDatabaseSchema;
   private dirty = false;
+  private initialized = false;
+  private persisting = false;
+  private pendingSnapshot: PersistedDatabaseSchema | null = null;
+  private persistenceTask: Promise<void> = Promise.resolve();
+  private persistenceError: unknown = null;
 
-  constructor(filePath = DEFAULT_DB_PATH) {
+  constructor(filePath = DEFAULT_DB_PATH, usePostgres = false) {
     this.filePath = filePath;
+    this.usePostgres = usePostgres;
     this.data = {
       version: 3,
       accounts: {},
@@ -88,6 +139,172 @@ export class ServerDatabase {
       siegeState: cloneJson(DEFAULT_SIEGE_STATE),
     };
     this.loadFromDisk();
+  }
+
+  private normalizeSchema(parsed: Partial<PersistedDatabaseSchema>): PersistedDatabaseSchema {
+    return {
+      version: Number(parsed.version ?? 3),
+      accounts: parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts : {},
+      characters: parsed.characters && typeof parsed.characters === 'object' ? parsed.characters : {},
+      storages: parsed.storages && typeof parsed.storages === 'object' ? parsed.storages : {},
+      guilds: parsed.guilds && typeof parsed.guilds === 'object' ? parsed.guilds : {},
+      bannedAccounts: parsed.bannedAccounts && typeof parsed.bannedAccounts === 'object' ? parsed.bannedAccounts : {},
+      marketListings: parsed.marketListings && typeof parsed.marketListings === 'object' ? parsed.marketListings : {},
+      mailboxes: parsed.mailboxes && typeof parsed.mailboxes === 'object' ? parsed.mailboxes : {},
+      siegeState:
+        parsed.siegeState && typeof parsed.siegeState === 'object'
+          ? {
+              ...cloneJson(DEFAULT_SIEGE_STATE),
+              ...parsed.siegeState,
+              guildCapturesById:
+                parsed.siegeState.guildCapturesById && typeof parsed.siegeState.guildCapturesById === 'object'
+                  ? parsed.siegeState.guildCapturesById
+                  : {},
+              lastTributeClaimByGuild:
+                parsed.siegeState.lastTributeClaimByGuild && typeof parsed.siegeState.lastTributeClaimByGuild === 'object'
+                  ? parsed.siegeState.lastTributeClaimByGuild
+                  : {},
+            }
+          : cloneJson(DEFAULT_SIEGE_STATE),
+    };
+  }
+
+  public async initialize(): Promise<void> {
+    if (this.initialized) return;
+    if (!this.usePostgres) {
+      if (process.env.NODE_ENV === 'production') {
+        throw new Error('DATABASE_URL is required in production; refusing to start with local JSON storage.');
+      }
+      this.initialized = true;
+      return;
+    }
+    if (!databasePool) throw new Error('DATABASE_URL is required for PostgreSQL persistence.');
+
+    const db = requireDatabase();
+    const [accountRows, characterRows, storageRows, guildRows, bannedRows, listingRows, mailboxRows, siegeRows] =
+      await Promise.all([
+        db.select().from(asurinAccounts),
+        db.select().from(asurinCharacters),
+        db.select().from(asurinStorages),
+        db.select().from(asurinGuilds),
+        db.select().from(asurinBannedAccounts),
+        db.select().from(asurinMarketListings),
+        db.select().from(asurinMailboxes),
+        db.select().from(asurinSiegeState),
+      ]);
+
+    const normalizedSiege = siegeRows[0]?.payload as PersistedGuildSiegeData | undefined;
+    const hasNormalizedData = [
+      accountRows,
+      characterRows,
+      storageRows,
+      guildRows,
+      bannedRows,
+      listingRows,
+      mailboxRows,
+    ].some((rows) => rows.length > 0) || Boolean(normalizedSiege && hasSiegeProgress(normalizedSiege));
+
+    if (hasNormalizedData) {
+      this.data = this.normalizeSchema({
+        version: 3,
+        accounts: Object.fromEntries(
+          accountRows.map((row) => [row.username, {
+            username: row.username,
+            accountKey: row.accountKey,
+            passwordHash: row.passwordHash,
+            createdAt: row.createdAt,
+            lastLoginAt: row.lastLoginAt,
+          }]),
+        ),
+        characters: Object.fromEntries(
+          characterRows.map((row) => [row.characterId, {
+            ...(row.payload as PlayerState),
+            characterId: row.characterId,
+            accountKey: row.accountKey,
+            name: row.name,
+            updatedAt: row.updatedAt,
+          }]),
+        ),
+        storages: Object.fromEntries(storageRows.map((row) => [row.accountKey, row.payload as StorageVaultData])),
+        guilds: Object.fromEntries(
+          guildRows.map((row) => [row.guildId, { ...(row.payload as GuildInfo), id: row.guildId, name: row.name }]),
+        ),
+        bannedAccounts: Object.fromEntries(
+          bannedRows.map((row) => [row.accountKey, { ...(row.payload as BannedAccountRecord), accountKey: row.accountKey }]),
+        ),
+        marketListings: Object.fromEntries(
+          listingRows.map((row) => [row.listingId, {
+            ...(row.payload as MarketListing),
+            id: row.listingId,
+            sellerCharacterId: row.sellerCharacterId ?? (row.payload as MarketListing).sellerCharacterId,
+          }]),
+        ),
+        mailboxes: Object.fromEntries(
+          mailboxRows.map((row) => [row.characterId, Array.isArray(row.payload) ? row.payload as MailMessage[] : []]),
+        ),
+        siegeState: (siegeRows[0]?.payload as PersistedGuildSiegeData | undefined) ?? cloneJson(DEFAULT_SIEGE_STATE),
+      });
+    } else {
+      const [legacy] = await db
+        .select({ payload: asurinLegacyGameState.payload })
+        .from(asurinLegacyGameState)
+        .where(eq(asurinLegacyGameState.id, true))
+        .limit(1);
+      const legacyData =
+        legacy?.payload && typeof legacy.payload === 'object' && !Array.isArray(legacy.payload)
+          ? this.normalizeSchema(legacy.payload as Partial<PersistedDatabaseSchema>)
+          : null;
+      if (legacyData && hasPersistedGameData(legacyData)) {
+        this.data = legacyData;
+        this.dirty = true;
+        this.flush();
+        await this.flushAndWait();
+      } else {
+        this.data = this.normalizeSchema({ siegeState: normalizedSiege ?? legacyData?.siegeState });
+      }
+    }
+
+    this.initialized = true;
+  }
+
+  public async loadAuthSessions(): Promise<Array<[string, PersistedAuthSession]>> {
+    if (!this.usePostgres) return [];
+    const rows = await requireDatabase()
+      .select({ tokenHash: asurinAuthSessions.tokenHash, username: asurinAuthSessions.username, accountKey: asurinAuthSessions.accountKey, expiresAt: asurinAuthSessions.expiresAt })
+      .from(asurinAuthSessions)
+      .where(gt(asurinAuthSessions.expiresAt, new Date()));
+    return rows.map((row) => [row.tokenHash.trim(), { username: row.username, accountKey: row.accountKey, expiresAt: row.expiresAt.getTime() }]);
+  }
+
+  public async saveAuthSession(tokenHash: string, session: PersistedAuthSession): Promise<void> {
+    if (!this.usePostgres) return;
+    await requireDatabase()
+      .insert(asurinAuthSessions)
+      .values({ tokenHash, username: session.username, accountKey: session.accountKey, expiresAt: new Date(session.expiresAt) })
+      .onConflictDoUpdate({
+        target: asurinAuthSessions.tokenHash,
+        set: { username: session.username, accountKey: session.accountKey, expiresAt: new Date(session.expiresAt) },
+      });
+  }
+
+  public async deleteAuthSession(tokenHash: string): Promise<void> {
+    if (!this.usePostgres) return;
+    await requireDatabase().delete(asurinAuthSessions).where(eq(asurinAuthSessions.tokenHash, tokenHash));
+  }
+
+  public async removeExpiredAuthSessions(): Promise<void> {
+    if (!this.usePostgres) return;
+    await requireDatabase().delete(asurinAuthSessions).where(lt(asurinAuthSessions.expiresAt, new Date()));
+  }
+
+  public async isReady(): Promise<boolean> {
+    if (!this.usePostgres) return process.env.NODE_ENV !== 'production';
+    try {
+      await requireDatabase().execute(sql`select 1`);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private loadFromDisk(): void {
@@ -103,34 +320,7 @@ export class ServerDatabase {
       if (!raw.trim()) return;
       const parsed = JSON.parse(raw) as Partial<PersistedDatabaseSchema>;
       if (parsed && typeof parsed === 'object') {
-        this.data = {
-          version: Number(parsed.version ?? 3),
-          accounts: parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts : {},
-          characters: parsed.characters && typeof parsed.characters === 'object' ? parsed.characters : {},
-          storages: parsed.storages && typeof parsed.storages === 'object' ? parsed.storages : {},
-          guilds: parsed.guilds && typeof parsed.guilds === 'object' ? parsed.guilds : {},
-          bannedAccounts:
-            parsed.bannedAccounts && typeof parsed.bannedAccounts === 'object' ? parsed.bannedAccounts : {},
-          marketListings:
-            parsed.marketListings && typeof parsed.marketListings === 'object' ? parsed.marketListings : {},
-          mailboxes: parsed.mailboxes && typeof parsed.mailboxes === 'object' ? parsed.mailboxes : {},
-          siegeState:
-            parsed.siegeState && typeof parsed.siegeState === 'object'
-              ? {
-                  ...cloneJson(DEFAULT_SIEGE_STATE),
-                  ...parsed.siegeState,
-                  guildCapturesById:
-                    parsed.siegeState.guildCapturesById && typeof parsed.siegeState.guildCapturesById === 'object'
-                      ? parsed.siegeState.guildCapturesById
-                      : {},
-                  lastTributeClaimByGuild:
-                    parsed.siegeState.lastTributeClaimByGuild &&
-                    typeof parsed.siegeState.lastTributeClaimByGuild === 'object'
-                      ? parsed.siegeState.lastTributeClaimByGuild
-                      : {},
-                }
-              : cloneJson(DEFAULT_SIEGE_STATE),
-        };
+        this.data = this.normalizeSchema(parsed);
       }
     } catch {
       // Keep clean default DB if file was empty or corrupted
@@ -138,6 +328,83 @@ export class ServerDatabase {
   }
 
   public flush(): void {
+    if (this.usePostgres) {
+      this.pendingSnapshot = cloneJson(this.data);
+      this.dirty = false;
+      this.persistenceError = null;
+      if (this.persisting) return;
+
+      this.persisting = true;
+      this.persistenceTask = (async () => {
+        while (this.pendingSnapshot) {
+          const snapshot = this.pendingSnapshot;
+          this.pendingSnapshot = null;
+          try {
+            const db = requireDatabase();
+            await db.transaction(async (tx) => {
+              const accountRows = Object.values(snapshot.accounts).map((account) => ({
+                username: account.username,
+                accountKey: account.accountKey,
+                passwordHash: account.passwordHash,
+                createdAt: account.createdAt,
+                lastLoginAt: account.lastLoginAt,
+              }));
+              const characterRows = Object.entries(snapshot.characters).map(([key, character]) => ({
+                characterId: character.characterId || character.id || key,
+                accountKey: (character.accountKey || 'default').trim() || 'default',
+                name: character.name,
+                payload: character,
+                updatedAt: character.updatedAt ?? 0,
+              }));
+              const storageRows = Object.entries(snapshot.storages).map(([accountKey, payload]) => ({ accountKey, payload }));
+              const guildRows = Object.entries(snapshot.guilds).map(([guildId, payload]) => ({ guildId, name: payload.name, payload }));
+              const bannedRows = Object.entries(snapshot.bannedAccounts).map(([accountKey, payload]) => ({ accountKey, payload }));
+              const listingRows = Object.entries(snapshot.marketListings).map(([listingId, payload]) => ({
+                listingId: payload.id || listingId,
+                sellerCharacterId: payload.sellerCharacterId || null,
+                payload,
+              }));
+              const mailboxRows = Object.entries(snapshot.mailboxes).map(([characterId, payload]) => ({ characterId, payload }));
+
+              await tx.delete(asurinAccounts);
+              await tx.delete(asurinCharacters);
+              await tx.delete(asurinStorages);
+              await tx.delete(asurinGuilds);
+              await tx.delete(asurinBannedAccounts);
+              await tx.delete(asurinMarketListings);
+              await tx.delete(asurinMailboxes);
+
+              for (const batch of chunkRows(accountRows)) await tx.insert(asurinAccounts).values(batch);
+              for (const batch of chunkRows(characterRows)) await tx.insert(asurinCharacters).values(batch);
+              for (const batch of chunkRows(storageRows)) await tx.insert(asurinStorages).values(batch);
+              for (const batch of chunkRows(guildRows)) await tx.insert(asurinGuilds).values(batch);
+              for (const batch of chunkRows(bannedRows)) await tx.insert(asurinBannedAccounts).values(batch);
+              for (const batch of chunkRows(listingRows)) await tx.insert(asurinMarketListings).values(batch);
+              for (const batch of chunkRows(mailboxRows)) await tx.insert(asurinMailboxes).values(batch);
+
+              await tx
+                .insert(asurinSiegeState)
+                .values({ id: true, payload: snapshot.siegeState })
+                .onConflictDoUpdate({
+                  target: asurinSiegeState.id,
+                  set: { payload: snapshot.siegeState },
+                });
+            });
+            this.persistenceError = null;
+          } catch (error) {
+            this.pendingSnapshot = this.pendingSnapshot ?? snapshot;
+            this.dirty = true;
+            this.persistenceError = error;
+            console.error('[Asurin] PostgreSQL transaction failed. The latest state remains queued for retry.');
+            break;
+          }
+        }
+      })().finally(() => {
+        this.persisting = false;
+      });
+      return;
+    }
+
     try {
       const dir = path.dirname(this.filePath);
       if (!fs.existsSync(dir)) {
@@ -150,6 +417,17 @@ export class ServerDatabase {
     } catch {
       // Ignore transient disk write errors
     }
+  }
+
+  public async flushAndWait(): Promise<void> {
+    if (this.dirty) this.flush();
+    if (this.persisting) await this.persistenceTask;
+    if (this.persistenceError) throw this.persistenceError;
+  }
+
+  public async close(): Promise<void> {
+    await this.flushAndWait();
+    if (this.usePostgres) await databasePool?.end();
   }
 
   public flushIfDirty(): void {
@@ -469,5 +747,8 @@ export class ServerDatabase {
   }
 }
 
-export const serverDb = new ServerDatabase();
+export const serverDb = new ServerDatabase(
+  process.env.ASURIN_DB_PATH || DEFAULT_DB_PATH,
+  Boolean(process.env.DATABASE_URL),
+);
 
