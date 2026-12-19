@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, RotateCw, X } from 'lucide-react';
+import { backendUrl, backendWebSocketUrl } from './client/backend';
 import { preloadAsuraEffects } from './client/asuraAuraEngine';
 import { soundEngine } from './client/audio';
 import { hasMapCollisionLoaded } from './client/mapCollisionClient';
@@ -71,19 +72,32 @@ const DEFAULT_SETTINGS: ClientSettings = {
   },
 };
 
+function createGuestAccountKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `acc_${crypto.randomUUID()}`;
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return `acc_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+  }
+  return `acc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function getOrCreateAccountKey(): string {
   try {
-    const existing = localStorage.getItem(ACCOUNT_STORAGE_KEY);
-    if (existing && existing.trim().length >= 4) return existing.trim();
-    const generated =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? `acc_${crypto.randomUUID().slice(0, 12)}`
-        : `acc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    localStorage.setItem(ACCOUNT_STORAGE_KEY, generated);
-    return generated;
+    const existing = localStorage.getItem(ACCOUNT_STORAGE_KEY)?.trim();
+    if (existing && /^acc_[a-z0-9_-]{4,60}$/i.test(existing)) return existing;
   } catch {
-    return 'acc_guest_default';
+    return createGuestAccountKey();
   }
+
+  const generated = createGuestAccountKey();
+  try {
+    localStorage.setItem(ACCOUNT_STORAGE_KEY, generated);
+  } catch {
+    return generated;
+  }
+  return generated;
 }
 
 function loadSavedPlayer(): Partial<PlayerState> | null {
@@ -323,7 +337,7 @@ export default function App() {
       if (token) {
         headers.Authorization = `Bearer ${token}`;
       }
-      const res = await fetch(`/api/characters?accountKey=${encodeURIComponent(targetKey)}`, {
+      const res = await fetch(backendUrl(`/api/characters?accountKey=${encodeURIComponent(targetKey)}`), {
         headers,
       });
       if (!res.ok) {
@@ -360,7 +374,7 @@ export default function App() {
   const handleLogin = useCallback(
     async (username: string, password: string): Promise<{ ok: boolean; error?: string }> => {
       try {
-        const res = await fetch('/api/auth/login', {
+        const res = await fetch(backendUrl('/api/auth/login'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username, password }),
@@ -394,7 +408,7 @@ export default function App() {
       migrateGuest: boolean,
     ): Promise<{ ok: boolean; error?: string; migratedCount?: number }> => {
       try {
-        const res = await fetch('/api/auth/register', {
+        const res = await fetch(backendUrl('/api/auth/register'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -436,7 +450,7 @@ export default function App() {
     const token = authSessionRef.current?.token;
     if (token) {
       try {
-        await fetch('/api/auth/logout', {
+        await fetch(backendUrl('/api/auth/logout'), {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -641,8 +655,7 @@ export default function App() {
       }
 
       setConnStatus(isReconnect ? 'reconnecting' : 'connected');
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      const ws = new WebSocket(backendWebSocketUrl('/ws'));
       wsRef.current = ws;
       lastServerMsgAtRef.current = Date.now();
 
@@ -1057,7 +1070,7 @@ export default function App() {
           headers.Authorization = `Bearer ${token}`;
         }
         const res = await fetch(
-          `/api/characters/${encodeURIComponent(characterId)}?accountKey=${encodeURIComponent(accountKey)}`,
+          backendUrl(`/api/characters/${encodeURIComponent(characterId)}?accountKey=${encodeURIComponent(accountKey)}`),
           { method: 'DELETE', headers },
         );
         if (res.ok) {

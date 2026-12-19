@@ -247,10 +247,13 @@ export function toProxiedEmblemUrl(rawUrl: string | undefined | null): string | 
   if (!rawUrl) return null;
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("/api/asura-dress/emblem/")) return trimmed;
-  const m = trimmed.match(/\/assets\/img\/emblems\/([a-z0-9_.-]+\.png)/i);
-  if (m) return `/api/asura-dress/emblem/${m[1]}`;
-  if (/^[a-z0-9_.-]+\.png$/i.test(trimmed)) return `/api/asura-dress/emblem/${trimmed}`;
+  const proxyPath = trimmed.match(/^\/api\/asura-dress\/emblem\/([a-z0-9_.-]+\.png)$/i);
+  if (proxyPath) return `https://asura-wiki.online/assets/img/emblems/${proxyPath[1]}`;
+  const assetPath = trimmed.match(/\/assets\/img\/emblems\/([a-z0-9_.-]+\.png)/i);
+  if (assetPath) return `https://asura-wiki.online/assets/img/emblems/${assetPath[1]}`;
+  if (/^[a-z0-9_.-]+\.png$/i.test(trimmed)) {
+    return `https://asura-wiki.online/assets/img/emblems/${trimmed}`;
+  }
   return trimmed;
 }
 
@@ -258,10 +261,13 @@ export function toProxiedStatusUrl(rawUrl: string | undefined | null): string | 
   if (!rawUrl) return null;
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("/api/asura-dress/status/")) return trimmed;
-  const m = trimmed.match(/\/assets\/img\/status\/([a-z0-9_.-]+\.png)/i);
-  if (m) return `/api/asura-dress/status/${m[1]}`;
-  if (/^[a-z0-9_.-]+\.png$/i.test(trimmed)) return `/api/asura-dress/status/${trimmed}`;
+  const proxyPath = trimmed.match(/^\/api\/asura-dress\/status\/([a-z0-9_.-]+\.png)$/i);
+  if (proxyPath) return `https://asura-wiki.online/assets/img/status/${proxyPath[1]}`;
+  const assetPath = trimmed.match(/\/assets\/img\/status\/([a-z0-9_.-]+\.png)/i);
+  if (assetPath) return `https://asura-wiki.online/assets/img/status/${assetPath[1]}`;
+  if (/^[a-z0-9_.-]+\.png$/i.test(trimmed)) {
+    return `https://asura-wiki.online/assets/img/status/${trimmed}`;
+  }
   return trimmed;
 }
 

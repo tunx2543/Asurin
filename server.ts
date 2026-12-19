@@ -209,6 +209,8 @@ import type {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
+const MAX_WEBSOCKET_CONNECTIONS = 500;
+const MAX_WEBSOCKET_MESSAGES_PER_SECOND = 180;
 
 interface AuthSessionRecord {
   username: string;
@@ -249,23 +251,35 @@ function isValidUsername(username: string): boolean {
   return /^[a-z0-9_]{3,20}$/.test(username);
 }
 
-function issueAuthSession(username: string, accountKey: string): string {
+function hashAuthToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+async function issueAuthSession(username: string, accountKey: string): Promise<string> {
   const token = crypto.randomBytes(32).toString('hex');
-  authSessions.set(token, {
+  const tokenHash = hashAuthToken(token);
+  const session = {
     username,
     accountKey,
     expiresAt: Date.now() + AUTH_SESSION_TTL_MS,
-  });
+  };
+  await serverDb.saveAuthSession(tokenHash, session);
+  authSessions.set(tokenHash, session);
   return token;
 }
 
 function getAuthSessionByToken(token?: string | null): AuthSessionRecord | null {
   if (!token || typeof token !== 'string') return null;
   const clean = token.trim();
-  const sess = authSessions.get(clean);
+  if (!/^[a-f0-9]{64}$/i.test(clean)) return null;
+  const tokenHash = hashAuthToken(clean);
+  const sess = authSessions.get(tokenHash);
   if (!sess) return null;
   if (Date.now() > sess.expiresAt) {
-    authSessions.delete(clean);
+    authSessions.delete(tokenHash);
+    void serverDb.deleteAuthSession(tokenHash).catch(() => {
+      console.warn('[auth] Unable to remove an expired session from PostgreSQL.');
+    });
     return null;
   }
   return sess;
@@ -292,6 +306,10 @@ function checkAuthRateLimit(ip: string, maxRequests = 20, windowMs = 60_000): bo
 
 function isRegisteredAccountKey(accountKey: string): boolean {
   return accountKey.startsWith('usr_');
+}
+
+function isGuestAccountKey(accountKey: string): boolean {
+  return /^acc_[a-z0-9_-]{4,60}$/i.test(accountKey);
 }
 
 interface ClientSession {
@@ -469,9 +487,10 @@ const siegeRuntime = {
   damageByGuild: new Map<string, GuildSiegeDamageEntry>(),
 };
 
-setInterval(() => {
+const dbFlushTimer = setInterval(() => {
   serverDb.flushIfDirty();
 }, 30000);
+dbFlushTimer.unref();
 
 let uidCounter = 1;
 function nextUid(prefix: string): string {
@@ -2950,7 +2969,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     let accountKey = (msg.accountKey || 'default').trim().slice(0, 64) || 'default';
     if (authSess) {
       accountKey = authSess.accountKey;
-    } else if (isRegisteredAccountKey(accountKey)) {
+    } else if (isRegisteredAccountKey(accountKey) || !isGuestAccountKey(accountKey)) {
       sendTo(ws, { type: 'kicked', reason: 'กรุณาเข้าสู่ระบบด้วยไอดีและรหัสผ่านใหม่อีกครั้ง' });
       setTimeout(() => {
         try {
@@ -2987,8 +3006,8 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
       existingDbChar && (existingDbChar.accountKey || 'default') === accountKey
         ? existingDbChar
         : null;
-    const rawSaved = dbSaved ?? msg.savedPlayer;
-    const hydrated = rawSaved ? hydrateSavedPlayer(rawSaved, id, Boolean(dbSaved)) : null;
+    const rawSaved = dbSaved;
+    const hydrated = rawSaved ? hydrateSavedPlayer(rawSaved, id, true) : null;
     const defaultJob = msg.race === 'asura' ? 'apprentice' : 'cadet';
     const player = hydrated ?? createStarterPlayer(id, msg.name, msg.classId ?? defaultJob, msg.fashion);
     player.accountKey = accountKey;
@@ -2998,7 +3017,7 @@ function handleClientMessage(ws: WebSocket, msg: ClientMessage) {
     player.activityStats = ensureFreshDailyActivityStats(player.activityStats, now);
     ensurePlayerEventState(player, now);
 
-    if (!hydrated && msg.trialLv45) {
+    if (!hydrated && msg.trialLv45 && process.env.NODE_ENV !== 'production') {
       player.level = 45;
       player.expToNext = expRequiredForLevel(45);
       player.statPoints = 220;
@@ -10382,25 +10401,110 @@ function applyMonsterHit(
 }
 
 async function startServer() {
+  await serverDb.initialize();
+  authSessions.clear();
+  for (const [tokenHash, session] of await serverDb.loadAuthSessions()) {
+    authSessions.set(tokenHash, session);
+  }
+  await serverDb.removeExpiredAuthSessions();
+  guilds.clear();
+  for (const [id, guild] of Object.entries(serverDb.getAllGuilds())) guilds.set(id, guild);
+  Object.assign(siegeRuntime, serverDb.getSiegeState());
+
+  if (process.env.NODE_ENV === 'production' && !process.env.CORS_ALLOWED_ORIGINS?.trim()) {
+    throw new Error('CORS_ALLOWED_ORIGINS must contain the exact frontend origins in production.');
+  }
+
+  const allowedOrigins = new Set(
+    (process.env.CORS_ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean)
+      .map((origin) => new URL(origin).origin),
+  );
+  if (process.env.NODE_ENV !== 'production') {
+    allowedOrigins.add('http://localhost:3000');
+    allowedOrigins.add('http://127.0.0.1:3000');
+  }
+  const originIsAllowed = (origin: string, requestHost?: string): boolean => {
+    try {
+      const parsed = new URL(origin);
+      return (
+        allowedOrigins.has(parsed.origin) ||
+        (process.env.NODE_ENV !== 'production' && parsed.host.toLowerCase() === requestHost?.toLowerCase())
+      );
+    } catch {
+      return false;
+    }
+  };
+
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.disable('x-powered-by');
+  app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 1 : false);
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=63072000');
+    }
+
+    const origin = req.headers.origin;
+    if (origin) {
+      if (!originIsAllowed(origin, req.headers.host)) {
+        res.status(403).json({ error: 'Origin not allowed' });
+        return;
+      }
+      const normalizedOrigin = new URL(origin).origin;
+      res.setHeader('Access-Control-Allow-Origin', normalizedOrigin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader('Vary', 'Origin');
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
+  app.use(express.json({ limit: '256kb' }));
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024, perMessageDeflate: false });
 
   server.on('upgrade', (req, socket, head) => {
     try {
       const { pathname } = new URL(req.url || '/', 'http://localhost');
-      if (pathname === '/ws') {
-        wss.handleUpgrade(req, socket, head, (ws) => {
-          wss.emit('connection', ws, req);
-        });
+      const origin = req.headers.origin;
+      if (
+        (origin && !originIsAllowed(origin, req.headers.host)) ||
+        (process.env.NODE_ENV === 'production' && !origin)
+      ) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
       }
+      if (pathname !== '/ws') {
+        socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      if (wss.clients.size >= MAX_WEBSOCKET_CONNECTIONS) {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
     } catch {
       socket.destroy();
     }
   });
 
   const aliveByWs = new WeakMap<WebSocket, boolean>();
+  const wsMessageWindows = new WeakMap<WebSocket, { startedAt: number; count: number }>();
   const wsHeartbeat = setInterval(() => {
     for (const client of wss.clients) {
       if (aliveByWs.get(client) === false) {
@@ -10425,6 +10529,7 @@ async function startServer() {
 
   wss.on('connection', (ws) => {
     aliveByWs.set(ws, true);
+    wsMessageWindows.set(ws, { startedAt: Date.now(), count: 0 });
     sessions.set(ws, { ws, player: null, lastSwingAt: 0, lastAttackVfx: undefined, lastPetSkillAt: 0 });
     ws.on('pong', () => {
       aliveByWs.set(ws, true);
@@ -10434,6 +10539,17 @@ async function startServer() {
     });
     ws.on('message', (raw) => {
       aliveByWs.set(ws, true);
+      const now = Date.now();
+      const rateWindow = wsMessageWindows.get(ws);
+      if (!rateWindow || now - rateWindow.startedAt >= 1000) {
+        wsMessageWindows.set(ws, { startedAt: now, count: 1 });
+      } else {
+        rateWindow.count += 1;
+        if (rateWindow.count > MAX_WEBSOCKET_MESSAGES_PER_SECOND) {
+          ws.close(1008, 'Message rate limit exceeded');
+          return;
+        }
+      }
       let msg: ClientMessage;
       try {
         msg = JSON.parse(raw.toString()) as ClientMessage;
@@ -10474,14 +10590,12 @@ async function startServer() {
     });
   });
 
-  app.get('/api/health', (_req, res) => {
-    res.json({
-      ok: true,
-      online: Array.from(sessions.values()).filter((s) => s.player).length,
-    });
+  app.get('/api/health', async (_req, res) => {
+    const ready = await serverDb.isReady();
+    res.status(ready ? 200 : 503).json({ ok: ready });
   });
 
-  app.post('/api/auth/register', (req, res) => {
+  app.post('/api/auth/register', async (req, res) => {
     const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
     if (!checkAuthRateLimit(`reg:${ip}`, 15, 60_000)) {
       res.status(429).json({ error: 'ลองใหม่อีกครั้งในอีกสักครู่' });
@@ -10502,23 +10616,29 @@ async function startServer() {
       res.status(409).json({ error: 'ไอดีนี้ถูกใช้งานแล้ว กรุณาเลือกไอดีอื่น' });
       return;
     }
-    const account = serverDb.createAccount(username, hashPassword(password));
-    let migratedCount = 0;
-    const migrateGuestKey =
-      typeof body?.migrateGuestKey === 'string' ? body.migrateGuestKey.trim().slice(0, 64) : '';
-    if (/^acc_[a-z0-9_-]{4,60}$/i.test(migrateGuestKey)) {
-      migratedCount = serverDb.migrateGuestToAccount(migrateGuestKey, account.accountKey);
+
+    try {
+      const account = serverDb.createAccount(username, hashPassword(password));
+      let migratedCount = 0;
+      const migrateGuestKey =
+        typeof body?.migrateGuestKey === 'string' ? body.migrateGuestKey.trim().slice(0, 64) : '';
+      if (/^acc_[a-z0-9_-]{4,60}$/i.test(migrateGuestKey)) {
+        migratedCount = serverDb.migrateGuestToAccount(migrateGuestKey, account.accountKey);
+      }
+      await serverDb.flushAndWait();
+      const token = await issueAuthSession(account.username, account.accountKey);
+      res.json({
+        ok: true,
+        token,
+        user: { username: account.username, accountKey: account.accountKey },
+        migratedCount,
+      });
+    } catch {
+      res.status(503).json({ error: 'ไม่สามารถบันทึกบัญชีได้ในขณะนี้ กรุณาลองเข้าสู่ระบบอีกครั้ง' });
     }
-    const token = issueAuthSession(account.username, account.accountKey);
-    res.json({
-      ok: true,
-      token,
-      user: { username: account.username, accountKey: account.accountKey },
-      migratedCount,
-    });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
     if (!checkAuthRateLimit(`login:${ip}`, 25, 60_000)) {
       res.status(429).json({ error: 'พยายามเข้าสู่ระบบบ่อยเกินไป กรุณารอสักครู่' });
@@ -10536,13 +10656,19 @@ async function startServer() {
       res.status(401).json({ error: 'ไอดีหรือรหัสผ่านไม่ถูกต้อง' });
       return;
     }
-    serverDb.touchAccountLogin(account.username);
-    const token = issueAuthSession(account.username, account.accountKey);
-    res.json({
-      ok: true,
-      token,
-      user: { username: account.username, accountKey: account.accountKey },
-    });
+
+    try {
+      serverDb.touchAccountLogin(account.username);
+      await serverDb.flushAndWait();
+      const token = await issueAuthSession(account.username, account.accountKey);
+      res.json({
+        ok: true,
+        token,
+        user: { username: account.username, accountKey: account.accountKey },
+      });
+    } catch {
+      res.status(503).json({ error: 'ไม่สามารถตรวจสอบบัญชีได้ในขณะนี้ กรุณาลองอีกครั้ง' });
+    }
   });
 
   app.get('/api/auth/me', (req, res) => {
@@ -10555,77 +10681,112 @@ async function startServer() {
     res.json({ ok: true, user: { username: sess.username, accountKey: sess.accountKey } });
   });
 
-  app.post('/api/auth/logout', (req, res) => {
+  app.post('/api/auth/logout', async (req, res) => {
     const token = extractBearerToken(req);
-    if (token) authSessions.delete(token);
+    if (token && /^[a-f0-9]{64}$/i.test(token)) {
+      const tokenHash = hashAuthToken(token);
+      authSessions.delete(tokenHash);
+      try {
+        await serverDb.deleteAuthSession(tokenHash);
+      } catch {
+        res.status(503).json({ error: 'ไม่สามารถออกจากระบบได้ในขณะนี้' });
+        return;
+      }
+    }
     res.json({ ok: true });
   });
 
   app.get('/api/characters', (req, res) => {
     const authSess = getAuthSessionByToken(extractBearerToken(req));
     const requestedKey = String(req.query.accountKey || 'default').trim().slice(0, 64) || 'default';
-    if (isRegisteredAccountKey(requestedKey) && (!authSess || authSess.accountKey !== requestedKey)) {
+    if (
+      (isRegisteredAccountKey(requestedKey) && (!authSess || authSess.accountKey !== requestedKey)) ||
+      (!authSess && !isGuestAccountKey(requestedKey))
+    ) {
       res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนโหลดตัวละครของไอดีนี้' });
       return;
     }
-    const accountKey = authSess && isRegisteredAccountKey(requestedKey) ? authSess.accountKey : requestedKey;
+    const accountKey = authSess ? authSess.accountKey : requestedKey;
     res.json({ characters: serverDb.listCharactersByAccount(accountKey) });
   });
 
-  app.post('/api/characters/save', (req, res) => {
+  app.post('/api/characters/save', async (req, res) => {
     const body = req.body as Partial<PlayerState> | undefined;
-    if (!body || typeof body.name !== 'string' || !body.classId) {
+    if (!body || typeof body.name !== 'string' || typeof body.classId !== 'string') {
       res.status(400).json({ error: 'Invalid character payload' });
       return;
     }
+    const name = body.name.trim();
+    if (name.length < 2 || name.length > 20 || /[\u0000-\u001f<>]/u.test(name)) {
+      res.status(400).json({ error: 'Invalid character name' });
+      return;
+    }
     const authSess = getAuthSessionByToken(extractBearerToken(req));
-    const requestedKey = (body.accountKey || 'default').trim().slice(0, 64) || 'default';
-    if (isRegisteredAccountKey(requestedKey) && (!authSess || authSess.accountKey !== requestedKey)) {
+    const requestedKey = typeof body.accountKey === 'string' ? body.accountKey.trim().slice(0, 64) : 'default';
+    if (
+      (isRegisteredAccountKey(requestedKey) && (!authSess || authSess.accountKey !== requestedKey)) ||
+      (!authSess && !isGuestAccountKey(requestedKey))
+    ) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
+    const accountKey = authSess ? authSess.accountKey : requestedKey;
     const existingServerChar = body.characterId ? serverDb.getCharacter(String(body.characterId)) : null;
-    if (
-      existingServerChar &&
-      isRegisteredAccountKey(existingServerChar.accountKey || '') &&
-      (!authSess || authSess.accountKey !== existingServerChar.accountKey)
-    ) {
-      res.status(403).json({ error: 'Forbidden' });
+    if (existingServerChar) {
+      if ((existingServerChar.accountKey || 'default') !== accountKey) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      res.status(409).json({ error: 'Character state is server-authoritative; join the game to save updates.' });
       return;
     }
-    const hydrated = hydrateSavedPlayer(body, body.id || nextUid('plr'), false);
-    if (!hydrated) {
-      res.status(400).json({ error: 'Failed to hydrate character' });
+
+    const race = body.race === 'asura' ? 'asura' : 'human';
+    const requestedClass = Object.prototype.hasOwnProperty.call(CLASSES, body.classId)
+      ? (body.classId as keyof typeof CLASSES)
+      : undefined;
+    const defaultClass = race === 'asura' ? 'apprentice' : 'cadet';
+    const classId = requestedClass && CLASSES[requestedClass].race === race ? requestedClass : defaultClass;
+    const created = createStarterPlayer(nextUid('plr'), name, classId, body.fashion);
+    created.race = race;
+    created.accountKey = accountKey;
+    created.characterId = nextUid('chr');
+    const saved = serverDb.saveCharacter(created, true);
+    try {
+      await serverDb.flushAndWait();
+    } catch {
+      res.status(503).json({ error: 'Unable to save character right now.' });
       return;
     }
-    hydrated.accountKey = authSess && isRegisteredAccountKey(requestedKey) ? authSess.accountKey : requestedKey;
-    hydrated.characterId = body.characterId || nextUid('chr');
-    hydrated.isGm = Boolean(
-      existingServerChar?.isGm && (existingServerChar.accountKey || 'default') === hydrated.accountKey,
-    );
-    const saved = serverDb.saveCharacter(hydrated, true);
     res.json({ ok: true, characterId: saved.characterId, updatedAt: saved.updatedAt });
   });
 
-  app.delete('/api/characters/:characterId', (req, res) => {
+  app.delete('/api/characters/:characterId', async (req, res) => {
     const characterId = String(req.params.characterId || '').trim();
     const authSess = getAuthSessionByToken(extractBearerToken(req));
-    const existing = serverDb.getCharacter(characterId);
+    const requestedKey = req.query.accountKey ? String(req.query.accountKey).trim().slice(0, 64) : undefined;
     if (
-      existing &&
-      isRegisteredAccountKey(existing.accountKey || '') &&
-      (!authSess || authSess.accountKey !== existing.accountKey)
+      (requestedKey && isRegisteredAccountKey(requestedKey) && (!authSess || authSess.accountKey !== requestedKey)) ||
+      (!authSess && (!requestedKey || !isGuestAccountKey(requestedKey)))
     ) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
-    const requestedKey = req.query.accountKey ? String(req.query.accountKey).trim() : undefined;
-    if (requestedKey && isRegisteredAccountKey(requestedKey) && (!authSess || authSess.accountKey !== requestedKey)) {
-      res.status(401).json({ error: 'Unauthorized' });
+    const accountKey = authSess ? authSess.accountKey : requestedKey!;
+    const existing = serverDb.getCharacter(characterId);
+    if (existing && (existing.accountKey || 'default') !== accountKey) {
+      res.status(403).json({ error: 'Forbidden' });
       return;
     }
-    const accountKey = authSess && requestedKey && isRegisteredAccountKey(requestedKey) ? authSess.accountKey : requestedKey;
     const deleted = serverDb.deleteCharacter(characterId, accountKey);
+    if (deleted) {
+      try {
+        await serverDb.flushAndWait();
+      } catch {
+        res.status(503).json({ error: 'Unable to delete character right now.' });
+        return;
+      }
+    }
     res.json({ ok: deleted });
   });
 
@@ -11354,6 +11515,45 @@ async function startServer() {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Asurin Online server listening on http://0.0.0.0:${PORT}`);
   });
+
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.info(`[server] ${signal} received; draining connections and saving state.`);
+    clearInterval(dbFlushTimer);
+    clearInterval(wsHeartbeat);
+    const hardStop = setTimeout(() => process.exit(1), 12_000);
+    hardStop.unref();
+    for (const client of wss.clients) {
+      try {
+        client.close(1001, 'Server shutting down');
+      } catch {
+        client.terminate();
+      }
+    }
+    const forceClose = setTimeout(() => {
+      for (const client of wss.clients) client.terminate();
+    }, 3_000);
+    forceClose.unref();
+    server.close(() => {
+      clearTimeout(forceClose);
+      void serverDb
+        .close()
+        .then(() => clearTimeout(hardStop))
+        .catch(() => {
+          process.exitCode = 1;
+        });
+    });
+  };
+  process.once('SIGINT', gracefulShutdown);
+  process.once('SIGTERM', gracefulShutdown);
 }
 
-startServer();
+startServer().catch((error) => {
+  console.error('[server] startup failed:', error instanceof Error ? error.message : 'unknown error');
+  void serverDb.close().catch(() => {
+    process.exitCode = 1;
+  });
+  process.exitCode = 1;
+});
